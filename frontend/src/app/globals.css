@@ -365,12 +365,12 @@ h2 { margin: 0; color: #303a31; font-family: var(--serif); font-size: 20px; font
 .patients-route .nav-link span:first-child, .create-route .nav-link span:first-child { display:inline-flex; align-items:center; justify-content:center; width:18px; }
 
 
-/* Reference typography system: Zilla Slab + Hanken Grotesk + IBM Plex Mono + Caveat */
+/* Reference typography system: Zilla Slab primary; IBM Plex Mono for navigation/UI; Hanken Grotesk sparingly in footer */
 :root {
   --serif: var(--font-zilla-slab), "Zilla Slab", Georgia, serif;
   --sans: var(--font-zilla-slab), "Zilla Slab", Georgia, serif;
   --mono: var(--font-ibm-plex-mono), "IBM Plex Mono", monospace;
-  --hand: var(--font-caveat), "Caveat", cursive;
+  --hand: var(--font-zilla-slab), "Zilla Slab", Georgia, serif;
   --font-ui: var(--font-ibm-plex-mono), "IBM Plex Mono", monospace;
 }
 body {
@@ -445,7 +445,7 @@ h2 { font-size: 24px; }
 .page-footer span:nth-child(2) { font-family: var(--font-hanken-grotesk), sans-serif; font-weight: 100; font-size: 14px; }
 .help-card p { font-size: 11px; }
 .help-card a, .text-link { font-size: 11px; }
-.clinical-note > span { font-family: var(--hand); font-size: 19px; }
+.clinical-note > span { font-family: var(--serif); font-size: 16px; }
 @media (max-width: 600px) {
   h1 { font-size: clamp(32px, 8vw, 38px); }
   h2 { font-size: 22px; }
