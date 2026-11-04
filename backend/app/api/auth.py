@@ -146,11 +146,7 @@ def _mark_challenge_consumed(db: Session, challenge: AuthChallenge) -> None:
         raise HTTPException(status_code=401, detail="Sign-in challenge has already been used")
 
 
-def _platform_admin_bootstrap_allowed(
-    db: Session,
-    identity: VerifiedIdentity,
-    bootstrap_token: str | None = None,
-) -> bool:
+def _is_configured_platform_owner(identity: VerifiedIdentity) -> bool:
     configured_email = settings.PLATFORM_ADMIN_EMAIL.strip().lower()
     return bool(
         configured_email
@@ -161,14 +157,9 @@ def _platform_admin_bootstrap_allowed(
     )
 
 
-def _resolve_user(
-    db: Session,
-    identity: VerifiedIdentity,
-    invitation_code: str | None,
-    platform_admin_bootstrap_token: str | None = None,
-) -> User:
+def _resolve_user(db: Session, identity: VerifiedIdentity) -> User:
     # Google sign-in is reserved for the single configured platform owner.
-    if not _platform_admin_bootstrap_allowed(db, identity):
+    if not _is_configured_platform_owner(identity):
         raise HTTPException(status_code=403, detail="Use your hospital invitation PIN and password to sign in")
 
     external_identity = db.scalar(
@@ -233,8 +224,7 @@ def _current_user_response(db: Session, user: User) -> CurrentUserResponse:
 
 
 def _login(
-    *, provider: str, token: str, challenge_id: UUID, state: str, invitation_code: str | None,
-    platform_admin_bootstrap_token: str | None,
+    *, provider: str, token: str, challenge_id: UUID, state: str,
     db: Session, request: Request, response: Response,
 ) -> LoginResponse:
     challenge = _consume_challenge(db, provider, challenge_id, state)
@@ -261,7 +251,7 @@ def _login(
 
     try:
         _mark_challenge_consumed(db, challenge)
-        user = _resolve_user(db, identity, invitation_code, platform_admin_bootstrap_token)
+        user = _resolve_user(db, identity)
         admin_record = db.get(PlatformAdmin, user.id)
         platform_admin = admin_record is not None and admin_record.revoked_at is None
         active_membership_count = db.scalar(
@@ -329,8 +319,7 @@ def google_login(
     try:
         return _login(
             provider="google", token=payload.id_token, challenge_id=payload.challenge_id,
-            state=payload.state, invitation_code=None,
-            platform_admin_bootstrap_token=None,
+            state=payload.state,
             db=db, request=request, response=response,
         )
     except HTTPException as exc:
@@ -400,15 +389,12 @@ async def apple_login(
     # Reuse the already verified claims in the normal local-account/session path.
     return _login_verified(
         provider="apple", identity=identity, challenge=challenge, state=payload.state,
-        invitation_code=None,
-        platform_admin_bootstrap_token=None,
         db=db, request=request, response=response,
     )
 
 
 def _login_verified(
     *, provider: str, identity: VerifiedIdentity, challenge: AuthChallenge, state: str,
-    invitation_code: str | None, platform_admin_bootstrap_token: str | None,
     db: Session, request: Request, response: Response,
 ) -> LoginResponse:
     if not secrets.compare_digest(challenge.state_hash, _digest(state)):
