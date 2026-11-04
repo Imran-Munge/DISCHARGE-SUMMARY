@@ -59,7 +59,7 @@ class PasswordResetRequest(BaseModel):
 
 class PasswordResetConfirmRequest(BaseModel):
     token: str = Field(min_length=32, max_length=512)
-    password: str = Field(min_length=8, max_length=128)
+    password: str = Field(min_length=8, max_length=72)
 
 
 class PhonePasswordResetVerifyRequest(BaseModel):
@@ -97,6 +97,7 @@ class TenantCreateResponse(BaseModel):
     tenant_id: UUID
     invitation_pin: str | None = None
     invitation_email_sent: bool = False
+    invitation_pin_expires_at: datetime | None = None
     invitation_expires_at: datetime
 
 
@@ -110,6 +111,7 @@ class InvitationCreateResponse(BaseModel):
     invitation_id: UUID
     invitation_pin: str | None = None
     email_sent: bool = False
+    pin_expires_at: datetime | None = None
     expires_at: datetime
 
 
