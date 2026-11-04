@@ -73,6 +73,6 @@ For additional platform administrators, use a controlled operator process to pro
 
 - Use HTTPS in production and keep session cookies secure and HTTP-only.
 - Keep the bootstrap key and all provider/database credentials in a secret manager.
-- Configure a production email provider before automating invitation delivery; until that is enabled, deliver the generated invitation link using an approved secure channel.
+- Configure Amazon SES with a verified sender identity and workload IAM permissions to send invitations automatically. If SES is not configured or delivery fails, the administrator can copy and securely deliver the generated invitation link.
 - Do not use real patient information for onboarding tests.
 - Complete security, privacy, backup/restore, audit-retention, and clinical-safety reviews before production patient use.
