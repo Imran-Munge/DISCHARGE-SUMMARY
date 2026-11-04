@@ -401,7 +401,7 @@ def _login_verified(
         raise HTTPException(status_code=401, detail="Sign-in challenge is invalid")
     try:
         _mark_challenge_consumed(db, challenge)
-        user = _resolve_user(db, identity, invitation_code, platform_admin_bootstrap_token)
+        user = _resolve_user(db, identity)
         admin_record = db.get(PlatformAdmin, user.id)
         platform_admin = admin_record is not None and admin_record.revoked_at is None
         active_membership_count = db.scalar(
