@@ -169,6 +169,14 @@ h2 { margin: 0; color: #303a31; font-family: var(--serif); font-size: 20px; font
 .page-footer span:nth-child(2) { margin-left: auto; }
 .page-footer a { color: #748574; }
 
+.auth-owner-panel { padding: 15px; border: 1px solid var(--line); border-radius: 9px; background: #fbfcf8; }
+.auth-owner-panel .eyebrow { margin-bottom: 10px; }
+.auth-owner-panel small { display: block; margin-top: 9px; color: #8b9389; font-size: 10px; line-height: 1.5; }
+.auth-form-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; }
+.auth-form-meta button { border: 0; padding: 0; background: transparent; color: #55735c; font-size: 10px; font-weight: 650; text-align: left; }
+.auth-form-meta button:hover { color: var(--green-dark); text-decoration: underline; }
+.auth-submit:disabled { opacity: .65; cursor: wait; }
+
 @media (max-width: 1150px) {
   .sidebar { width: 220px; min-width: 220px; }
   .main-area { margin-left: 220px; width: calc(100% - 220px); }
