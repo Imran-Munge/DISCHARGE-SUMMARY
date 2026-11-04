@@ -33,7 +33,7 @@ The backend has a PostgreSQL tenant-core schema and initial security foundation.
 
 See [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) for the step-by-step build sequence and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the initial system boundaries.
 
-For first-time local Google onboarding, follow [backend/docs/LOCAL_ONBOARDING.md](backend/docs/LOCAL_ONBOARDING.md).
+For first-time platform administrator provisioning, hospital registration, and team invitations, follow [backend/docs/LOCAL_ONBOARDING.md](backend/docs/LOCAL_ONBOARDING.md). The product UI provides `/admin` for platform administrators and `/team` for hospital administrators; invitations can be delivered through Amazon SES when configured.
 
 ## Local development
 
