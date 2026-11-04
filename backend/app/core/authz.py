@@ -42,7 +42,12 @@ def get_authenticated_user(
     if session is None or session.user.status != "active":
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
     platform_admin = db.get(PlatformAdmin, session.user_id)
-    is_platform_admin = platform_admin is not None and platform_admin.revoked_at is None
+    is_platform_admin = (
+        platform_admin is not None
+        and platform_admin.revoked_at is None
+        and session.user.email is not None
+        and session.user.email.strip().lower() == settings.PLATFORM_ADMIN_EMAIL.strip().lower()
+    )
     return AuthenticatedUser(session.user, session, is_platform_admin)
 
 
