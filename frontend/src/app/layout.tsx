@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Zilla_Slab, Hanken_Grotesk, IBM_Plex_Mono, Caveat } from "next/font/google";
+import { Zilla_Slab, Hanken_Grotesk, IBM_Plex_Mono } from "next/font/google";
 import "./globals.css";
 
 const zillaSlab = Zilla_Slab({
@@ -23,12 +23,6 @@ const ibmPlexMono = IBM_Plex_Mono({
   display: "swap",
 });
 
-const caveat = Caveat({
-  variable: "--font-caveat",
-  subsets: ["latin"],
-  weight: ["400"],
-  display: "swap",
-});
 
 export const metadata: Metadata = {
   title: "Discharge Summary | Clinical Documentation Workspace",
@@ -37,7 +31,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${zillaSlab.variable} ${hankenGrotesk.variable} ${ibmPlexMono.variable} ${caveat.variable}`}>
+    <html lang="en" className={`${zillaSlab.variable} ${hankenGrotesk.variable} ${ibmPlexMono.variable}`}>
       <body>{children}</body>
     </html>
   );
