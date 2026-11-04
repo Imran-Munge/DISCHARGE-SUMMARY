@@ -7,10 +7,11 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from pydantic import BaseModel
 
 from app.core.authz import AuthenticatedUser, get_authenticated_user, require_tenant_membership, require_trusted_origin
 from app.db.dependencies import get_db
-from app.models import AuditEvent, HospitalProfile, PlatformAdmin, Tenant, TenantInvitation
+from app.models import AuditEvent, HospitalProfile, PlatformAdmin, Tenant, TenantInvitation, TenantMembership, User
 from app.schemas.auth import (
     AuditEventPage,
     AuditEventResponse,
@@ -28,6 +29,15 @@ from app.core.config import settings
 router = APIRouter(prefix="/v1", tags=["tenants"])
 logger = logging.getLogger("tenants.invitations")
 INVITATION_TTL = timedelta(days=7)
+
+
+class TeamMemberResponse(BaseModel):
+    user_id: UUID
+    email: str | None
+    role: str
+    status: str
+
+
 
 
 def _send_invitation_email(email: str, tenant_name: str, code: str, expires_at: datetime) -> bool:
@@ -184,6 +194,26 @@ def create_invitation(
     _send_invitation_email(str(payload.email).strip().lower(), db.get(Tenant, tenant_id).name, code, invitation.expires_at)
     response.headers["Cache-Control"] = "no-store"
     return InvitationCreateResponse(invitation_id=invitation.id, invitation_code=code, expires_at=invitation.expires_at)
+
+
+
+@router.get("/tenants/{tenant_id}/members", response_model=list[TeamMemberResponse])
+def list_tenant_members(
+    tenant_id: UUID,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+) -> list[TeamMemberResponse]:
+    require_tenant_membership(db, identity, tenant_id, {"hospital_admin"})
+    rows = db.execute(
+        select(TenantMembership, User.email)
+        .join(User, User.id == TenantMembership.user_id)
+        .where(TenantMembership.tenant_id == tenant_id)
+        .order_by(TenantMembership.role.asc(), User.email.asc())
+    ).all()
+    return [
+        TeamMemberResponse(user_id=membership.user_id, email=email, role=membership.role, status=membership.status)
+        for membership, email in rows
+    ]
 
 
 @router.get("/tenants/{tenant_id}/audit-events", response_model=AuditEventPage)
