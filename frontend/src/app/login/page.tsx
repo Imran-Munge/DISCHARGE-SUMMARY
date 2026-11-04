@@ -145,7 +145,7 @@ export default function LoginPage() {
           {!showActivation ? (
             <form className="auth-form" onSubmit={signIn}>
               <label className="auth-field">Work email<input required type="email" autoComplete="username" value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@hospital.com"/></label>
-              <label className="auth-field">Password<input required type="password" autoComplete="current-password" minLength={10} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Your password"/></label>
+              <label className="auth-field">Password<input required type="password" autoComplete="current-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Your password"/></label>
               <button className="auth-submit" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in to workspace"} <span>↗</span></button>
               <div className="auth-form-meta"><button type="button" onClick={async()=>{if(!email.trim()){setNotice("Enter your email first, then request a reset link.");return;}try{await authApi.requestPasswordReset(email.trim());setNotice("If the account is eligible, a password reset link has been emailed.");}catch(error){setNotice(error instanceof Error?error.message:"Password reset could not be requested.");}}}>Forgot password?</button><button type="button" onClick={()=>{setShowActivation(true);setNotice("");setPassword("");}}>Have an invitation PIN? Activate account</button></div>
             </form>
