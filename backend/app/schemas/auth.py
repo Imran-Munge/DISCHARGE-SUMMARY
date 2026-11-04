@@ -16,8 +16,6 @@ class GoogleLoginRequest(BaseModel):
     id_token: str = Field(min_length=20, max_length=8192)
     challenge_id: UUID
     state: str = Field(min_length=16, max_length=256)
-    invitation_code: str | None = Field(default=None, max_length=256)
-    platform_admin_bootstrap_token: str | None = Field(default=None, max_length=256)
 
 
 class AppleLoginRequest(BaseModel):
@@ -44,6 +42,12 @@ class OtpVerifyRequest(BaseModel):
     phone: str = Field(min_length=7, max_length=32)
     code: str = Field(pattern=r"^[0-9]{6}$")
     invitation_code: str | None = Field(default=None, max_length=256)
+
+
+class InvitationAcceptRequest(BaseModel):
+    email: EmailStr
+    pin: str = Field(pattern=r"^[0-9]{6}$")
+    password: str = Field(min_length=10, max_length=128)
 
 
 class PasswordLoginRequest(BaseModel):
@@ -93,7 +97,8 @@ class TenantCreateRequest(BaseModel):
 
 class TenantCreateResponse(BaseModel):
     tenant_id: UUID
-    invitation_code: str
+    invitation_pin: str | None = None
+    invitation_email_sent: bool = False
     invitation_expires_at: datetime
 
 
@@ -105,7 +110,8 @@ class InvitationCreateRequest(BaseModel):
 
 class InvitationCreateResponse(BaseModel):
     invitation_id: UUID
-    invitation_code: str
+    invitation_pin: str | None = None
+    email_sent: bool = False
     expires_at: datetime
 
 
