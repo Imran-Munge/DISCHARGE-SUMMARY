@@ -14,8 +14,7 @@ class Settings(BaseSettings):
     APPLE_TEAM_ID: str = ""
     APPLE_KEY_ID: str = ""
     APPLE_PRIVATE_KEY_PATH: str = ""
-    PLATFORM_ADMIN_IDENTITIES: str = ""
-    PLATFORM_ADMIN_BOOTSTRAP_TOKEN: str = ""
+    PLATFORM_ADMIN_EMAIL: str = "blackmintlabs@gmail.com"
 
     AUTH_COOKIE_NAME: str = "discharge_session"
     AUTH_SESSION_TTL_SECONDS: int = 2592000
@@ -37,8 +36,11 @@ class Settings(BaseSettings):
     OTP_IP_SEND_LIMIT: int = 10
     OTP_IP_SEND_WINDOW_SECONDS: int = 3600
     PASSWORD_RESET_TOKEN_TTL_SECONDS: int = 3600
-    EMAIL_PROVIDER: Literal["ses", "test"] = "test"
+    EMAIL_PROVIDER: Literal["resend", "ses", "test"] = "test"
     EMAIL_FROM: str = ""
+    RESEND_API_KEY: str = ""
+    INVITATION_PIN_TTL_SECONDS: int = 600
+    INVITATION_PIN_MAX_ATTEMPTS: int = 5
     PASSWORD_RESET_BASE_URL: str = "http://localhost:3000/reset-password"
 
     UPLOAD_BUCKET: str = ""
@@ -69,14 +71,6 @@ class Settings(BaseSettings):
     def frontend_origins(self) -> tuple[str, ...]:
         return self._csv_values(self.FRONTEND_ORIGINS)
 
-    @property
-    def platform_admin_identities(self) -> frozenset[tuple[str, str]]:
-        identities: set[tuple[str, str]] = set()
-        for entry in self._csv_values(self.PLATFORM_ADMIN_IDENTITIES):
-            provider, separator, subject = entry.partition(":")
-            if separator and provider in {"google", "apple"} and subject:
-                identities.add((provider, subject))
-        return frozenset(identities)
 
 
 settings = Settings()
