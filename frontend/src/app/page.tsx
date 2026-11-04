@@ -11,7 +11,8 @@ const patients = [
 
 const navGroups = [
   { label: "WORKSPACE", items: [{ icon: "grid", label: "Overview", active: true }, { icon: "users", label: "Patients" }, { icon: "file", label: "Discharge summaries", count: "8" }, { icon: "clock", label: "Activity history" }] },
-  { label: "HOSPITAL", items: [{ icon: "layout", label: "Templates" }, { icon: "building", label: "Hospital profile" }, { icon: "shield", label: "Team & permissions" }] },
+  { label: "HOSPITAL", items: [{ icon: "layout", label: "Templates" }, { icon: "building", label: "Hospital profile" }, { icon: "shield", label: "Team & permissions" }, { icon: "users", label: "Invite team" }] },
+  { label: "PLATFORM", items: [{ icon: "building", label: "Platform administration" }] },
 ];
 
 function Icon({ name, size = 18 }: { name: string; size?: number }) {
@@ -60,7 +61,7 @@ export default function Home() {
         <nav className="side-nav" aria-label="Main navigation">
           {navGroups.map((group) => <div className="nav-group" key={group.label}>
             <p className="nav-heading">{group.label}</p>
-            {group.items.map((item) => <a key={item.label} className={`nav-link ${item.active ? "active" : ""}`} href={item.label === "Patients" ? "/patients" : item.active ? "#overview" : "#patients"}>
+            {group.items.map((item) => <a key={item.label} className={`nav-link ${item.active ? "active" : ""}`} href={item.label === "Patients" ? "/patients" : item.label === "Team & permissions" || item.label === "Invite team" ? "/team" : item.label === "Platform administration" ? "/admin" : item.active ? "#overview" : "#patients"}>
               <Icon name={item.icon} size={17}/><span>{item.label}</span>{item.count && <small>{item.count}</small>}
             </a>)}
           </div>)}
