@@ -809,6 +809,8 @@ def accept_email_invitation(
         raise HTTPException(status_code=403, detail="Account is disabled")
     elif user.password_hash:
         if not verify_password(payload.password, user.password_hash):
+            invitation.setup_pin_attempt_count += 1
+            db.commit()
             raise HTTPException(status_code=401, detail="This account already has a password. Enter your current password to accept this invitation.")
     else:
         if len(payload.password) < 10:
