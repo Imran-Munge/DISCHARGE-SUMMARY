@@ -64,3 +64,10 @@ python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 If you see `ModuleNotFoundError: No module named 'fastapi'`, return to the `backend` directory, activate the environment with `source .venv/bin/activate`, and run `python -m pip install -r requirements.txt` again.
 
 The frontend runs on http://localhost:3000 and the API on http://localhost:8000.
+
+
+## Authentication and onboarding
+
+- Platform owner: verified Google account configured by `PLATFORM_ADMIN_EMAIL` (currently `blackmintlabs@gmail.com`). No bootstrap key is used.
+- Hospital administrators, doctors and medical staff: invitation PIN emailed to the invited address, followed by personal password setup and email/password sign-in.
+- Production email setup and local testing instructions: [backend/docs/LOCAL_ONBOARDING.md](backend/docs/LOCAL_ONBOARDING.md).
