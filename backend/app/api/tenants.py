@@ -145,7 +145,7 @@ def create_tenant(
     db.commit()
     email_sent = _send_invitation_email(str(payload.initial_admin_email).strip().lower(), tenant.name, invitation_pin, invitation.setup_pin_expires_at)
     response.headers["Cache-Control"] = "no-store"
-    return TenantCreateResponse(tenant_id=tenant.id, invitation_pin=invitation_pin if settings.APP_ENV.lower() in {"development", "test"} else None, invitation_email_sent=email_sent, invitation_expires_at=invitation.expires_at)
+    return TenantCreateResponse(tenant_id=tenant.id, invitation_pin=invitation_pin if settings.APP_ENV.lower() in {"development", "test"} else None, invitation_email_sent=email_sent, invitation_pin_expires_at=invitation.setup_pin_expires_at, invitation_expires_at=invitation.expires_at)
 
 
 @router.get("/tenants/{tenant_id}", response_model=TenantResponse)
@@ -204,7 +204,7 @@ def create_invitation(
     db.commit()
     email_sent = _send_invitation_email(str(payload.email).strip().lower(), db.get(Tenant, tenant_id).name, pin, invitation.setup_pin_expires_at)
     response.headers["Cache-Control"] = "no-store"
-    return InvitationCreateResponse(invitation_id=invitation.id, invitation_pin=pin if settings.APP_ENV.lower() in {"development", "test"} else None, email_sent=email_sent, expires_at=invitation.expires_at)
+    return InvitationCreateResponse(invitation_id=invitation.id, invitation_pin=pin if settings.APP_ENV.lower() in {"development", "test"} else None, email_sent=email_sent, pin_expires_at=invitation.setup_pin_expires_at, expires_at=invitation.expires_at)
 
 
 
