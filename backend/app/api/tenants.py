@@ -47,7 +47,7 @@ def _send_invitation_email(email: str, tenant_name: str, code: str, expires_at: 
                 "Body": {
                     "Text": {
                         "Data": (
-                            f"You have been invited to join {tenant_name} on Discharge Summary.\\n\\n"
+                            f"You have been invited to join {tenant_name} on Discharge Summary.\n\n"
                             f"Accept your invitation: {invitation_url}\n\n"
                             f"This link can be used once and expires at {expires_at.isoformat()}. "
                             "Sign in with the exact email address that received this invitation."
