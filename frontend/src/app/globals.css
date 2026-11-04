@@ -584,3 +584,46 @@ p { line-height: 1.65; }
   .auth-story h1 { font-size: clamp(40px, 10vw, 48px); }
   .auth-card-heading h2 { font-size: 30px; }
 }
+
+
+/* Hospital and platform administration */
+.management-page{min-height:100vh;background:#f7f7f2;color:#29362d;padding:0 clamp(20px,5vw,76px);display:flex;flex-direction:column}
+.management-header{height:82px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e4e8df}
+.management-back{font:500 11px var(--font-ibm-plex-mono);color:#738071;text-decoration:none}
+.management-content{width:min(1120px,100%);margin:0 auto;padding:62px 0 80px}
+.management-intro{max-width:660px;margin-bottom:34px}
+.management-intro>.eyebrow{font:500 10px var(--font-ibm-plex-mono);letter-spacing:1.4px;color:#71816e}
+.management-intro h1{font:500 clamp(38px,5vw,62px)/1.05 var(--font-zilla-slab);letter-spacing:-1.5px;margin:12px 0;color:#293b30}
+.management-intro h1 em{font-style:normal;color:#789176}
+.management-intro>p:last-child{font:400 16px/1.7 var(--font-hanken-grotesk);color:#788176;max-width:610px}
+.management-grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(270px,.75fr);gap:22px;align-items:start}
+.management-card,.management-side{background:#fffefa;border:1px solid #e5e9e1;border-radius:14px;padding:clamp(22px,3vw,34px);box-shadow:0 14px 40px #314b3508}
+.management-card h1{font:500 36px var(--font-zilla-slab);margin:0 0 12px}
+.management-card h2,.management-side h2{font:500 25px var(--font-zilla-slab);margin:0 0 5px;color:#314335}
+.management-card>p,.management-card-head p{font:400 13px/1.6 var(--font-hanken-grotesk);color:#7b8578}
+.management-card-head{display:flex;gap:14px;align-items:flex-start;margin-bottom:26px}
+.management-icon{width:42px;height:42px;flex:none;display:grid;place-items:center;border-radius:11px;background:#eaf0e7;color:#537654;font-size:24px}
+.management-form{display:grid;gap:17px}
+.management-form label{display:grid;gap:7px;font:500 11px var(--font-ibm-plex-mono);color:#687568}
+.management-form input,.management-form select,.management-copy-row input{width:100%;min-width:0;height:45px;border:1px solid #e1e6dd;border-radius:7px;background:#fff;padding:0 12px;color:#344438;font:400 14px var(--font-hanken-grotesk);outline:none}
+.management-form input:focus,.management-form select:focus{border-color:#81977c;box-shadow:0 0 0 3px #81977c1a}
+.management-primary,.management-secondary{min-height:46px;padding:0 17px;border:0;border-radius:7px;background:#354e39;color:#fff;display:inline-flex;align-items:center;justify-content:center;gap:12px;text-decoration:none;font:500 11px var(--font-ibm-plex-mono);cursor:pointer}
+.management-primary:disabled{opacity:.55;cursor:not-allowed}
+.management-secondary{background:#edf2ea;color:#415d43}
+.management-notice{padding:12px 14px;border-radius:7px;background:#f0f4ed;color:#526b50;font:400 12px/1.55 var(--font-hanken-grotesk);margin:17px 0 0}
+.management-invite{margin-top:20px;padding:17px;border:1px solid #dce7d9;background:#f7faf5;border-radius:9px}
+.management-invite>strong{font:500 16px var(--font-zilla-slab);color:#35513a}
+.management-invite p{font:400 12px/1.6 var(--font-hanken-grotesk);color:#697568}
+.management-copy-row{display:flex;gap:8px;align-items:center}
+.management-copy-row input{font:400 10px var(--font-ibm-plex-mono)}
+.management-copy-row button{height:45px;flex:none;padding:0 13px;border:0;border-radius:6px;background:#354e39;color:white;font:500 10px var(--font-ibm-plex-mono);cursor:pointer}
+.management-invite small{display:block;margin-top:10px;color:#8b9588;font:400 9px var(--font-ibm-plex-mono);overflow-wrap:anywhere}
+.management-side{background:#edf2e9;border-color:#e0e8dc;box-shadow:none}
+.management-side-mark{width:42px;height:42px;display:grid;place-items:center;border-radius:50%;background:#dce8d8;color:#547451;font-size:22px;margin-bottom:20px}
+.management-side h2{font-size:27px}
+.management-side ul{padding-left:18px;margin:18px 0;color:#667465;font:400 13px/1.8 var(--font-hanken-grotesk)}
+.management-side li{padding:4px 0}
+.management-side-foot{border-top:1px solid #d9e3d5;padding-top:15px;margin-top:22px;color:#879184;font:400 9px var(--font-ibm-plex-mono);overflow-wrap:anywhere}
+.management-side-foot strong{display:block;color:#405541;font-size:11px;margin-top:6px}
+@media(max-width:760px){.management-content{padding:38px 0 55px}.management-grid{grid-template-columns:1fr}.management-side{order:2}.management-header{height:70px}.management-intro h1{font-size:42px}}
+@media(max-width:480px){.management-page{padding:0 16px}.management-copy-row{flex-direction:column;align-items:stretch}.management-copy-row button{width:100%}.management-card{padding:21px}}
