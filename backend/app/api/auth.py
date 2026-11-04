@@ -28,7 +28,6 @@ from app.models import (
     AuthSession,
     ExternalIdentity,
     PlatformAdmin,
-    PlatformAdminBootstrap,
     Tenant,
     TenantInvitation,
     TenantMembership,
@@ -147,85 +146,6 @@ def _mark_challenge_consumed(db: Session, challenge: AuthChallenge) -> None:
         raise HTTPException(status_code=401, detail="Sign-in challenge has already been used")
 
 
-def _accept_invitation(db: Session, code: str, identity: VerifiedIdentity) -> User:
-    invitation = db.scalar(
-        select(TenantInvitation)
-        .where(TenantInvitation.token_hash == _digest(code))
-        .with_for_update()
-    )
-    now = datetime.now(timezone.utc)
-    invitation_expires_at = now
-    if invitation is not None:
-        invitation_expires_at = (
-        invitation.expires_at.replace(tzinfo=timezone.utc)
-        if invitation.expires_at.tzinfo is None else invitation.expires_at
-        )
-    if (
-        invitation is None
-        or invitation.accepted_at is not None
-        or invitation_expires_at <= now
-    ):
-        raise HTTPException(status_code=403, detail="Invitation is invalid or expired")
-    tenant = db.get(Tenant, invitation.tenant_id)
-    if tenant is None or tenant.status != "active":
-        raise HTTPException(status_code=403, detail="Hospital workspace is not active")
-
-    verified_email = identity.email.lower() if identity.email and identity.email_verified else None
-    invited_email = invitation.email.lower()
-    if verified_email != invited_email:
-        logger.warning(
-            "%s invitation email mismatch reason=INVITATION_EMAIL_MISMATCH",
-            identity.provider.capitalize(),
-        )
-        raise HTTPException(status_code=403, detail="Provider account does not match invitation")
-    user = None
-    if verified_email == invited_email:
-        user = db.scalar(select(User).where(func.lower(User.email) == verified_email))
-    if user is None:
-        user = User(email=verified_email if verified_email == invited_email else None, status="active")
-        db.add(user)
-        db.flush()
-    elif user.status == "disabled":
-        raise HTTPException(status_code=403, detail="Account is disabled")
-
-    existing_identity = db.scalar(
-        select(ExternalIdentity).where(
-            ExternalIdentity.provider == identity.provider,
-            ExternalIdentity.provider_subject == identity.subject,
-        )
-    )
-    if existing_identity is not None and existing_identity.user_id != user.id:
-        raise HTTPException(status_code=409, detail="Provider identity is already linked")
-    if existing_identity is None:
-        db.add(ExternalIdentity(user_id=user.id, provider=identity.provider, provider_subject=identity.subject))
-
-    membership = db.scalar(
-        select(TenantMembership).where(
-            TenantMembership.tenant_id == invitation.tenant_id,
-            TenantMembership.user_id == user.id,
-        )
-    )
-    if membership is None:
-        db.add(TenantMembership(tenant_id=invitation.tenant_id, user_id=user.id, role=invitation.role, status="active"))
-    elif membership.status != "active":
-        raise HTTPException(status_code=403, detail="Membership is not active")
-
-    user.status = "active"
-    invitation.accepted_at = now
-    invitation.accepted_by_user_id = user.id
-    record_event(
-        db,
-        action="membership.invitation.accepted",
-        resource_type="tenant_invitation",
-        outcome="success",
-        actor_user_id=user.id,
-        actor_type="user",
-        tenant_id=invitation.tenant_id,
-        resource_id=invitation.id,
-    )
-    return user
-
-
 def _platform_admin_bootstrap_allowed(
     db: Session,
     identity: VerifiedIdentity,
@@ -239,11 +159,6 @@ def _platform_admin_bootstrap_allowed(
         and identity.email_verified
         and secrets.compare_digest(identity.email.strip().lower(), configured_email)
     )
-
-
-def _claim_first_platform_admin(db: Session, user_id: UUID) -> None:
-    if db.get(PlatformAdminBootstrap, 1) is None:
-        db.add(PlatformAdminBootstrap(id=1, user_id=user_id))
 
 
 def _resolve_user(
@@ -956,7 +871,23 @@ def password_reset_request(payload: PasswordResetRequest, request: Request, db: 
         expires_at = datetime.now(timezone.utc) + timedelta(seconds=settings.PASSWORD_RESET_TOKEN_TTL_SECONDS)
         db.add(PasswordResetToken(user_id=user.id, token_hash=token_digest(token), expires_at=expires_at))
         record_event(db, action="auth.password_reset.request", resource_type="password_reset", outcome="success", actor_user_id=user.id, actor_type="user", request_id=request.headers.get("x-request-id"))
-        if settings.EMAIL_PROVIDER == "ses" and settings.EMAIL_FROM:
+        if settings.EMAIL_FROM and settings.EMAIL_PROVIDER == "resend" and settings.RESEND_API_KEY:
+            import httpx
+            separator = "&" if "?" in settings.PASSWORD_RESET_BASE_URL else "?"
+            link = f"{settings.PASSWORD_RESET_BASE_URL}{separator}token={token}"
+            email_response = httpx.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {settings.RESEND_API_KEY}", "Content-Type": "application/json"},
+                json={
+                    "from": settings.EMAIL_FROM,
+                    "to": [email],
+                    "subject": "Reset your Discharge Summary password",
+                    "text": f"Reset your password using this link: {link}\\nThis link expires in one hour.",
+                },
+                timeout=15.0,
+            )
+            email_response.raise_for_status()
+        elif settings.EMAIL_PROVIDER == "ses" and settings.EMAIL_FROM:
             import boto3
             separator = "&" if "?" in settings.PASSWORD_RESET_BASE_URL else "?"
             link = f"{settings.PASSWORD_RESET_BASE_URL}{separator}token={token}"
@@ -965,7 +896,7 @@ def password_reset_request(payload: PasswordResetRequest, request: Request, db: 
                 Destination={"ToAddresses": [email]},
                 Message={
                     "Subject": {"Data": "Reset your Discharge Summary password"},
-                    "Body": {"Text": {"Data": f"Reset your password using this link: {link}\nThis link expires in one hour."}},
+                    "Body": {"Text": {"Data": f"Reset your password using this link: {link}\\nThis link expires in one hour."}},
                 },
             )
         db.commit()
