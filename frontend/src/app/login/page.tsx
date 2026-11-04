@@ -153,8 +153,8 @@ export default function LoginPage() {
             <form className="auth-form" onSubmit={activateInvitation}>
               <label className="auth-field">Invited work email<input required type="email" autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="the email your hospital invited"/></label>
               <label className="auth-field">6-digit invitation PIN<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={pin} onChange={e=>setPin(e.target.value.replace(/\D/g,"").slice(0,6))} placeholder="Enter PIN from your email"/></label>
-              <label className="auth-field">Create password<input required type="password" autoComplete="new-password" minLength={10} value={password} onChange={e=>setPassword(e.target.value)} placeholder="At least 10 characters"/></label>
-              <label className="auth-field">Confirm password<input required type="password" autoComplete="new-password" minLength={10} value={confirmPassword} onChange={e=>setConfirmPassword(e.target.value)} placeholder="Re-enter your password"/></label>
+              <label className="auth-field">Create password or enter your current password<input required type="password" autoComplete="new-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="New: at least 10 characters"/></label>
+              <label className="auth-field">Confirm password<input required type="password" autoComplete="new-password" minLength={8} value={confirmPassword} onChange={e=>setConfirmPassword(e.target.value)} placeholder="Re-enter your password"/></label>
               <button className="auth-submit" type="submit" disabled={busy}>{busy ? "Activating account…" : "Verify PIN & create account"} <span>↗</span></button>
               <div className="auth-form-meta"><button type="button" onClick={()=>{setShowActivation(false);setNotice("");setPin("");setPassword("");setConfirmPassword("");}}>Back to sign in</button></div>
             </form>
