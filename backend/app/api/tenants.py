@@ -48,7 +48,7 @@ def _send_invitation_email(email: str, tenant_name: str, code: str, expires_at: 
                     "Text": {
                         "Data": (
                             f"You have been invited to join {tenant_name} on Discharge Summary.\\n\\n"
-                            f"Accept your invitation: {invitation_url}\\n\\n"
+                            f"Accept your invitation: {invitation_url}\n\n"
                             f"This link can be used once and expires at {expires_at.isoformat()}. "
                             "Sign in with the exact email address that received this invitation."
                         )
@@ -69,6 +69,21 @@ def _send_invitation_email(email: str, tenant_name: str, code: str, expires_at: 
     except Exception:
         logger.exception("Invitation email delivery failed; secure link remains available to the administrator")
         return False
+
+
+
+@router.get("/tenants", response_model=list[TenantResponse])
+def list_tenants(
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+) -> list[TenantResponse]:
+    if not identity.is_platform_admin:
+        raise HTTPException(status_code=403, detail="Platform administration access required")
+    tenants = db.scalars(select(Tenant).order_by(Tenant.name.asc())).all()
+    return [
+        TenantResponse(id=tenant.id, name=tenant.name, status=tenant.status, timezone=tenant.timezone)
+        for tenant in tenants
+    ]
 
 
 @router.post("/tenants", response_model=TenantCreateResponse, status_code=status.HTTP_201_CREATED)
