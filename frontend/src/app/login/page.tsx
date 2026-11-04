@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import Script from "next/script";
 import { authApi } from "../lib/auth-api";
 import { AuthNotice } from "../lib/AuthNotice";
+import { postLoginDestination } from "../lib/admin-auth-flow.js";
 
 type GoogleIdentityServices = {
   accounts: {
@@ -29,15 +30,10 @@ type GoogleIdentityServices = {
 export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [pin, setPin] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [showActivation, setShowActivation] = useState(false);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
   const googleButtonRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => { authApi.me().catch(() => undefined); }, []);
 
   async function initializeGoogleSignIn() {
     const google = (window as Window & { google?: GoogleIdentityServices }).google;
@@ -55,9 +51,10 @@ export default function LoginPage() {
           if (!credential) { setNotice("Google did not return a sign-in credential. Please try again."); return; }
           setBusy(true);
           try {
-            await authApi.googleLogin(credential, challenge.challenge_id, challenge.state);
+            const result = await authApi.googleLogin(credential, challenge.challenge_id, challenge.state);
             setNotice("Signed in. Opening your workspace…");
-            window.location.assign("/");
+            const next = new URLSearchParams(window.location.search).get("next");
+            window.location.assign(postLoginDestination(next, result.user?.is_platform_admin === true));
           } catch (error) {
             setNotice(error instanceof Error ? error.message : "Only the configured platform owner can use Google sign-in.");
           } finally { setBusy(false); }
@@ -78,23 +75,11 @@ export default function LoginPage() {
     event.preventDefault();
     setBusy(true); setNotice("");
     try {
-      await authApi.passwordLogin(email.trim(), password);
-      window.location.assign("/");
+      const result = await authApi.passwordLogin(email.trim(), password);
+      const next = new URLSearchParams(window.location.search).get("next");
+      window.location.assign(postLoginDestination(next, result.user?.is_platform_admin === true));
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Email or password is incorrect.");
-    } finally { setBusy(false); }
-  }
-
-  async function activateInvitation(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (password !== confirmPassword) { setNotice("Your passwords do not match."); return; }
-    setBusy(true); setNotice("");
-    try {
-      await authApi.acceptInvitation(email.trim(), pin, password);
-      setNotice("Your account is ready. Opening your hospital workspace…");
-      window.location.assign("/");
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Invitation could not be activated.");
     } finally { setBusy(false); }
   }
 
@@ -128,8 +113,8 @@ export default function LoginPage() {
         <section className="auth-card" aria-label="Sign in">
           <div className="auth-card-heading">
             <p className="eyebrow">SECURE WORKSPACE ACCESS</p>
-            <h2>{showActivation ? "Activate your invitation." : "Welcome back."}</h2>
-            <p>{showActivation ? "Enter the one-time PIN sent to your invited email, then create your personal password." : "Platform owner: continue with Google. Hospital team: use your invited email and password."}</p>
+            <h2>Welcome back.</h2>
+            <p>Platform owner: continue with Google. Hospital team: use your invited email and password.</p>
           </div>
 
           <div className="auth-owner-panel">
@@ -142,23 +127,12 @@ export default function LoginPage() {
 
           <div className="auth-divider"><span/> <small>HOSPITAL TEAM ACCESS</small> <span/></div>
 
-          {!showActivation ? (
             <form className="auth-form" onSubmit={signIn}>
               <label className="auth-field">Work email<input required type="email" autoComplete="username" value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@hospital.com"/></label>
               <label className="auth-field">Password<input required type="password" autoComplete="current-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Your password"/></label>
               <button className="auth-submit" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in to workspace"} <span>↗</span></button>
-              <div className="auth-form-meta"><button type="button" onClick={async()=>{if(!email.trim()){setNotice("Enter your email first, then request a reset link.");return;}try{await authApi.requestPasswordReset(email.trim());setNotice("If the account is eligible, a password reset link has been emailed.");}catch(error){setNotice(error instanceof Error?error.message:"Password reset could not be requested.");}}}>Forgot password?</button><button type="button" onClick={()=>{setShowActivation(true);setNotice("");setPassword("");}}>Have an invitation PIN? Activate account</button></div>
+              <div className="auth-form-meta"><Link href="/forgot-password">Forgot password?</Link><Link href="/activate">Have an invitation code? Activate account</Link></div>
             </form>
-          ) : (
-            <form className="auth-form" onSubmit={activateInvitation}>
-              <label className="auth-field">Invited work email<input required type="email" autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="the email your hospital invited"/></label>
-              <label className="auth-field">6-digit invitation PIN<input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={pin} onChange={e=>setPin(e.target.value.replace(/\D/g,"").slice(0,6))} placeholder="Enter PIN from your email"/></label>
-              <label className="auth-field">Create password or enter your current password<input required type="password" autoComplete="new-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="New: at least 10 characters"/></label>
-              <label className="auth-field">Confirm password<input required type="password" autoComplete="new-password" minLength={8} value={confirmPassword} onChange={e=>setConfirmPassword(e.target.value)} placeholder="Re-enter your password"/></label>
-              <button className="auth-submit" type="submit" disabled={busy}>{busy ? "Activating account…" : "Verify PIN & create account"} <span>↗</span></button>
-              <div className="auth-form-meta"><button type="button" onClick={()=>{setShowActivation(false);setNotice("");setPin("");setPassword("");setConfirmPassword("");}}>Back to sign in</button></div>
-            </form>
-          )}
 
           <AuthNotice message={notice}/>
           <p className="auth-terms">By continuing, you agree to our <a href="#terms">Terms of Service</a> and <a href="#privacy">Privacy Policy</a>.</p>

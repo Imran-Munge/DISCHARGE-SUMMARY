@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 
 const patients = [
   { bed: "12", name: "Rohan Mehta", age: "54 M", diagnosis: "Community-acquired pneumonia", unit: "General Medicine", updated: "12 min ago", status: "Needs review", tone: "amber" },
@@ -37,7 +38,7 @@ function Icon({ name, size = 18 }: { name: string; size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name] ?? paths.file}</svg>;
 }
 
-export default function Home() {
+function HospitalWorkspace() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("All");
   const visiblePatients = useMemo(() => patients.filter((patient) => {
@@ -49,10 +50,10 @@ export default function Home() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <a className="brand" href="/" aria-label="Discharge Summary home">
+        <Link className="brand" href="/" aria-label="Discharge Summary home">
           <span className="brand-mark"><span/><span/><span/><span/></span>
           <span className="brand-name">discharge<span>summary</span></span>
-        </a>
+        </Link>
         <div className="hospital-switcher">
           <div className="hospital-avatar">SH</div>
           <div className="hospital-copy"><strong>Silverline Hospital</strong><span>General Medicine · Unit II</span></div>
@@ -61,7 +62,7 @@ export default function Home() {
         <nav className="side-nav" aria-label="Main navigation">
           {navGroups.map((group) => <div className="nav-group" key={group.label}>
             <p className="nav-heading">{group.label}</p>
-            {group.items.map((item) => <a key={item.label} className={`nav-link ${item.active ? "active" : ""}`} href={item.label === "Patients" ? "/patients" : item.label === "Team & permissions" || item.label === "Team & invitations" ? "/team" : item.label === "Platform administration" ? "/admin" : item.active ? "#overview" : "#patients"}>
+            {group.items.map((item) => <a key={item.label} className={`nav-link ${item.active ? "active" : ""}`} href={item.label === "Patients" ? "/patients" : item.label === "Team & permissions" || item.label === "Team & invitations" ? "/team" : item.label === "Platform administration" ? "/platform" : item.active ? "#overview" : "#patients"}>
               <Icon name={item.icon} size={17}/><span>{item.label}</span>{item.count && <small>{item.count}</small>}
             </a>)}
           </div>)}
@@ -79,7 +80,7 @@ export default function Home() {
         </header>
         <div className="content-wrap">
           <section className="welcome-row">
-            <div><p className="eyebrow">TUESDAY · GENERAL MEDICINE</p><h1>Good afternoon, Dr. Mehta<span>.</span></h1><p className="welcome-subtitle">Here’s what’s happening across your unit today.</p></div>
+            <div><p className="eyebrow">TUESDAY · GENERAL MEDICINE</p><h1>Good afternoon, Dr. Mehta<span>.</span></h1><p className="welcome-subtitle">Here&apos;s what&apos;s happening across your unit today.</p></div>
             <a className="primary-button" href="/create-summary"><Icon name="plus" size={17}/> Create discharge summary</a>
           </section>
 
@@ -102,7 +103,7 @@ export default function Home() {
               <div className="panel-heading"><div><p className="eyebrow">GET STARTED</p><h2>Quick actions</h2></div></div>
               <a className="quick-action" href="#patients"><span className="quick-icon"><Icon name="upload" size={18}/></span><span><strong>Upload case file</strong><small>Add photos, PDFs or reports</small></span><Icon name="chevron" size={16}/></a>
               <a className="quick-action" href="/create-summary"><span className="quick-icon"><Icon name="plus" size={18}/></span><span><strong>Start a new summary</strong><small>Choose a patient and template</small></span><Icon name="chevron" size={16}/></a>
-              <a className="quick-action" href="#patients"><span className="quick-icon"><Icon name="layout" size={18}/></span><span><strong>Browse templates</strong><small>Use your unit's house style</small></span><Icon name="chevron" size={16}/></a>
+              <a className="quick-action" href="#patients"><span className="quick-icon"><Icon name="layout" size={18}/></span><span><strong>Browse templates</strong><small>Use your unit&apos;s house style</small></span><Icon name="chevron" size={16}/></a>
               <div className="quick-note"><span className="note-check"><Icon name="check" size={13}/></span><span>Every clinical line stays linked to its source. You review and sign before it leaves.</span></div>
             </div>
           </section>
@@ -119,3 +120,5 @@ export default function Home() {
     </div>
   );
 }
+
+export default HospitalWorkspace;

@@ -9,8 +9,24 @@
   --green: #294b3b;
   --green-dark: #203d30;
   --green-soft: #e9f0e9;
-  --serif: Georgia, "Times New Roman", serif;
-  --sans: Arial, Helvetica, sans-serif;
+  --font-ui: Inter, Arial, Helvetica, sans-serif;
+  --font-sans: var(--font-ui);
+  --serif: var(--font-sans);
+  --sans: var(--font-sans);
+  --font-zilla-slab: var(--font-sans);
+  --font-hanken-grotesk: var(--font-sans);
+  --font-ibm-plex-mono: var(--font-sans);
+  --text-primary: #252b25;
+  --text-secondary: #667066;
+  --text-muted: #747d73;
+  --text-heading-xs: 0.6875rem;
+  --text-caption: 0.75rem;
+  --text-body-sm: 0.875rem;
+  --text-body: 0.9375rem;
+  --text-large: 1.125rem;
+  --text-heading-sm: 1.25rem;
+  --text-heading: 1.5rem;
+  --text-display: 2rem;
   --background: var(--paper);
   --foreground: var(--ink);
 }
@@ -18,8 +34,8 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-ui);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 * { box-sizing: border-box; }
@@ -373,13 +389,12 @@ h2 { margin: 0; color: #303a31; font-family: var(--serif); font-size: 20px; font
 .patients-route .nav-link span:first-child, .create-route .nav-link span:first-child { display:inline-flex; align-items:center; justify-content:center; width:18px; }
 
 
-/* Reference typography system: Zilla Slab primary; IBM Plex Mono for navigation/UI; Hanken Grotesk sparingly in footer */
+/* Legacy font aliases are kept on the same Inter UI family. */
 :root {
-  --serif: var(--font-zilla-slab), "Zilla Slab", Georgia, serif;
-  --sans: var(--font-zilla-slab), "Zilla Slab", Georgia, serif;
-  --mono: var(--font-ibm-plex-mono), "IBM Plex Mono", monospace;
-  --hand: var(--font-zilla-slab), "Zilla Slab", Georgia, serif;
-  --font-ui: var(--font-ibm-plex-mono), "IBM Plex Mono", monospace;
+  --serif: var(--font-sans);
+  --sans: var(--font-sans);
+  --mono: var(--font-sans);
+  --hand: var(--font-sans);
 }
 body {
   font-family: var(--sans);
@@ -633,6 +648,12 @@ p { line-height: 1.65; }
 .management-side li{padding:4px 0}
 .management-side-foot{border-top:1px solid #d9e3d5;padding-top:15px;margin-top:22px;color:#879184;font:400 9px var(--font-ibm-plex-mono);overflow-wrap:anywhere}
 .management-side-foot strong{display:block;color:#405541;font-size:11px;margin-top:6px}
+.onboarding-card form{display:flex;flex-direction:column}
+.management-field{display:flex;flex-direction:column;gap:8px;margin-bottom:16px;color:#405041;font-size:13px;font-weight:600}
+.management-field input{width:100%;height:46px;border:1px solid #d9dfd5;border-radius:7px;background:#fff;color:#29362d;padding:0 13px;font-size:15px;outline:none}
+.management-field input:focus{border-color:#657c68;box-shadow:0 0 0 3px #657c6817}
+.management-error{margin:-8px 0 18px;padding:12px 14px;border:1px solid #dc2626;border-radius:7px;background:#fef2f2;color:#b91c1c;font-size:13px;line-height:1.45}
+.onboarding-card .management-primary{width:100%;margin-top:4px}
 @media(max-width:760px){.management-content{padding:38px 0 55px}.management-grid{grid-template-columns:1fr}.management-side{order:2}.management-header{height:70px}.management-intro h1{font-size:42px}}
 @media(max-width:480px){.management-page{padding:0 16px}.management-copy-row{flex-direction:column;align-items:stretch}.management-copy-row button{width:100%}.management-card{padding:21px}}
 
@@ -657,3 +678,542 @@ p { line-height: 1.65; }
 .management-team-row em{font:500 8px var(--font-ibm-plex-mono);font-style:normal;color:#8b7660;background:#f5f0e8;border-radius:20px;padding:5px 8px}
 .management-team-row em.active{color:#557451;background:#edf4eb}
 .management-team-empty{font:400 12px var(--font-hanken-grotesk);color:#899488}
+
+
+/* Shared application typography */
+body,
+button,
+input,
+select,
+textarea {
+  font-family: var(--font-sans);
+}
+
+body {
+  font-size: var(--text-body);
+  line-height: 1.55;
+}
+
+h1,
+h2,
+h3,
+.brand-name,
+.hospital-avatar,
+.stat-value,
+.patient-summary-strip strong,
+.clinical-note > span,
+.auth-story h1,
+.auth-story-copy,
+.auth-proof strong,
+.auth-card-heading h2,
+.auth-card-heading > p:last-child,
+.auth-field > input,
+.phone-input input,
+.management-intro h1,
+.management-card h1,
+.management-card h2,
+.management-side h2,
+.management-invite > strong,
+.management-team-heading strong,
+.management-team-avatar,
+.management-tenant-row strong {
+  font-family: var(--font-sans);
+}
+
+h1 {
+  font-size: var(--text-display);
+  line-height: 1.15;
+  letter-spacing: -0.035em;
+  font-weight: 600;
+}
+
+h2 {
+  font-size: var(--text-heading);
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+  font-weight: 600;
+}
+
+h3 {
+  font-size: var(--text-heading-sm);
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  font-weight: 600;
+}
+
+p,
+td,
+th,
+label,
+button,
+input,
+select,
+textarea {
+  line-height: 1.5;
+}
+
+.nav-heading,
+.eyebrow,
+.management-back,
+.management-intro > .eyebrow,
+.auth-story > .eyebrow,
+.auth-card-heading .eyebrow,
+.auth-mode-switch button,
+.auth-google,
+.auth-field,
+.auth-submit,
+.management-form label,
+.management-primary,
+.management-secondary,
+.management-copy-row button,
+.management-team-row em,
+.management-team-heading span,
+.management-team-person small,
+.management-tenant-row em,
+.management-tenant-row small,
+.management-side-foot,
+.management-invite small,
+.auth-header-note,
+.auth-proof span,
+.auth-float-note,
+.auth-divider small,
+.auth-method-switch button,
+.auth-form-meta button,
+.auth-remember,
+.auth-story-footer,
+.auth-notice {
+  font-family: var(--font-sans);
+}
+
+.nav-heading,
+.eyebrow {
+  font-size: var(--text-heading-xs);
+  line-height: 1.4;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+}
+
+.welcome-subtitle,
+.panel-subtitle,
+.auth-story-copy,
+.management-intro > p:last-child {
+  color: var(--text-secondary);
+  font-size: var(--text-body-sm);
+  line-height: 1.65;
+}
+
+.nav-link,
+.breadcrumb,
+.system-status,
+.topbar-date,
+.hospital-copy strong,
+.profile-copy strong,
+.review-content strong,
+.patient-name strong {
+  font-size: var(--text-body-sm);
+  line-height: 1.45;
+}
+
+.nav-link small,
+.hospital-copy span,
+.profile-copy span,
+.stat-top,
+.stat-foot,
+.count-pill,
+.directory-count,
+.summary-label,
+.patient-summary-strip small,
+.cell-subline,
+.patient-id,
+.detail-grid small,
+.drawer-id,
+.drawer-disclaimer,
+.modal-footer > span,
+.workflow-step small,
+.auth-header-note,
+.auth-proof span,
+.auth-terms,
+.auth-notice,
+.page-footer {
+  font-size: var(--text-caption);
+}
+
+.primary-button,
+.secondary-button,
+.text-link,
+.panel-footer a,
+.table-bottom a,
+.help-card a,
+.management-primary,
+.management-secondary {
+  font-size: var(--text-body-sm);
+  font-weight: 600;
+}
+
+.stat-value,
+.patient-summary-strip strong {
+  font-size: 1.875rem;
+  line-height: 1;
+  letter-spacing: -0.025em;
+  font-weight: 600;
+}
+
+.nav-link,
+.nav-link.active,
+.hospital-copy strong,
+.review-content strong,
+.form-field,
+.workflow-step strong,
+.management-card h2,
+.management-side h2 {
+  font-weight: 500;
+}
+
+.primary-button,
+.help-card strong,
+.profile-copy strong,
+.breadcrumb strong,
+.management-primary,
+.management-secondary,
+.management-team-heading strong,
+.management-team-person strong,
+.management-tenant-row strong {
+  font-weight: 600;
+}
+
+.auth-story h1 {
+  font-size: clamp(2.75rem, 5vw, 4rem);
+  line-height: 1.08;
+}
+
+.auth-card-heading h2 {
+  font-size: 1.875rem;
+  line-height: 1.2;
+}
+
+.auth-card-heading > p:last-child,
+.auth-story-copy {
+  font-weight: 400;
+}
+
+.auth-field > input,
+.phone-input input,
+.management-form input,
+.management-form select,
+.management-copy-row input,
+.form-field input,
+.form-field select {
+  font-weight: 400;
+}
+
+.management-intro h1 {
+  font-size: clamp(2.25rem, 5vw, 3.75rem);
+  line-height: 1.08;
+}
+
+.management-card h2,
+.management-side h2,
+.management-team-heading strong {
+  font-size: 1.375rem;
+}
+
+@media (max-width: 850px) {
+  h1 { font-size: 2rem; }
+  .auth-story h1 { font-size: clamp(2.5rem, 10vw, 3rem); }
+  .management-intro h1 { font-size: 2.5rem; }
+}
+
+@media (max-width: 600px) {
+  body { font-size: var(--text-body-sm); }
+  h1 { font-size: 1.75rem; }
+  h2 { font-size: 1.375rem; }
+  h3 { font-size: 1.125rem; }
+  .stat-value,
+  .patient-summary-strip strong { font-size: 1.625rem; }
+  .auth-story h1 { font-size: 2.25rem; }
+  .auth-card-heading h2 { font-size: 1.625rem; }
+  .management-intro h1 { font-size: 2.125rem; }
+}
+
+/* Login and platform administration visual system */
+.auth-page {
+  background: #f4f6f3;
+  color: #26352c;
+}
+
+.auth-layout {
+  gap: clamp(48px, 8vw, 104px);
+}
+
+.auth-card {
+  background: #ffffff;
+  border-color: #e1e5df;
+  border-radius: 12px;
+  box-shadow: 0 20px 50px rgba(28, 55, 39, 0.09);
+}
+
+.auth-card-heading h2,
+.auth-card-heading > p:last-child,
+.auth-story h1,
+.auth-story-copy,
+.auth-field > input,
+.phone-input input {
+  font-family: var(--font-sans);
+  font-style: normal;
+}
+
+.auth-card-heading h2 {
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+
+.auth-card-heading > p:last-child,
+.auth-story-copy {
+  color: #667168;
+}
+
+.auth-story h1 {
+  max-width: 620px;
+  font-size: clamp(2.75rem, 4vw, 3.25rem);
+  line-height: 1.08;
+  letter-spacing: -0.035em;
+  white-space: normal;
+}
+
+.auth-story h1 em {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.auth-story-copy {
+  max-width: 520px;
+  font-size: var(--text-body);
+}
+
+.auth-owner-panel {
+  margin-top: 22px;
+}
+
+.auth-owner-panel small {
+  display: block;
+  margin-top: 8px;
+  color: var(--text-muted);
+  font-size: var(--text-caption);
+  line-height: 1.5;
+}
+
+.auth-google {
+  height: 46px;
+}
+
+.auth-google-button {
+  border-radius: 6px;
+}
+
+.auth-form {
+  gap: 14px;
+}
+
+.auth-field > input,
+.phone-input {
+  height: 46px;
+  background: #fff;
+  border-color: #dfe4de;
+  border-radius: 6px;
+  font-size: var(--text-body-sm);
+}
+
+.auth-field > input:focus,
+.phone-input:focus-within {
+  border-color: #78927d;
+  box-shadow: 0 0 0 3px rgba(120, 146, 125, 0.14);
+}
+
+.auth-remember {
+  align-self: flex-start;
+  font-family: var(--font-sans);
+  font-size: var(--text-caption);
+}
+
+.auth-form-meta {
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.auth-submit {
+  height: 48px;
+  border-radius: 6px;
+  background: #294b3b;
+  font-family: var(--font-sans);
+  font-size: var(--text-body-sm);
+  font-weight: 600;
+}
+
+.auth-notice,
+.management-notice {
+  border-radius: 6px;
+  font-family: var(--font-sans);
+  font-size: var(--text-body-sm);
+  line-height: 1.55;
+}
+
+.auth-notice-error,
+.management-notice-error {
+  background: #fef3f2;
+  border: 1px solid #fecdca;
+  color: #b42318;
+  font-weight: 600;
+}
+
+.auth-notice-success,
+.management-notice-success {
+  background: #edf3eb;
+  border: 1px solid #dbe9d8;
+  color: #466849;
+}
+
+.auth-notice-info,
+.management-notice-info {
+  background: #f5f6f3;
+  border: 1px solid #e3e6e0;
+  color: #657064;
+}
+
+.management-page {
+  background: #f4f6f3;
+}
+
+.management-content {
+  max-width: 1080px;
+}
+
+.management-intro {
+  margin-bottom: 32px;
+}
+
+.management-intro h1 em {
+  color: #617c68;
+}
+
+.management-card,
+.management-side {
+  border-radius: 12px;
+}
+
+.management-card {
+  background: #fff;
+  border-color: #dfe4de;
+  box-shadow: 0 16px 42px rgba(28, 55, 39, 0.07);
+}
+
+.management-card h1,
+.management-card h2,
+.management-side h2,
+.management-intro h1,
+.management-form input,
+.management-form select {
+  font-family: var(--font-sans);
+  font-style: normal;
+}
+
+.management-card-head {
+  align-items: center;
+}
+
+.management-card-head h2 {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.management-icon {
+  border-radius: 10px;
+  background: #e7eee7;
+  color: #456b4b;
+}
+
+.management-form {
+  gap: 18px;
+}
+
+.management-form label {
+  font-family: var(--font-sans);
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+
+.management-form input,
+.management-form select,
+.management-copy-row input {
+  height: 46px;
+  border-radius: 6px;
+  border-color: #dfe4de;
+  background: #fff;
+  font-family: var(--font-sans);
+  font-size: var(--text-body-sm);
+}
+
+.management-form input:focus,
+.management-form select:focus {
+  border-color: #78927d;
+  box-shadow: 0 0 0 3px rgba(120, 146, 125, 0.14);
+}
+
+.management-primary,
+.management-secondary {
+  min-height: 48px;
+  border-radius: 6px;
+  font-family: var(--font-sans);
+}
+
+.management-primary {
+  background: #294b3b;
+}
+
+.management-notice {
+  padding: 12px 14px;
+  margin: 18px 0 0;
+}
+
+.management-side {
+  background: #edf2eb;
+  border-color: #dde5db;
+}
+
+.management-invite {
+  border-radius: 8px;
+}
+
+.management-copy-row input {
+  font-family: var(--font-sans);
+}
+
+.management-copy-row button {
+  min-height: 46px;
+  border-radius: 6px;
+  background: #294b3b;
+  font-family: var(--font-sans);
+}
+
+@media (max-width: 700px) {
+  .auth-layout {
+    gap: 24px;
+  }
+
+  .auth-story h1 em {
+    display: inline;
+    white-space: normal;
+  }
+
+  .auth-card {
+    box-shadow: 0 12px 34px rgba(28, 55, 39, 0.08);
+  }
+
+  .auth-form-meta {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .management-grid {
+    gap: 18px;
+  }
+}

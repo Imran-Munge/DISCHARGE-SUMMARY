@@ -1,4 +1,8 @@
 const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+import { apiErrorMessage } from "./api-error.js";
+import { invitationAcceptPayload } from "./invitation-flow.js";
+
+type LoginResult = { status: "authenticated" | "onboarding_required"; user: { is_platform_admin: boolean } | null };
 
 async function authFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
@@ -10,10 +14,7 @@ async function authFetch<T>(path: string, options: RequestInit = {}): Promise<T>
     },
   });
   if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    if (typeof body?.detail === "string") throw new Error(body.detail);
-    if (typeof body?.detail?.message === "string") throw new Error(body.detail.message);
-    throw new Error("Authentication request failed");
+    throw new Error(await apiErrorMessage(response, "Authentication request failed"));
   }
   if (response.status === 204) return undefined as T;
   return response.json();
@@ -23,7 +24,7 @@ export const authApi = {
   me: () => authFetch("/v1/auth/me"),
   logout: () => authFetch<void>("/v1/auth/logout", { method: "POST" }),
   passwordLogin: (email: string, password: string) =>
-    authFetch("/v1/auth/password/login", { method: "POST", body: JSON.stringify({ email, password }) }),
+    authFetch<LoginResult>("/v1/auth/password/login", { method: "POST", body: JSON.stringify({ email, password }) }),
   requestPasswordReset: (email: string) =>
     authFetch("/v1/auth/password-reset/request", { method: "POST", body: JSON.stringify({ email }) }),
   confirmPasswordReset: (token: string, password: string) =>
@@ -41,12 +42,17 @@ export const authApi = {
   googleChallenge: () =>
     authFetch<{ challenge_id: string; nonce: string; state: string }>("/v1/auth/challenges/google", { method: "POST" }),
   googleLogin: (idToken: string, challengeId: string, state: string) =>
-    authFetch("/v1/auth/google", {
+    authFetch<LoginResult>("/v1/auth/google", {
       method: "POST",
       body: JSON.stringify({ id_token: idToken, challenge_id: challengeId, state }),
     }),
   acceptInvitation: (email: string, pin: string, password: string) =>
-    authFetch("/v1/auth/invitations/accept", { method: "POST", body: JSON.stringify({ email, pin, password }) }),
+    authFetch("/v1/auth/invitations/accept", { method: "POST", body: JSON.stringify(invitationAcceptPayload(email, pin, password)) }),
+  acceptOrganizationInvitation: (email: string, pin: string, organizationName?: string) =>
+    authFetch("/v1/auth/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify({ email: email.trim(), pin, organization_name: organizationName?.trim() }),
+    }),
   resetPhonePassword: (challengeId: string, phone: string, code: string, password: string) =>
     authFetch("/v1/auth/phone-password-reset/verify", {
       method: "POST",

@@ -1,6 +1,6 @@
-const test = require("node:test");
-const assert = require("node:assert/strict");
-const { buildGoogleLoginPayload } = require("../src/app/lib/google-login-payload.js");
+import test from "node:test";
+import assert from "node:assert/strict";
+import { buildGoogleLoginPayload } from "../src/app/lib/google-login-payload.js";
 
 test("Google owner login sends only the verified ID token and challenge", () => {
   assert.deepEqual(

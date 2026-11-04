@@ -54,7 +54,7 @@ export default function PatientsPage() {
       <div className="content-wrap">
         <div className="patients-page-heading"><div><p className="eyebrow">WORKSPACE · PATIENT DIRECTORY</p><h1>Patients<span>.</span></h1><p className="welcome-subtitle">Find patient records and keep every discharge moving.</p></div><button className="primary-button" onClick={() => setAdding(true)}>＋ Add patient</button></div>
         <section className="patient-summary-strip">
-          <div><span className="summary-label">Total patients</span><strong>{patients.length.toString().padStart(2, "0")}</strong><small>In this unit's workspace</small></div>
+          <div><span className="summary-label">Total patients</span><strong>{patients.length.toString().padStart(2, "0")}</strong><small>In this unit&apos;s workspace</small></div>
           <div><span className="summary-label">In care</span><strong>{patients.filter(p => p.status === "In care").length.toString().padStart(2, "0")}</strong><small>Currently admitted</small></div>
           <div><span className="summary-label">Ready for discharge</span><strong>{patients.filter(p => p.status === "Ready for discharge").length.toString().padStart(2, "0")}</strong><small>Draft can be prepared</small></div>
           <div><span className="summary-label">Discharged</span><strong>{patients.filter(p => p.status === "Discharged").length.toString().padStart(2, "0")}</strong><small>Recently completed</small></div>
