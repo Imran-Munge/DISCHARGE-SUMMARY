@@ -6,7 +6,7 @@ import Link from "next/link";
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
 type Me = { user_id: string; email: string | null; memberships: { tenant_id: string; tenant_name: string; role: string }[]; is_platform_admin: boolean };
-type Created = { tenant_id: string; invitation_pin: string | null; invitation_email_sent: boolean; invitation_expires_at: string };
+type Created = { tenant_id: string; invitation_pin: string | null; invitation_email_sent: boolean; invitation_pin_expires_at: string | null; invitation_expires_at: string };
 type Tenant = { id: string; name: string; status: string; timezone: string };
 
 export default function PlatformAdminPage() {
@@ -40,7 +40,7 @@ export default function PlatformAdminPage() {
       setCreatedEmail(email.trim());
       setTenants(current => [...current, { id: data.tenant_id, name: name.trim(), status: "active", timezone }].sort((a,b)=>a.name.localeCompare(b.name)));
       setName(""); setEmail("");
-      setNotice(data.invitation_email_sent ? "Hospital created. A setup PIN has been sent to the first administrator." : "Hospital created. Email is in test mode; use the PIN shown below for local testing.");
+      setNotice(data.invitation_email_sent ? "Hospital created. A setup PIN has been sent to the first administrator." : data.invitation_pin ? "Hospital created. Email is in test mode; use the PIN shown below for local testing." : "Hospital created, but email delivery failed. Check your Resend configuration before inviting the administrator again.");
     } catch (e) { setNotice(e instanceof Error ? e.message : "Something went wrong."); }
     finally { setBusy(false); }
   }
@@ -61,7 +61,7 @@ export default function PlatformAdminPage() {
             <button className="management-primary" disabled={busy || !me?.is_platform_admin}>{busy ? "Creating workspace…" : "Create hospital workspace"} <span>↗</span></button>
           </form>
           {notice && <p className="management-notice" role="status">{notice}</p>}
-          {created && <div className="management-invite"><strong>Administrator invitation created</strong><p>The one-time PIN was issued to <b>{createdEmail}</b>. It expires {new Date(created.invitation_expires_at).toLocaleString()}.</p>{created.invitation_pin && <div className="management-copy-row"><input readOnly value={created.invitation_pin}/><button type="button" onClick={()=>navigator.clipboard.writeText(created.invitation_pin || "")}>Copy PIN</button></div>}<small>{created.invitation_email_sent ? "Check the invited administrator’s inbox." : "Local/test mode: share this PIN securely."} · Hospital ID: {created.tenant_id}</small></div>}
+          {created && <div className="management-invite"><strong>Administrator invitation created</strong><p>The one-time PIN was issued to <b>{createdEmail}</b>. The PIN expires {created.invitation_pin_expires_at ? new Date(created.invitation_pin_expires_at).toLocaleString() : "in ten minutes"}.</p>{created.invitation_pin && <div className="management-copy-row"><input readOnly value={created.invitation_pin}/><button type="button" onClick={()=>navigator.clipboard.writeText(created.invitation_pin || "")}>Copy PIN</button></div>}<small>{created.invitation_email_sent ? "Check the invited administrator’s inbox." : created.invitation_pin ? "Local/test mode: share this PIN securely." : "Email delivery failed. Verify Resend configuration."} · Hospital ID: {created.tenant_id}</small></div>}
         </section>
         <aside className="management-side"><div className="management-side-mark">✳</div><h2>Secure by design.</h2><ul><li>Every hospital gets an isolated workspace.</li><li>Invitation PINs are delivered to the invited email address.</li><li>Setup PINs expire after ten minutes and can be used once.</li><li>Hospital administrators manage doctors and staff within their own hospital.</li></ul><div className="management-side-foot">Signed in as <strong>{me?.email || "Loading account…"}</strong></div></aside>
       </div>
