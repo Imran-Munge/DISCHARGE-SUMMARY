@@ -756,7 +756,12 @@ def _set_session(response: Response, db: Session, user: User, request: Request) 
 
 def _has_access(db: Session, user: User) -> bool:
     platform_admin = db.get(PlatformAdmin, user.id)
-    if platform_admin is not None and platform_admin.revoked_at is None:
+    if (
+        platform_admin is not None
+        and platform_admin.revoked_at is None
+        and user.email is not None
+        and user.email.strip().lower() == settings.PLATFORM_ADMIN_EMAIL.strip().lower()
+    ):
         return True
     return bool(db.scalar(
         select(func.count())
@@ -849,6 +854,7 @@ def password_login(
     payload: PasswordLoginRequest,
     request: Request,
     response: Response,
+    _origin: None = Depends(require_trusted_origin),
     db: Session = Depends(get_db),
 ) -> LoginResponse:
     email = str(payload.email).strip().lower()
@@ -863,7 +869,7 @@ def password_login(
 
 
 @router.post("/password-reset/request", status_code=202)
-def password_reset_request(payload: PasswordResetRequest, request: Request, db: Session = Depends(get_db)) -> dict[str, str]:
+def password_reset_request(payload: PasswordResetRequest, request: Request, _origin: None = Depends(require_trusted_origin), db: Session = Depends(get_db)) -> dict[str, str]:
     email = str(payload.email).strip().lower()
     user = db.scalar(select(User).where(func.lower(User.email) == email, User.status == "active"))
     if user is not None:
@@ -908,6 +914,7 @@ def password_reset_confirm(
     payload: PasswordResetConfirmRequest,
     request: Request,
     response: Response,
+    _origin: None = Depends(require_trusted_origin),
     db: Session = Depends(get_db),
 ) -> LoginResponse:
     now = datetime.now(timezone.utc)
