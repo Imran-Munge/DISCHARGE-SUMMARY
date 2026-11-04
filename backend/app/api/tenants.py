@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import secrets
+import logging
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -21,9 +23,52 @@ from app.schemas.auth import (
 from app.services.audit import record_event
 from app.services.otp import InvalidPhoneNumber, normalize_phone
 from app.core.authz import token_digest
+from app.core.config import settings
 
 router = APIRouter(prefix="/v1", tags=["tenants"])
+logger = logging.getLogger("tenants.invitations")
 INVITATION_TTL = timedelta(days=7)
+
+
+def _send_invitation_email(email: str, tenant_name: str, code: str, expires_at: datetime) -> bool:
+    """Send a one-time invitation through SES when production email is configured."""
+    if settings.EMAIL_PROVIDER != "ses" or not settings.EMAIL_FROM:
+        return False
+    try:
+        import boto3
+
+        frontend_origin = settings.frontend_origins[0].rstrip("/")
+        invitation_url = f"{frontend_origin}/login?invitation={quote(code, safe='')}"
+        boto3.client("ses", region_name=settings.SMS_REGION).send_email(
+            Source=settings.EMAIL_FROM,
+            Destination={"ToAddresses": [email]},
+            Message={
+                "Subject": {"Data": f"Invitation to {tenant_name}"},
+                "Body": {
+                    "Text": {
+                        "Data": (
+                            f"You have been invited to join {tenant_name} on Discharge Summary.\\n\\n"
+                            f"Accept your invitation: {invitation_url}\\n\\n"
+                            f"This link can be used once and expires at {expires_at.isoformat()}. "
+                            "Sign in with the exact email address that received this invitation."
+                        )
+                    },
+                    "Html": {
+                        "Data": (
+                            f"<p>You have been invited to join <strong>{tenant_name}</strong> "
+                            "on Discharge Summary.</p>"
+                            f'<p><a href="{invitation_url}">Accept your invitation</a></p>'
+                            f"<p>This link can be used once and expires at {expires_at.isoformat()}. "
+                            "Sign in with the exact email address that received this invitation.</p>"
+                        )
+                    },
+                },
+            },
+        )
+        return True
+    except Exception:
+        logger.exception("Invitation email delivery failed; secure link remains available to the administrator")
+        return False
 
 
 @router.post("/tenants", response_model=TenantCreateResponse, status_code=status.HTTP_201_CREATED)
@@ -65,6 +110,7 @@ def create_tenant(
         resource_id=invitation.id, request_id=request.headers.get("x-request-id"),
     )
     db.commit()
+    _send_invitation_email(str(payload.initial_admin_email).strip().lower(), tenant.name, invitation_code, invitation.expires_at)
     response.headers["Cache-Control"] = "no-store"
     return TenantCreateResponse(tenant_id=tenant.id, invitation_code=invitation_code, invitation_expires_at=invitation.expires_at)
 
@@ -120,6 +166,7 @@ def create_invitation(
         resource_id=invitation.id, request_id=request.headers.get("x-request-id"),
     )
     db.commit()
+    _send_invitation_email(str(payload.email).strip().lower(), db.get(Tenant, tenant_id).name, code, invitation.expires_at)
     response.headers["Cache-Control"] = "no-store"
     return InvitationCreateResponse(invitation_id=invitation.id, invitation_code=code, expires_at=invitation.expires_at)
 
