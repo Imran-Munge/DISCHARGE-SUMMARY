@@ -60,7 +60,7 @@ export default function Home() {
         <nav className="side-nav" aria-label="Main navigation">
           {navGroups.map((group) => <div className="nav-group" key={group.label}>
             <p className="nav-heading">{group.label}</p>
-            {group.items.map((item) => <a key={item.label} className={`nav-link ${item.active ? "active" : ""}`} href={item.active ? "#overview" : "#patients"}>
+            {group.items.map((item) => <a key={item.label} className={`nav-link ${item.active ? "active" : ""}`} href={item.label === "Patients" ? "/patients" : item.active ? "#overview" : "#patients"}>
               <Icon name={item.icon} size={17}/><span>{item.label}</span>{item.count && <small>{item.count}</small>}
             </a>)}
           </div>)}
