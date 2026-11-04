@@ -51,6 +51,7 @@ from app.schemas.auth import (
     PasswordResetRequest,
     PasswordResetConfirmRequest,
     PhonePasswordResetVerifyRequest,
+    InvitationAcceptRequest,
 )
 from app.services.audit import record_event
 from app.services.otp import InvalidPhoneNumber, generate_otp, get_sms_sender, normalize_phone, otp_hash, verify_otp_hash
@@ -228,20 +229,15 @@ def _accept_invitation(db: Session, code: str, identity: VerifiedIdentity) -> Us
 def _platform_admin_bootstrap_allowed(
     db: Session,
     identity: VerifiedIdentity,
-    bootstrap_token: str | None,
+    bootstrap_token: str | None = None,
 ) -> bool:
-    if (identity.provider, identity.subject) in settings.platform_admin_identities:
-        return True
+    configured_email = settings.PLATFORM_ADMIN_EMAIL.strip().lower()
     return bool(
-        settings.PLATFORM_ADMIN_BOOTSTRAP_TOKEN
+        configured_email
         and identity.provider == "google"
         and identity.email
         and identity.email_verified
-        and bootstrap_token
-        and settings.PLATFORM_ADMIN_BOOTSTRAP_TOKEN
-        and secrets.compare_digest(bootstrap_token, settings.PLATFORM_ADMIN_BOOTSTRAP_TOKEN)
-        and db.get(PlatformAdminBootstrap, 1) is None
-        and db.scalar(select(func.count()).select_from(PlatformAdmin)) == 0
+        and secrets.compare_digest(identity.email.strip().lower(), configured_email)
     )
 
 
@@ -256,9 +252,13 @@ def _resolve_user(
     invitation_code: str | None,
     platform_admin_bootstrap_token: str | None = None,
 ) -> User:
+    # Google sign-in is reserved for the single configured platform owner.
+    if not _platform_admin_bootstrap_allowed(db, identity):
+        raise HTTPException(status_code=403, detail="Use your hospital invitation PIN and password to sign in")
+
     external_identity = db.scalar(
         select(ExternalIdentity).where(
-            ExternalIdentity.provider == identity.provider,
+            ExternalIdentity.provider == "google",
             ExternalIdentity.provider_subject == identity.subject,
         )
     )
@@ -266,47 +266,36 @@ def _resolve_user(
         user = external_identity.user
         if user.status != "active":
             raise HTTPException(status_code=403, detail="Account is disabled or inactive")
-        if _platform_admin_bootstrap_allowed(db, identity, platform_admin_bootstrap_token):
-            platform_admin = db.get(PlatformAdmin, user.id)
-            if platform_admin is None:
-                db.add(PlatformAdmin(user_id=user.id))
-                _claim_first_platform_admin(db, user.id)
-                record_event(
-                    db,
-                    action="platform_admin.bootstrap",
-                    resource_type="platform_admin",
-                    outcome="success",
-                    actor_user_id=user.id,
-                    actor_type="platform_admin",
-                    resource_id=user.id,
-                )
-        if invitation_code:
-            _accept_invitation(db, invitation_code, identity)
-        return user
-
-    if invitation_code:
-        return _accept_invitation(db, invitation_code, identity)
-
-    if _platform_admin_bootstrap_allowed(db, identity, platform_admin_bootstrap_token):
-        verified_email = identity.email.lower() if identity.email and identity.email_verified else None
-        user = User(email=verified_email, status="active")
-        db.add(user)
-        db.flush()
-        db.add(ExternalIdentity(user_id=user.id, provider=identity.provider, provider_subject=identity.subject))
-        db.add(PlatformAdmin(user_id=user.id))
-        _claim_first_platform_admin(db, user.id)
-        record_event(
-            db,
-            action="platform_admin.bootstrap",
-            resource_type="platform_admin",
-            outcome="success",
-            actor_user_id=user.id,
-            actor_type="platform_admin",
-            resource_id=user.id,
+    else:
+        verified_email = identity.email.strip().lower()
+        user = db.scalar(select(User).where(func.lower(User.email) == verified_email))
+        if user is None:
+            user = User(email=verified_email, status="active")
+            db.add(user)
+            db.flush()
+        elif user.status == "disabled":
+            raise HTTPException(status_code=403, detail="Account is disabled")
+        existing_google = db.scalar(
+            select(ExternalIdentity).where(
+                ExternalIdentity.user_id == user.id,
+                ExternalIdentity.provider == "google",
+            )
         )
-        return user
+        if existing_google is not None and existing_google.provider_subject != identity.subject:
+            raise HTTPException(status_code=409, detail="A different Google account is already linked")
+        if existing_google is None:
+            db.add(ExternalIdentity(user_id=user.id, provider="google", provider_subject=identity.subject))
 
-    raise HTTPException(status_code=403, detail="Hospital access requires an invitation")
+    admin_record = db.get(PlatformAdmin, user.id)
+    if admin_record is None:
+        db.add(PlatformAdmin(user_id=user.id))
+        record_event(
+            db, action="platform_admin.owner_login", resource_type="platform_admin", outcome="success",
+            actor_user_id=user.id, actor_type="platform_admin", resource_id=user.id,
+        )
+    elif admin_record.revoked_at is not None:
+        admin_record.revoked_at = None
+    return user
 
 
 def _current_user_response(db: Session, user: User) -> CurrentUserResponse:
@@ -317,11 +306,12 @@ def _current_user_response(db: Session, user: User) -> CurrentUserResponse:
         .order_by(Tenant.name)
     ).all()
     admin_record = db.get(PlatformAdmin, user.id)
+    is_owner_email = bool(user.email and user.email.strip().lower() == settings.PLATFORM_ADMIN_EMAIL.strip().lower())
     return CurrentUserResponse(
         user_id=user.id,
         email=user.email,
         memberships=[MembershipSummary(tenant_id=row.id, tenant_name=row.name, role=row.role) for row in rows],
-        is_platform_admin=admin_record is not None and admin_record.revoked_at is None,
+        is_platform_admin=admin_record is not None and admin_record.revoked_at is None and is_owner_email,
     )
 
 
@@ -422,8 +412,8 @@ def google_login(
     try:
         return _login(
             provider="google", token=payload.id_token, challenge_id=payload.challenge_id,
-            state=payload.state, invitation_code=payload.invitation_code,
-            platform_admin_bootstrap_token=payload.platform_admin_bootstrap_token,
+            state=payload.state, invitation_code=None,
+            platform_admin_bootstrap_token=None,
             db=db, request=request, response=response,
         )
     except HTTPException as exc:
@@ -493,8 +483,8 @@ async def apple_login(
     # Reuse the already verified claims in the normal local-account/session path.
     return _login_verified(
         provider="apple", identity=identity, challenge=challenge, state=payload.state,
-        invitation_code=payload.invitation_code,
-        platform_admin_bootstrap_token=payload.platform_admin_bootstrap_token,
+        invitation_code=None,
+        platform_admin_bootstrap_token=None,
         db=db, request=request, response=response,
     )
 
@@ -865,6 +855,80 @@ def _has_access(db: Session, user: User) -> bool:
     ))
 
 
+@router.post("/invitations/accept", response_model=LoginResponse)
+def accept_email_invitation(
+    payload: InvitationAcceptRequest,
+    request: Request,
+    response: Response,
+    _origin: None = Depends(require_trusted_origin),
+    db: Session = Depends(get_db),
+) -> LoginResponse:
+    email = str(payload.email).strip().lower()
+    now = datetime.now(timezone.utc)
+    invitations = db.scalars(
+        select(TenantInvitation)
+        .where(
+            func.lower(TenantInvitation.email) == email,
+            TenantInvitation.accepted_at.is_(None),
+            TenantInvitation.setup_pin_consumed_at.is_(None),
+            TenantInvitation.setup_pin_expires_at > now,
+            TenantInvitation.setup_pin_attempt_count < settings.INVITATION_PIN_MAX_ATTEMPTS,
+            TenantInvitation.expires_at > now,
+        )
+        .order_by(TenantInvitation.created_at.desc())
+        .with_for_update()
+    ).all()
+    invitation = next((item for item in invitations if item.setup_pin_hash and verify_otp_hash(payload.pin, item.setup_pin_hash)), None)
+    if invitation is None:
+        if invitations:
+            invitations[0].setup_pin_attempt_count += 1
+            db.commit()
+        raise HTTPException(status_code=401, detail="Invitation PIN is invalid or expired")
+
+    tenant = db.get(Tenant, invitation.tenant_id)
+    if tenant is None or tenant.status != "active":
+        raise HTTPException(status_code=403, detail="Hospital workspace is not active")
+
+    user = db.scalar(select(User).where(func.lower(User.email) == email).with_for_update())
+    if user is None:
+        user = User(email=email, status="active", password_hash=hash_password(payload.password))
+        db.add(user)
+        db.flush()
+    elif user.status == "disabled":
+        raise HTTPException(status_code=403, detail="Account is disabled")
+    elif not user.password_hash:
+        user.password_hash = hash_password(payload.password)
+        user.status = "active"
+
+    membership = db.scalar(
+        select(TenantMembership).where(
+            TenantMembership.tenant_id == invitation.tenant_id,
+            TenantMembership.user_id == user.id,
+        )
+    )
+    if membership is None:
+        db.add(TenantMembership(tenant_id=invitation.tenant_id, user_id=user.id, role=invitation.role, status="active"))
+    elif membership.status == "suspended":
+        raise HTTPException(status_code=403, detail="Hospital membership is suspended")
+    else:
+        membership.status = "active"
+
+    invitation.accepted_at = now
+    invitation.accepted_by_user_id = user.id
+    invitation.setup_pin_consumed_at = now
+    record_event(
+        db, action="membership.invitation.accepted", resource_type="tenant_invitation", outcome="success",
+        actor_user_id=user.id, actor_type="user", tenant_id=invitation.tenant_id, resource_id=invitation.id,
+        request_id=request.headers.get("x-request-id"),
+    )
+    _set_session(response, db, user, request)
+    user_response = _current_user_response(db, user)
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    return LoginResponse(user=user_response)
+
+
 @router.post("/password/login", response_model=LoginResponse)
 def password_login(
     payload: PasswordLoginRequest,
@@ -874,7 +938,7 @@ def password_login(
 ) -> LoginResponse:
     email = str(payload.email).strip().lower()
     user = db.scalar(select(User).where(func.lower(User.email) == email))
-    if user is None or user.status != "active" or not verify_password(payload.password, user.password_hash) or not _has_access(db, user):
+    if user is None or email == settings.PLATFORM_ADMIN_EMAIL.strip().lower() or user.status != "active" or not verify_password(payload.password, user.password_hash) or not _has_access(db, user):
         db.rollback()
         raise HTTPException(status_code=401, detail="Email or password is incorrect")
     _set_session(response, db, user, request)
