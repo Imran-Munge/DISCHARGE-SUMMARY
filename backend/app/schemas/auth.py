@@ -45,7 +45,7 @@ class OtpVerifyRequest(BaseModel):
 class InvitationAcceptRequest(BaseModel):
     email: EmailStr
     pin: str = Field(pattern=r"^[0-9]{6}$")
-    password: str = Field(min_length=10, max_length=72)
+    password: str = Field(min_length=8, max_length=72)
 
 
 class PasswordLoginRequest(BaseModel):
