@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
     Index,
+    Integer,
     JSON,
+    DateTime,
     String,
     UniqueConstraint,
     Uuid,
+    event,
+    func,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -63,11 +68,15 @@ class User(UUIDPrimaryKey, Timestamped, Base):
         Index("uq_users_email_normalized", text("lower(email)"), unique=True),
     )
 
-    email: Mapped[str] = mapped_column(String(320), nullable=False)
-    auth_provider_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    email: Mapped[str | None] = mapped_column(String(320))
+    phone: Mapped[str | None] = mapped_column(String(32), unique=True)
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    # Deprecated compatibility field. ExternalIdentity is the supported mapping.
+    auth_provider_id: Mapped[str | None] = mapped_column(String(255), unique=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="invited", server_default="invited")
 
     memberships: Mapped[list[TenantMembership]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    external_identities: Mapped[list[ExternalIdentity]] = relationship(back_populates="user", cascade="all, delete-orphan")
 
 
 class TenantMembership(UUIDPrimaryKey, Timestamped, Base):
@@ -95,3 +104,186 @@ class TenantMembership(UUIDPrimaryKey, Timestamped, Base):
 
     tenant: Mapped[Tenant] = relationship(back_populates="memberships")
     user: Mapped[User] = relationship(back_populates="memberships")
+
+
+class ExternalIdentity(UUIDPrimaryKey, Timestamped, Base):
+    __tablename__ = "external_identities"
+    __table_args__ = (
+        CheckConstraint("provider IN ('google', 'apple', 'sms')", name="ck_external_identities_provider"),
+        UniqueConstraint("provider", "provider_subject", name="uq_external_identities_provider_subject"),
+        UniqueConstraint("user_id", "provider", name="uq_external_identities_user_provider"),
+        Index("ix_external_identities_user", "user_id"),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    provider_subject: Mapped[str] = mapped_column(String(255), nullable=False)
+
+    user: Mapped[User] = relationship(back_populates="external_identities")
+
+
+class PlatformAdmin(Base):
+    __tablename__ = "platform_admins"
+
+    user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    granted_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    user: Mapped[User] = relationship(foreign_keys=[user_id])
+
+
+class PlatformAdminBootstrap(Base):
+    __tablename__ = "platform_admin_bootstrap"
+    __table_args__ = (CheckConstraint("id = 1", name="ck_platform_admin_bootstrap_singleton"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class AuthSession(UUIDPrimaryKey, Base):
+    __tablename__ = "auth_sessions"
+    __table_args__ = (
+        Index("ix_auth_sessions_user_expires", "user_id", "expires_at"),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    user: Mapped[User] = relationship()
+
+
+class AuthChallenge(UUIDPrimaryKey, Base):
+    __tablename__ = "auth_challenges"
+    __table_args__ = (
+        CheckConstraint("provider IN ('google', 'apple')", name="ck_auth_challenges_provider"),
+        Index("ix_auth_challenges_expires", "expires_at"),
+    )
+
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    nonce_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    state_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class OtpChallenge(UUIDPrimaryKey, Base):
+    __tablename__ = "otp_challenges"
+    __table_args__ = (
+        CheckConstraint("attempt_count >= 0 AND attempt_count <= 5", name="ck_otp_challenges_attempt_count"),
+        CheckConstraint("purpose IN ('login', 'phone_password_reset')", name="ck_otp_challenges_purpose"),
+        Index("ix_otp_challenges_phone_created", "phone", "created_at"),
+        Index("ix_otp_challenges_expires", "expires_at"),
+    )
+
+    phone: Mapped[str] = mapped_column(String(32), nullable=False)
+    purpose: Mapped[str] = mapped_column(String(24), nullable=False, default="login", server_default="login")
+    otp_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    resend_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class PasswordResetToken(Base):
+    __tablename__ = "password_reset_tokens"
+    __table_args__ = (
+        Index("ix_password_reset_tokens_user_expires", "user_id", "expires_at"),
+        Index("ix_password_reset_tokens_expires", "expires_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+class SmsSendCounter(Base):
+    __tablename__ = "sms_send_counters"
+    __table_args__ = (
+        CheckConstraint("scope IN ('phone', 'ip')", name="ck_sms_send_counters_scope"),
+        Index("ix_sms_send_counters_expires", "window_expires_at"),
+    )
+
+    scope: Mapped[str] = mapped_column(String(16), primary_key=True)
+    scope_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    window_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    window_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    send_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class TenantInvitation(UUIDPrimaryKey, Timestamped, Base):
+    __tablename__ = "tenant_invitations"
+    __table_args__ = (
+        CheckConstraint("role IN ('hospital_admin', 'medical_staff', 'doctor')", name="ck_tenant_invitations_role"),
+        Index("ix_tenant_invitations_tenant_email", "tenant_id", "email"),
+        Index("ix_tenant_invitations_expires", "expires_at"),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    email: Mapped[str] = mapped_column(String(320), nullable=False)
+    phone: Mapped[str | None] = mapped_column(String(32))
+    role: Mapped[str] = mapped_column(String(32), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    invited_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    accepted_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class UploadObject(UUIDPrimaryKey, Timestamped, Base):
+    __tablename__ = "upload_objects"
+    __table_args__ = (
+        CheckConstraint("status IN ('pending_upload', 'quarantined', 'clean', 'rejected')", name="ck_upload_objects_status"),
+        CheckConstraint("expected_bytes > 0", name="ck_upload_objects_expected_bytes"),
+        Index("ix_upload_objects_tenant_created", "tenant_id", "created_at"),
+        Index("ix_upload_objects_status", "status"),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    uploaded_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(1024), nullable=False, unique=True)
+    content_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    expected_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    checksum_sha256: Mapped[str] = mapped_column(String(44), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending_upload", server_default="pending_upload")
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+    __table_args__ = (
+        CheckConstraint("actor_type IN ('user', 'platform_admin', 'system', 'anonymous')", name="ck_audit_events_actor_type"),
+        CheckConstraint("outcome IN ('success', 'denied', 'failure')", name="ck_audit_events_outcome"),
+        Index("ix_audit_events_tenant_created", "tenant_id", "created_at"),
+        Index("ix_audit_events_actor_created", "actor_user_id", "created_at"),
+        Index("ix_audit_events_action_created", "action", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    # Historical identifiers intentionally have no FKs so retained audit rows stay immutable.
+    tenant_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    actor_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    actor_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    action: Mapped[str] = mapped_column(String(96), nullable=False)
+    resource_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    resource_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason_code: Mapped[str | None] = mapped_column(String(64))
+    request_id: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+@event.listens_for(AuditEvent, "before_update")
+def _prevent_audit_event_update(_mapper: Any, _connection: Any, _target: AuditEvent) -> None:
+    raise ValueError("Audit events are append-only")
+
+
+@event.listens_for(AuditEvent, "before_delete")
+def _prevent_audit_event_delete(_mapper: Any, _connection: Any, _target: AuditEvent) -> None:
+    raise ValueError("Audit events are append-only")

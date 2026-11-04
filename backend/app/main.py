@@ -1,6 +1,13 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, status
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
+from fastapi.responses import JSONResponse
 
+from app.api.auth import router as auth_router
+from app.api.platform_admins import router as platform_admins_router
+from app.api.tenants import router as tenants_router
+from app.api.uploads import router as uploads_router
+from app.core.config import settings
 from app.db.session import engine
 
 app = FastAPI(
@@ -8,6 +15,19 @@ app = FastAPI(
     description="Backend API for the hospital discharge summary platform",
     version="0.1.0",
 )
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=list(settings.frontend_origins),
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+)
+
+app.include_router(auth_router)
+app.include_router(platform_admins_router)
+app.include_router(tenants_router)
+app.include_router(uploads_router)
 
 
 @app.get("/")
@@ -29,9 +49,9 @@ def health_check():
             "database": "connected",
         }
 
-    except Exception as error:
-        return {
-            "status": "error",
-            "database": "disconnected",
-            "detail": str(error),
-        }
+    except Exception:
+        # Avoid returning driver/connection details that may expose deployment metadata.
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"status": "error", "database": "disconnected"},
+        )

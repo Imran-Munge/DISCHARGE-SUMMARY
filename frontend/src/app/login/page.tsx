@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Script from "next/script";
 import { authApi } from "../lib/auth-api";
+import { AuthNotice } from "../lib/AuthNotice";
 
 type Mode = "login" | "signup";
 type Method = "email" | "mobile";
@@ -41,6 +42,7 @@ export default function LoginPage() {
   const [notice, setNotice] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [bootstrapToken, setBootstrapToken] = useState("");
   const [phone, setPhone] = useState("");
   const [otp, setOtp] = useState("");
   const [challengeId, setChallengeId] = useState("");
@@ -49,6 +51,7 @@ export default function LoginPage() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
   const googleButtonRef = useRef<HTMLDivElement>(null);
+  const bootstrapTokenRef = useRef("");
 
   useEffect(() => {
     authApi.me().catch(() => undefined);
@@ -85,7 +88,10 @@ export default function LoginPage() {
             challenge.challenge_id,
             challenge.state,
             invitationCode,
+            bootstrapTokenRef.current || undefined,
           );
+          bootstrapTokenRef.current = "";
+          setBootstrapToken("");
           setNotice("Signed in with Google.");
         } catch (error) {
           setNotice(error instanceof Error ? error.message : "Google sign-in failed.");
@@ -211,6 +217,8 @@ export default function LoginPage() {
             {!googleClientId && <span>Continue with Google</span>}
           </div>
 
+          {process.env.NODE_ENV === "development" && <label className="auth-field">Local platform setup token<input type="password" autoComplete="off" spellCheck={false} value={bootstrapToken} onChange={(event) => { bootstrapTokenRef.current = event.target.value; setBootstrapToken(event.target.value); }} placeholder="Optional; one-time local setup only"/></label>}
+
           <div className="auth-divider"><span/> <small>OR CONTINUE WITH</small> <span/></div>
 
           <div className="auth-method-switch">
@@ -237,7 +245,7 @@ export default function LoginPage() {
             <button className="auth-submit" type="submit">{phoneReset ? (phoneResetChallengeId ? "Reset password" : "Send phone reset code") : mode === "login" ? "Sign in to workspace" : "Create your account"} <span>↗</span></button>
           </form>
 
-          {notice && <p className="auth-notice" role="status">{notice}</p>}
+          <AuthNotice message={notice} />
           <p className="auth-terms">By continuing, you agree to our <a href="#terms">Terms of Service</a> and <a href="#privacy">Privacy Policy</a>.</p>
           <div className="auth-security"><span>⌑</span><p><strong>Your clinical workspace stays protected.</strong><br/>Patient information should only be accessed through an authorised hospital account.</p></div>
         </section>

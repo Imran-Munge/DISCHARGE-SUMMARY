@@ -42,10 +42,10 @@ export const authApi = {
     }),
   googleChallenge: () =>
     authFetch<{ challenge_id: string; nonce: string; state: string }>("/v1/auth/challenges/google", { method: "POST" }),
-  googleLogin: (idToken: string, challengeId: string, state: string, invitationCode?: string) =>
+  googleLogin: (idToken: string, challengeId: string, state: string, invitationCode?: string, bootstrapToken?: string) =>
     authFetch("/v1/auth/google", {
       method: "POST",
-      body: JSON.stringify(buildGoogleLoginPayload(idToken, challengeId, state, invitationCode)),
+      body: JSON.stringify(buildGoogleLoginPayload(idToken, challengeId, state, invitationCode, bootstrapToken)),
     }),
   resetPhonePassword: (challengeId: string, phone: string, code: string, password: string) =>
     authFetch("/v1/auth/phone-password-reset/verify", {

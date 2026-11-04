@@ -3,6 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { authApi } from "../lib/auth-api";
+import { AuthNotice } from "../lib/AuthNotice";
 
 export default function ResetPasswordPage() {
   const [password, setPassword] = useState("");
@@ -40,7 +41,7 @@ export default function ResetPasswordPage() {
           <label className="auth-field">Confirm password<input required minLength={8} type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} /></label>
           <button className="auth-submit" type="submit">Reset password <span>↗</span></button>
         </form>
-        {notice && <p className="auth-notice" role="status">{notice}</p>}
+        <AuthNotice message={notice} />
         <Link href="/login">Return to sign in</Link>
       </section>
     </main>

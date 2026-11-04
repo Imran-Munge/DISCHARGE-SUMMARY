@@ -1,0 +1,158 @@
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, EmailStr, Field
+
+
+class ChallengeResponse(BaseModel):
+    challenge_id: UUID
+    nonce: str
+    state: str
+    expires_at: datetime
+
+
+class GoogleLoginRequest(BaseModel):
+    id_token: str = Field(min_length=20, max_length=8192)
+    challenge_id: UUID
+    state: str = Field(min_length=16, max_length=256)
+    invitation_code: str | None = Field(default=None, max_length=256)
+    platform_admin_bootstrap_token: str | None = Field(default=None, max_length=256)
+
+
+class AppleLoginRequest(BaseModel):
+    authorization_code: str = Field(min_length=1, max_length=4096)
+    challenge_id: UUID
+    state: str = Field(min_length=16, max_length=256)
+    invitation_code: str | None = Field(default=None, max_length=256)
+    platform_admin_bootstrap_token: str | None = Field(default=None, max_length=256)
+
+
+class OtpSendRequest(BaseModel):
+    phone: str = Field(min_length=7, max_length=32)
+    purpose: Literal["login", "phone_password_reset"] = "login"
+
+
+class OtpSendResponse(BaseModel):
+    status: Literal["otp_sent", "accepted"] = "accepted"
+    challenge_id: UUID | None = None
+    retry_after_seconds: int = 0
+
+
+class OtpVerifyRequest(BaseModel):
+    challenge_id: UUID
+    phone: str = Field(min_length=7, max_length=32)
+    code: str = Field(pattern=r"^[0-9]{6}$")
+    invitation_code: str | None = Field(default=None, max_length=256)
+
+
+class PasswordLoginRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+
+
+class PasswordResetRequest(BaseModel):
+    email: EmailStr
+
+
+class PasswordResetConfirmRequest(BaseModel):
+    token: str = Field(min_length=32, max_length=512)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class PhonePasswordResetVerifyRequest(BaseModel):
+    challenge_id: UUID
+    phone: str = Field(min_length=7, max_length=32)
+    code: str = Field(pattern=r"^[0-9]{6}$")
+    password: str = Field(min_length=8, max_length=128)
+
+
+class MembershipSummary(BaseModel):
+    tenant_id: UUID
+    tenant_name: str
+    role: str
+
+
+class CurrentUserResponse(BaseModel):
+    user_id: UUID
+    email: str | None
+    memberships: list[MembershipSummary]
+    is_platform_admin: bool
+
+
+class LoginResponse(BaseModel):
+    status: Literal["authenticated", "onboarding_required"] = "authenticated"
+    user: CurrentUserResponse | None = None
+
+
+class TenantCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    timezone: str = Field(default="Asia/Kolkata", min_length=1, max_length=64)
+    initial_admin_email: EmailStr
+
+
+class TenantCreateResponse(BaseModel):
+    tenant_id: UUID
+    invitation_code: str
+    invitation_expires_at: datetime
+
+
+class InvitationCreateRequest(BaseModel):
+    email: EmailStr
+    phone: str | None = Field(default=None, max_length=32)
+    role: Literal["hospital_admin", "medical_staff", "doctor"]
+
+
+class InvitationCreateResponse(BaseModel):
+    invitation_id: UUID
+    invitation_code: str
+    expires_at: datetime
+
+
+class TenantResponse(BaseModel):
+    id: UUID
+    name: str
+    status: str
+    timezone: str
+
+
+class UploadCreateRequest(BaseModel):
+    content_type: Literal[
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ]
+    size_bytes: int = Field(gt=0)
+    checksum_sha256: str = Field(pattern=r"^[A-Za-z0-9+/]{43}=$")
+
+
+class UploadCreateResponse(BaseModel):
+    upload_id: UUID
+    upload_url: str
+    upload_headers: dict[str, str]
+    expires_in_seconds: int
+
+
+class UploadResponse(BaseModel):
+    upload_id: UUID
+    status: str
+
+
+class AuditEventResponse(BaseModel):
+    id: UUID
+    actor_user_id: UUID | None
+    actor_type: str
+    action: str
+    resource_type: str
+    resource_id: UUID | None
+    outcome: str
+    reason_code: str | None
+    request_id: str | None
+    created_at: datetime
+
+
+class AuditEventPage(BaseModel):
+    items: list[AuditEventResponse]
+    limit: int
+    offset: int
+    has_more: bool

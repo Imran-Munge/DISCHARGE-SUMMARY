@@ -27,11 +27,13 @@ docs/       Product, architecture, and delivery documentation
 
 ## Development status
 
-The repository is at **Milestone 1: UI/UX and system architecture**. The initial scaffold is intentionally small. Authentication, database migrations, private storage, OCR, AI extraction, and PDF generation are not implemented yet.
+The backend has a PostgreSQL tenant-core schema and initial security foundation. Google and Apple sign-in verification code is implemented, but provider login has **not** been end-to-end tested with registered provider credentials and live tokens. Private S3 upload metadata and quarantine flows are implemented; uploads remain unavailable until a trusted malware scanner clears them. OCR, AI extraction, summary review/approval, and PDF generation are not implemented yet. Use synthetic data only during development.
 
 ## Start here
 
 See [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) for the step-by-step build sequence and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the initial system boundaries.
+
+For first-time local Google onboarding, follow [backend/docs/LOCAL_ONBOARDING.md](backend/docs/LOCAL_ONBOARDING.md).
 
 ## Local development
 

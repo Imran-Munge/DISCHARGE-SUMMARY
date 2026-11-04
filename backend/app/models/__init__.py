@@ -1,3 +1,35 @@
-from app.models.identity import HospitalProfile, Tenant, TenantMembership, User
+from app.models.identity import (
+    AuditEvent,
+    AuthChallenge,
+    AuthSession,
+    ExternalIdentity,
+    HospitalProfile,
+    OtpChallenge,
+    PasswordResetToken,
+    PlatformAdmin,
+    PlatformAdminBootstrap,
+    Tenant,
+    TenantInvitation,
+    TenantMembership,
+    UploadObject,
+    SmsSendCounter,
+    User,
+)
 
-__all__ = ["HospitalProfile", "Tenant", "TenantMembership", "User"]
+__all__ = [
+    "AuditEvent",
+    "AuthChallenge",
+    "AuthSession",
+    "ExternalIdentity",
+    "HospitalProfile",
+    "OtpChallenge",
+    "PasswordResetToken",
+    "PlatformAdmin",
+    "PlatformAdminBootstrap",
+    "Tenant",
+    "TenantInvitation",
+    "TenantMembership",
+    "UploadObject",
+    "SmsSendCounter",
+    "User",
+]
