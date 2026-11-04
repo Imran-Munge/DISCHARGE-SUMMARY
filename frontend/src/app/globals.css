@@ -640,3 +640,16 @@ p { line-height: 1.65; }
 .management-tenant-row strong{font:500 15px var(--font-zilla-slab);color:#3b4e3d}
 .management-tenant-row small{font:400 9px var(--font-ibm-plex-mono);color:#929b90;overflow-wrap:anywhere}
 .management-tenant-row em{flex:none;font:500 9px var(--font-ibm-plex-mono);font-style:normal;color:#587657;background:#edf4eb;border-radius:20px;padding:6px 9px}
+
+.management-team-list{margin-top:27px;padding-top:18px;border-top:1px solid #e8ece5}
+.management-team-heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:9px}
+.management-team-heading strong{font:500 18px var(--font-zilla-slab);color:#3b4e3d}
+.management-team-heading span{font:400 9px var(--font-ibm-plex-mono);color:#899488}
+.management-team-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #eff1ed}
+.management-team-avatar{width:31px;height:31px;border-radius:50%;display:grid;place-items:center;background:#e8efe5;color:#547052;font:500 13px var(--font-zilla-slab)}
+.management-team-person{display:grid;gap:3px;min-width:0;flex:1}
+.management-team-person strong{font:500 12px var(--font-hanken-grotesk);color:#405242;overflow-wrap:anywhere}
+.management-team-person small{font:400 9px var(--font-ibm-plex-mono);color:#8b9588;text-transform:capitalize}
+.management-team-row em{font:500 8px var(--font-ibm-plex-mono);font-style:normal;color:#8b7660;background:#f5f0e8;border-radius:20px;padding:5px 8px}
+.management-team-row em.active{color:#557451;background:#edf4eb}
+.management-team-empty{font:400 12px var(--font-hanken-grotesk);color:#899488}
