@@ -632,3 +632,11 @@ p { line-height: 1.65; }
 .auth-bootstrap summary{cursor:pointer;color:#526b50;font:500 10px var(--font-ibm-plex-mono)}
 .auth-bootstrap>p{font:400 11px/1.6 var(--font-hanken-grotesk);color:#7b8578;margin:10px 0}
 .auth-bootstrap .auth-field{margin:0}
+
+.management-tenant-list{margin-top:22px}
+.management-tenant-table{display:grid;border-top:1px solid #e8ece5}
+.management-tenant-row{display:flex;justify-content:space-between;align-items:center;gap:15px;padding:14px 2px;border-bottom:1px solid #edf0ea}
+.management-tenant-row>span{display:grid;gap:5px;min-width:0}
+.management-tenant-row strong{font:500 15px var(--font-zilla-slab);color:#3b4e3d}
+.management-tenant-row small{font:400 9px var(--font-ibm-plex-mono);color:#929b90;overflow-wrap:anywhere}
+.management-tenant-row em{flex:none;font:500 9px var(--font-ibm-plex-mono);font-style:normal;color:#587657;background:#edf4eb;border-radius:20px;padding:6px 9px}
