@@ -1,78 +1,66 @@
-# First platform administrator and hospital onboarding
+# Local and production onboarding
 
-This is the operator-led, first-run setup for a new deployment. Use synthetic data until security, privacy, and clinical workflows have been independently reviewed.
+The platform owner is configured by email. Google sign-in is reserved for the verified Google account:
 
-## 1. Configure the deployment
+`blackmintlabs@gmail.com`
 
-Set these values in your deployment secret manager (not in Git):
+No bootstrap password or one-time administrator setup key is required.
 
-- `APP_ENV=production`
-- `DATABASE_URL` for the production PostgreSQL database
-- `GOOGLE_CLIENT_IDS` with the exact registered Google OAuth web client ID
-- `PLATFORM_ADMIN_BOOTSTRAP_TOKEN` with a cryptographically random value of at least 32 bytes
-- `FRONTEND_ORIGINS` with the exact HTTPS origin of the deployed frontend
-- `AUTH_COOKIE_SECURE=true`
-- `AUTH_COOKIE_SAMESITE=lax`
-- `NEXT_PUBLIC_GOOGLE_CLIENT_ID` with the same Google web client ID
-- `NEXT_PUBLIC_API_BASE_URL` with the HTTPS API origin
+## Local development
 
-Generate a setup key in a trusted operator environment:
+1. Set `PLATFORM_ADMIN_EMAIL=blackmintlabs@gmail.com` in `backend/.env`.
+2. Configure `GOOGLE_CLIENT_IDS` in `backend/.env` and `NEXT_PUBLIC_GOOGLE_CLIENT_ID` in `frontend/.env.local`.
+3. Set `OTP_HASH_SALT` to a long random secret. Generate one with:
 
-```sh
-python -c "import secrets; print(secrets.token_urlsafe(48))"
+   ```bash
+   python -c "import secrets; print(secrets.token_urlsafe(48))"
+   ```
+
+4. Keep `EMAIL_PROVIDER=test` locally. When you create a hospital or invite a user, the API returns the one-time PIN in development/test mode so you can test the activation flow.
+5. Run database migrations:
+
+   ```bash
+   cd backend
+   alembic upgrade head
+   ```
+
+6. Start the API and frontend. Open `/login` and use Continue with Google with `blackmintlabs@gmail.com`.
+
+## Production email with Resend
+
+Use the verified domain `blackmintlabs.com` as the sending domain. The platform owner's Gmail address is an account identity, not the sender address.
+
+Backend secrets:
+
+```env
+APP_ENV=production
+PLATFORM_ADMIN_EMAIL=blackmintlabs@gmail.com
+EMAIL_PROVIDER=resend
+RESEND_API_KEY=re_...
+EMAIL_FROM=Discharge Summary <noreply@blackmintlabs.com>
+OTP_HASH_SALT=YOUR_LONG_RANDOM_SECRET
+INVITATION_PIN_TTL_SECONDS=600
+INVITATION_PIN_MAX_ATTEMPTS=5
+FRONTEND_ORIGINS=https://blackmintlabs.com,https://www.blackmintlabs.com
+AUTH_COOKIE_SECURE=true
+AUTH_COOKIE_SAMESITE=lax
 ```
 
-Store the generated key only in the backend secret manager and provide it through a separate secure channel to the designated platform owner. Never put it in a URL, source control, logs, or chat.
+In Resend, add `blackmintlabs.com`, publish the DNS records it supplies (SPF, DKIM and any recommended DMARC record), and wait until the domain is verified before sending production invitations. Store the API key only in the backend secret manager.
 
-The one-time bootstrap is allowed only while the database has no platform administrator and no bootstrap claim. The backend stores the claim in the database, verifies the Google identity, and compares the supplied key in constant time. Once claimed, the key cannot create another first administrator.
+## Account workflow
 
-## 2. First platform administrator
+1. The configured platform owner signs in with Google. The backend verifies the Google token and email; only the configured owner email receives platform-admin privileges.
+2. The platform owner creates a hospital and enters the first hospital administrator's email.
+3. The system emails a six-digit setup PIN to that address.
+4. The invited administrator enters the same email, the PIN and a new password on the sign-in page.
+5. Hospital administrators can invite doctors, medical staff and additional hospital administrators. Each invite receives its own one-time PIN.
+6. PINs expire after ten minutes, allow at most five attempts and are consumed once.
+7. Existing team members sign in with their invited email and personal password. Password reset links are delivered by the configured email provider.
 
-1. Run database migrations as part of deployment: `alembic upgrade head`.
-2. Open the deployed `/login` page.
-3. Expand **First-time platform administrator setup**.
-4. Enter the one-time setup key and continue with Google using the designated platform owner's account.
-5. The backend creates the first platform administrator and the browser redirects to the workspace.
-6. Open **Platform administration** from the workspace navigation.
+## Clinical and security reminders
 
-Immediately remove `PLATFORM_ADMIN_BOOTSTRAP_TOKEN` from the backend secret manager and restart/redeploy the API after the first successful claim. The database bootstrap claim remains and prevents reuse.
-
-For additional platform administrators, use a controlled operator process to provision their verified provider identity; do not share the first-run setup key.
-
-## 3. Create a hospital and its first administrator
-
-1. In **Platform administration**, enter the hospital name, first administrator's work email, and timezone.
-2. Select **Create hospital workspace**.
-3. Copy the one-time invitation link and deliver it to the named administrator through an approved secure channel.
-4. The hospital administrator opens the link and continues with Google using the exact invited, verified email.
-5. The invitation is single-use and expires after seven days.
-
-## 4. Invite doctors and staff
-
-1. The hospital administrator opens **Invite team**.
-2. Selects their hospital workspace and enters the colleague's work email.
-3. Assigns one of the available roles:
-   - `doctor`: clinical review and approval permissions, subject to hospital policy.
-   - `medical_staff`: prepare and edit drafts; cannot approve/sign.
-   - `hospital_admin`: manage the hospital team and workspace.
-4. Copies and securely sends the invitation link.
-5. The invitee accepts with the exact verified email address.
-
-## 5. Verify onboarding in the interface
-
-- Sign in as the platform administrator and confirm **Platform administration** is available.
-- Create a synthetic hospital and provision its first administrator.
-- Sign in as that administrator and confirm **Invite team** is available.
-- Invite a doctor and a medical staff member using separate test accounts.
-- Confirm an uninvited account cannot enter the hospital.
-- Confirm invitations cannot be reused or accepted by a different email.
-- Confirm hospital administrators cannot access platform-level administration.
-- Confirm medical staff cannot perform clinician sign-off.
-
-## Operational security notes
-
-- Use HTTPS in production and keep session cookies secure and HTTP-only.
-- Keep the bootstrap key and all provider/database credentials in a secret manager.
-- Configure Amazon SES with a verified sender identity and workload IAM permissions to send invitations automatically. If SES is not configured or delivery fails, the administrator can copy and securely deliver the generated invitation link.
-- Do not use real patient information for onboarding tests.
-- Complete security, privacy, backup/restore, audit-retention, and clinical-safety reviews before production patient use.
+- Keep real credentials, database URLs and email API keys out of Git.
+- Do not put patient names, diagnoses, discharge summaries or other clinical information in invitation or password-reset emails.
+- Use synthetic data until clinical workflows, privacy controls, audit coverage, backup/restore, and clinical-safety validation have been reviewed for production.
+- A successful login or invitation flow does not make the AI summary pipeline or clinical approval workflow production-ready.
