@@ -1,23 +1,173 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import Script from "next/script";
+import { authApi } from "../lib/auth-api";
 
 type Mode = "login" | "signup";
 type Method = "email" | "mobile";
+
+type GoogleIdentityServices = {
+  accounts: {
+    id: {
+      initialize: (options: {
+        client_id: string;
+        nonce: string;
+        auto_select: boolean;
+        context: "signin";
+        cancel_on_tap_outside: boolean;
+        callback: (response: { credential?: string }) => void;
+        error_callback?: (error: { type?: string }) => void;
+      }) => void;
+      renderButton: (
+        parent: HTMLElement,
+        options: {
+          type?: "standard";
+          theme?: "outline";
+          size?: "large";
+          shape?: "rectangular";
+          text?: "signin_with" | "continue_with";
+          width?: number;
+        },
+      ) => void;
+    };
+  };
+};
 
 export default function LoginPage() {
   const [mode, setMode] = useState<Mode>("login");
   const [method, setMethod] = useState<Method>("email");
   const [notice, setNotice] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [phone, setPhone] = useState("");
+  const [otp, setOtp] = useState("");
+  const [challengeId, setChallengeId] = useState("");
+  const [phoneReset, setPhoneReset] = useState(false);
+  const [phoneResetChallengeId, setPhoneResetChallengeId] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
+  const googleButtonRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    authApi.me().catch(() => undefined);
+  }, []);
+
+  async function initializeGoogleSignIn() {
+    const google = (window as Window & { google?: GoogleIdentityServices }).google;
+    const button = googleButtonRef.current;
+    if (!googleClientId || !google?.accounts?.id || !button) {
+      return;
+    }
+    let challenge;
+    try {
+      challenge = await authApi.googleChallenge();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Google sign-in is unavailable.");
+      return;
+    }
+    google.accounts.id.initialize({
+      client_id: googleClientId,
+      nonce: challenge.nonce,
+      auto_select: false,
+      context: "signin",
+      cancel_on_tap_outside: false,
+      callback: async (response: { credential?: string }) => {
+        if (!response.credential) {
+          setNotice("Google sign-in did not return a credential. Please try again.");
+          return;
+        }
+        try {
+          const invitationCode = new URLSearchParams(window.location.search).get("invitation") || undefined;
+          await authApi.googleLogin(
+            response.credential,
+            challenge.challenge_id,
+            challenge.state,
+            invitationCode,
+          );
+          setNotice("Signed in with Google.");
+        } catch (error) {
+          setNotice(error instanceof Error ? error.message : "Google sign-in failed.");
+        }
+      },
+      error_callback: () => {
+        setNotice("Google sign-in was not completed. Please try again.");
+      },
+    });
+    button.replaceChildren();
+    google.accounts.id.renderButton(button, {
+      type: "standard",
+      theme: "outline",
+      size: "large",
+      shape: "rectangular",
+      text: "continue_with",
+      width: button.clientWidth || 400,
+    });
+  }
+
+  async function submitAuth() {
+    try {
+      if (phoneReset) {
+        if (!phoneResetChallengeId) {
+          const sent = await authApi.sendOtp(phone, "phone_password_reset");
+          if (sent.challenge_id) {
+            setPhoneResetChallengeId(sent.challenge_id);
+            setNotice("Enter the 6-digit code sent to your phone.");
+          } else {
+            setNotice("If the account is eligible, an OTP has been sent.");
+          }
+          return;
+        }
+        if (password !== confirmPassword) {
+          setNotice("Passwords do not match.");
+          return;
+        }
+        await authApi.resetPhonePassword(phoneResetChallengeId, phone, otp, password);
+        setNotice("Password reset. Your new session is active.");
+        return;
+      }
+      if (method === "email") {
+        if (mode === "signup") {
+          setNotice("Account creation requires a hospital invitation. Please sign in after your invitation is provisioned.");
+          return;
+        }
+        await authApi.passwordLogin(email, password);
+        setNotice("Signed in to your workspace.");
+        return;
+      }
+      if (!challengeId) {
+        const sent = await authApi.sendOtp(phone);
+        if (!sent.challenge_id) {
+          setNotice("If the account is eligible, an OTP has been sent.");
+          return;
+        }
+        setChallengeId(sent.challenge_id);
+        setNotice("Enter the 6-digit code sent to your phone.");
+        return;
+      }
+      await authApi.verifyOtp(challengeId, phone, otp);
+      setNotice("Signed in to your workspace.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Authentication failed.");
+    }
+  }
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setNotice("Your account flow is ready for secure authentication setup. No credentials have been sent or stored.");
+    void submitAuth();
   }
 
   return (
     <main className="auth-page">
+      {googleClientId && (
+        <Script
+          src="https://accounts.google.com/gsi/client"
+          strategy="afterInteractive"
+          onLoad={() => void initializeGoogleSignIn()}
+          onError={() => setNotice("Google sign-in could not load. Check your network connection and try again.")}
+        />
+      )}
       <div className="auth-grain" aria-hidden="true" />
       <header className="auth-header">
         <Link className="brand auth-brand" href="/" aria-label="Discharge Summary home">
@@ -57,10 +207,9 @@ export default function LoginPage() {
             <button type="button" role="tab" aria-selected={mode === "signup"} className={mode === "signup" ? "active" : ""} onClick={() => { setMode("signup"); setNotice(""); }}>Create account</button>
           </div>
 
-          <button type="button" className="auth-google" onClick={() => setNotice("Google sign-in will be available after Google OAuth credentials are configured.")}>
-            <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5Z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.9c-.58 2.96-2.26 5.48-4.73 7.18l7.27 5.64c4.25-3.92 7.54-9.7 7.54-17.29Z"/><path fill="#FBBC05" d="M10.54 28.59A14.4 14.4 0 0 1 9.75 24c0-1.59.27-3.13.76-4.59l-7.98-6.19A23.9 23.9 0 0 0 0 24c0 3.87.93 7.54 2.56 10.78l7.98-6.19Z"/><path fill="#34A853" d="M24 48c6.47 0 11.91-2.13 15.88-5.81l-7.27-5.64c-2.02 1.36-4.61 2.17-8.61 2.17-6.26 0-11.57-4.22-13.46-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48Z"/></svg>
-            Continue with Google
-          </button>
+          <div ref={googleButtonRef} className="auth-google auth-google-button" aria-label="Continue with Google">
+            {!googleClientId && <span>Continue with Google</span>}
+          </div>
 
           <div className="auth-divider"><span/> <small>OR CONTINUE WITH</small> <span/></div>
 
@@ -72,10 +221,20 @@ export default function LoginPage() {
           <form className="auth-form" onSubmit={handleSubmit}>
             {mode === "signup" && <label className="auth-field">Full name<input required autoComplete="name" placeholder="e.g. Dr. Aditi Mehta"/></label>}
             {mode === "signup" && <label className="auth-field">Hospital / organisation<input required autoComplete="organization" placeholder="Enter your hospital name"/></label>}
-            {method === "email" ? <label className="auth-field">Work email<input required type="email" autoComplete="email" placeholder="you@hospital.com"/></label> : <label className="auth-field">Mobile number<div className="phone-input"><span>🇮🇳 +91</span><input required type="tel" inputMode="numeric" autoComplete="tel-national" pattern="[0-9]{10}" placeholder="10-digit mobile number"/></div></label>}
-            <label className="auth-field">Password<input required type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={8} placeholder="At least 8 characters"/></label>
-            {mode === "login" && <div className="auth-form-meta"><label className="auth-remember"><input type="checkbox"/> Remember me</label><button type="button" onClick={() => setNotice("Password recovery will be enabled when the authentication service is connected.")}>Forgot password?</button></div>}
-            <button className="auth-submit" type="submit">{mode === "login" ? "Sign in to workspace" : "Create your account"} <span>↗</span></button>
+            {method === "email" ? <label className="auth-field">Work email<input required type="email" autoComplete="email" placeholder="you@hospital.com" value={email} onChange={(event) => setEmail(event.target.value)}/></label> : <label className="auth-field">Mobile number<div className="phone-input"><span>🇮🇳 +91</span><input required type="tel" inputMode="numeric" autoComplete="tel-national" pattern="[0-9]{10}" placeholder="10-digit mobile number" value={phone} onChange={(event) => { setPhone(event.target.value); setChallengeId(""); setPhoneResetChallengeId(""); }}/></div></label>}
+            {(method === "mobile" && challengeId) || (phoneReset && phoneResetChallengeId) ? <label className="auth-field">6-digit code<input required type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" value={otp} onChange={(event) => setOtp(event.target.value)} placeholder="Enter OTP"/></label> : null}
+            {phoneReset && phoneResetChallengeId && <><label className="auth-field">New password<input required type="password" autoComplete="new-password" minLength={8} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="At least 8 characters"/></label><label className="auth-field">Confirm new password<input required type="password" autoComplete="new-password" minLength={8} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} placeholder="Confirm new password"/></label></>}
+            {method === "email" ? <label className="auth-field">Password<input required type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} minLength={8} placeholder="At least 8 characters" value={password} onChange={(event) => setPassword(event.target.value)}/></label> : null}
+            {mode === "login" && <div className="auth-form-meta"><label className="auth-remember"><input type="checkbox"/> Remember me</label><button type="button" onClick={async () => {
+              if (!email) { setNotice("Enter your registered email address, then select Forgot password."); return; }
+              try {
+                await authApi.requestPasswordReset(email);
+                setNotice("If the account is registered, a password reset link has been sent.");
+              } catch (error) {
+                setNotice(error instanceof Error ? error.message : "Password reset request failed.");
+              }
+            }}>Forgot password?</button><button type="button" onClick={() => { setMethod("mobile"); setPhoneReset(true); setPhoneResetChallengeId(""); setNotice(""); }}>Reset by phone</button></div>}
+            <button className="auth-submit" type="submit">{phoneReset ? (phoneResetChallengeId ? "Reset password" : "Send phone reset code") : mode === "login" ? "Sign in to workspace" : "Create your account"} <span>↗</span></button>
           </form>
 
           {notice && <p className="auth-notice" role="status">{notice}</p>}
