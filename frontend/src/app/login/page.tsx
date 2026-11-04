@@ -204,8 +204,8 @@ export default function LoginPage() {
         <section className="auth-card" aria-label={mode === "login" ? "Sign in" : "Create account"}>
           <div className="auth-card-heading">
             <p className="eyebrow">{mode === "login" ? "WELCOME BACK" : "GET STARTED"}</p>
-            <h2>{mode === "login" ? "Sign in to your workspace." : "Create your workspace."}</h2>
-            <p>{mode === "login" ? "Pick up where your care team left off." : "A better discharge workflow starts here."}</p>
+            <h2>{mode === "login" ? "Sign in to your workspace." : "Join your hospital workspace."}</h2>
+            <p>{mode === "login" ? "Pick up where your care team left off." : "Hospital accounts are created by invitation so every user belongs to an authorised hospital."}</p>
           </div>
 
           <div className="auth-mode-switch" role="tablist" aria-label="Account access">
@@ -219,6 +219,9 @@ export default function LoginPage() {
 
           {process.env.NODE_ENV === "development" && <label className="auth-field">Local platform setup token<input type="password" autoComplete="off" spellCheck={false} value={bootstrapToken} onChange={(event) => { bootstrapTokenRef.current = event.target.value; setBootstrapToken(event.target.value); }} placeholder="Optional; one-time local setup only"/></label>}
 
+          {mode === "signup" && <div className="auth-security"><span>⌑</span><p><strong>Hospital invitation required.</strong><br/>Ask your hospital administrator to invite your work email. Open the invitation link, then continue with Google using that same verified email. For the first local platform administrator, switch to Sign in and use the one-time development setup token with Google sign-in.</p></div>}
+
+          {mode === "login" && <>
           <div className="auth-divider"><span/> <small>OR CONTINUE WITH</small> <span/></div>
 
           <div className="auth-method-switch">
@@ -244,6 +247,7 @@ export default function LoginPage() {
             }}>Forgot password?</button><button type="button" onClick={() => { setMethod("mobile"); setPhoneReset(true); setPhoneResetChallengeId(""); setNotice(""); }}>Reset by phone</button></div>}
             <button className="auth-submit" type="submit">{phoneReset ? (phoneResetChallengeId ? "Reset password" : "Send phone reset code") : mode === "login" ? "Sign in to workspace" : "Create your account"} <span>↗</span></button>
           </form>
+          </>}
 
           <AuthNotice message={notice} />
           <p className="auth-terms">By continuing, you agree to our <a href="#terms">Terms of Service</a> and <a href="#privacy">Privacy Policy</a>.</p>
