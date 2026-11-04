@@ -818,7 +818,7 @@ def accept_email_invitation(
         raise HTTPException(status_code=403, detail="Account is disabled")
     elif not user.password_hash:
         user.password_hash = hash_password(payload.password)
-        user.status = "active"
+    user.status = "active"
 
     membership = db.scalar(
         select(TenantMembership).where(
