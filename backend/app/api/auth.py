@@ -233,7 +233,7 @@ def _platform_admin_bootstrap_allowed(
     if (identity.provider, identity.subject) in settings.platform_admin_identities:
         return True
     return bool(
-        bool(settings.PLATFORM_ADMIN_BOOTSTRAP_TOKEN)
+        settings.PLATFORM_ADMIN_BOOTSTRAP_TOKEN
         and identity.provider == "google"
         and identity.email
         and identity.email_verified
