@@ -25,6 +25,8 @@ def normalize_phone(value: str, default_region: str | None = None) -> str:
 
 
 def otp_hash(code: str) -> str:
+    if settings.APP_ENV.lower() not in {"development", "test"} and len(settings.OTP_HASH_SALT) < 32:
+        raise RuntimeError("OTP_HASH_SALT must contain at least 32 characters outside development")
     return hashlib.sha256(f"{code}:{settings.OTP_HASH_SALT}".encode("utf-8")).hexdigest()
 
 
