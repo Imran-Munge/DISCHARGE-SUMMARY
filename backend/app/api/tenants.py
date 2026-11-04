@@ -1,7 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import secrets
 import logging
-from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -22,7 +21,7 @@ from app.schemas.auth import (
     TenantResponse,
 )
 from app.services.audit import record_event
-from app.services.otp import InvalidPhoneNumber, normalize_phone
+from app.services.otp import InvalidPhoneNumber, normalize_phone, generate_otp, otp_hash
 from app.core.authz import token_digest
 from app.core.config import settings
 
@@ -40,44 +39,50 @@ class TeamMemberResponse(BaseModel):
 
 
 
-def _send_invitation_email(email: str, tenant_name: str, code: str, expires_at: datetime) -> bool:
-    """Send a one-time invitation through SES when production email is configured."""
-    if settings.EMAIL_PROVIDER != "ses" or not settings.EMAIL_FROM:
+def _send_invitation_email(email: str, tenant_name: str, pin: str, expires_at: datetime) -> bool:
+    """Deliver the short-lived invitation PIN through the configured transactional email provider."""
+    if settings.EMAIL_PROVIDER == "test":
         return False
+    if not settings.EMAIL_FROM:
+        logger.error("Invitation email not sent: EMAIL_FROM is not configured")
+        return False
+    subject = f"Your invitation to {tenant_name}"
+    text_body = (
+        f"You have been invited to join {tenant_name} on Discharge Summary.\\n\\n"
+        f"Your one-time setup PIN is: {pin}\\n\\n"
+        f"Enter this PIN with {email} on the sign-in page to create your password. "
+        f"The PIN expires at {expires_at.isoformat()} and can be used once."
+    )
+    html_body = (
+        f"<p>You have been invited to join <strong>{tenant_name}</strong> on Discharge Summary.</p>"
+        f"<p>Your one-time setup PIN is:</p><p style='font-size:28px;font-weight:700;letter-spacing:8px'>{pin}</p>"
+        f"<p>Use the invited email address <strong>{email}</strong>. This PIN expires at {expires_at.isoformat()} and can be used once.</p>"
+    )
     try:
-        import boto3
-
-        frontend_origin = settings.frontend_origins[0].rstrip("/")
-        invitation_url = f"{frontend_origin}/login?invitation={quote(code, safe='')}"
-        boto3.client("ses", region_name=settings.SMS_REGION).send_email(
-            Source=settings.EMAIL_FROM,
-            Destination={"ToAddresses": [email]},
-            Message={
-                "Subject": {"Data": f"Invitation to {tenant_name}"},
-                "Body": {
-                    "Text": {
-                        "Data": (
-                            f"You have been invited to join {tenant_name} on Discharge Summary.\n\n"
-                            f"Accept your invitation: {invitation_url}\n\n"
-                            f"This link can be used once and expires at {expires_at.isoformat()}. "
-                            "Sign in with the exact email address that received this invitation."
-                        )
-                    },
-                    "Html": {
-                        "Data": (
-                            f"<p>You have been invited to join <strong>{tenant_name}</strong> "
-                            "on Discharge Summary.</p>"
-                            f'<p><a href="{invitation_url}">Accept your invitation</a></p>'
-                            f"<p>This link can be used once and expires at {expires_at.isoformat()}. "
-                            "Sign in with the exact email address that received this invitation.</p>"
-                        )
-                    },
-                },
-            },
-        )
-        return True
+        if settings.EMAIL_PROVIDER == "resend":
+            import httpx
+            if not settings.RESEND_API_KEY:
+                logger.error("Invitation email not sent: RESEND_API_KEY is not configured")
+                return False
+            response = httpx.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {settings.RESEND_API_KEY}", "Content-Type": "application/json"},
+                json={"from": settings.EMAIL_FROM, "to": [email], "subject": subject, "text": text_body, "html": html_body},
+                timeout=15.0,
+            )
+            response.raise_for_status()
+            return True
+        if settings.EMAIL_PROVIDER == "ses":
+            import boto3
+            boto3.client("ses", region_name=settings.SMS_REGION).send_email(
+                Source=settings.EMAIL_FROM,
+                Destination={"ToAddresses": [email]},
+                Message={"Subject": {"Data": subject}, "Body": {"Text": {"Data": text_body}, "Html": {"Data": html_body}}},
+            )
+            return True
+        return False
     except Exception:
-        logger.exception("Invitation email delivery failed; secure link remains available to the administrator")
+        logger.exception("Invitation PIN email delivery failed")
         return False
 
 
@@ -114,11 +119,14 @@ def create_tenant(
     db.add(tenant)
     db.flush()
     invitation_code = secrets.token_urlsafe(32)
+    invitation_pin = generate_otp()
     invitation = TenantInvitation(
         tenant_id=tenant.id,
         email=str(payload.initial_admin_email).strip().lower(),
         role="hospital_admin",
         token_hash=token_digest(invitation_code),
+        setup_pin_hash=otp_hash(invitation_pin),
+        setup_pin_expires_at=now + timedelta(seconds=settings.INVITATION_PIN_TTL_SECONDS),
         invited_by_user_id=identity.user.id,
         expires_at=now + INVITATION_TTL,
     )
@@ -135,9 +143,9 @@ def create_tenant(
         resource_id=invitation.id, request_id=request.headers.get("x-request-id"),
     )
     db.commit()
-    _send_invitation_email(str(payload.initial_admin_email).strip().lower(), tenant.name, invitation_code, invitation.expires_at)
+    email_sent = _send_invitation_email(str(payload.initial_admin_email).strip().lower(), tenant.name, invitation_pin, invitation.setup_pin_expires_at)
     response.headers["Cache-Control"] = "no-store"
-    return TenantCreateResponse(tenant_id=tenant.id, invitation_code=invitation_code, invitation_expires_at=invitation.expires_at)
+    return TenantCreateResponse(tenant_id=tenant.id, invitation_pin=invitation_pin if settings.APP_ENV.lower() in {"development", "test"} else None, invitation_email_sent=email_sent, invitation_expires_at=invitation.expires_at)
 
 
 @router.get("/tenants/{tenant_id}", response_model=TenantResponse)
@@ -167,6 +175,7 @@ def create_invitation(
 ) -> InvitationCreateResponse:
     require_tenant_membership(db, identity, tenant_id, {"hospital_admin"})
     code = secrets.token_urlsafe(32)
+    pin = generate_otp()
     now = datetime.now(timezone.utc)
     phone = None
     if payload.phone:
@@ -180,6 +189,8 @@ def create_invitation(
         phone=phone,
         role=payload.role,
         token_hash=token_digest(code),
+        setup_pin_hash=otp_hash(pin),
+        setup_pin_expires_at=now + timedelta(seconds=settings.INVITATION_PIN_TTL_SECONDS),
         invited_by_user_id=identity.user.id,
         expires_at=now + INVITATION_TTL,
     )
@@ -191,9 +202,9 @@ def create_invitation(
         resource_id=invitation.id, request_id=request.headers.get("x-request-id"),
     )
     db.commit()
-    _send_invitation_email(str(payload.email).strip().lower(), db.get(Tenant, tenant_id).name, code, invitation.expires_at)
+    email_sent = _send_invitation_email(str(payload.email).strip().lower(), db.get(Tenant, tenant_id).name, pin, invitation.setup_pin_expires_at)
     response.headers["Cache-Control"] = "no-store"
-    return InvitationCreateResponse(invitation_id=invitation.id, invitation_code=code, expires_at=invitation.expires_at)
+    return InvitationCreateResponse(invitation_id=invitation.id, invitation_pin=pin if settings.APP_ENV.lower() in {"development", "test"} else None, email_sent=email_sent, expires_at=invitation.expires_at)
 
 
 
