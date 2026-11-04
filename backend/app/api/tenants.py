@@ -48,8 +48,8 @@ def _send_invitation_email(email: str, tenant_name: str, pin: str, expires_at: d
         return False
     subject = f"Your invitation to {tenant_name}"
     text_body = (
-        f"You have been invited to join {tenant_name} on Discharge Summary.\\n\\n"
-        f"Your one-time setup PIN is: {pin}\\n\\n"
+        f"You have been invited to join {tenant_name} on Discharge Summary.\n\n"
+        f"Your one-time setup PIN is: {pin}\n\n"
         f"Enter this PIN with {email} on the sign-in page to create your password. "
         f"The PIN expires at {expires_at.isoformat()} and can be used once."
     )
