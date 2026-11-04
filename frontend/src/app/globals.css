@@ -363,3 +363,95 @@ h2 { margin: 0; color: #303a31; font-family: var(--serif); font-size: 20px; font
 @media (max-width:1000px) { .create-layout { grid-template-columns:1fr; } .create-aside { display:grid; grid-template-columns:1fr 1fr; } .demo-warning { grid-column:1/-1; } }
 @media (max-width:700px) { .create-heading { align-items:flex-start; flex-direction:column; } .workflow-steps { align-items:flex-start; flex-direction:column; } .workflow-line { width:1px; height:10px; flex:none; margin-left:12px; } .create-aside { display:flex; } .create-main-panel { padding:15px; } .create-actions { flex-wrap:wrap; } .create-actions > * { flex:1; justify-content:center; } .audio-upload { flex-wrap:wrap; } .audio-upload strong { margin-right:0; } }
 .patients-route .nav-link span:first-child, .create-route .nav-link span:first-child { display:inline-flex; align-items:center; justify-content:center; width:18px; }
+
+
+/* Reference typography system: Zilla Slab + Hanken Grotesk + IBM Plex Mono + Caveat */
+:root {
+  --serif: var(--font-zilla-slab), "Zilla Slab", Georgia, serif;
+  --sans: var(--font-zilla-slab), "Zilla Slab", Georgia, serif;
+  --mono: var(--font-ibm-plex-mono), "IBM Plex Mono", monospace;
+  --hand: var(--font-caveat), "Caveat", cursive;
+  --font-ui: var(--font-ibm-plex-mono), "IBM Plex Mono", monospace;
+}
+body {
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 1.55;
+}
+h1, h2, h3, h4, .brand-name, .stat-value, .patient-drawer h2 {
+  font-family: var(--serif);
+}
+h1 { font-size: clamp(36px, 3.2vw, 46px); line-height: 1.08; letter-spacing: -.7px; }
+h2 { font-size: 25px; line-height: 1.2; letter-spacing: -.25px; }
+h3 { font-family: var(--serif); }
+.nav-heading, .eyebrow, .breadcrumb, .system-status, .topbar-date,
+.nav-link, .primary-button, .secondary-button, .status-badge,
+.patient-table th, .patient-id, .summary-label, .directory-count,
+.create-field, .form-field, .required-note, .workflow-step strong,
+.workflow-step small, .intake-overview > div, .demo-warning,
+.clinical-note, .page-footer, .help-card a, .text-link {
+  font-family: var(--mono);
+}
+.nav-heading, .eyebrow { font-size: 11px; letter-spacing: 1.15px; }
+.nav-link { min-height: 43px; font-size: 13px; }
+.hospital-copy strong, .profile-copy strong, .help-card strong { font-size: 13px; }
+.hospital-copy span, .profile-copy span { font-size: 11px; }
+.topbar { min-height: 70px; }
+.breadcrumb { font-size: 12px; }
+.system-status, .topbar-date { font-size: 11px; }
+.content-wrap { padding-top: 40px; }
+.welcome-subtitle { font-size: 15px; line-height: 1.55; }
+.primary-button { height: 43px; padding: 0 17px; font-size: 12px; }
+.secondary-button { height: 37px; font-size: 11px; }
+.stat-top { font-size: 12px; }
+.stat-value { font-size: 34px; }
+.stat-foot { font-size: 11px; }
+h2 { font-size: 24px; }
+.panel-subtitle { font-size: 12px; }
+.review-content strong, .quick-action strong, .patient-cell strong { font-size: 12px; }
+.review-content p, .quick-action small, .review-tags span { font-size: 11px; }
+.quick-action { min-height: 59px; }
+.patient-table th { font-size: 10px; letter-spacing: .7px; }
+.patient-table td { font-size: 12px; }
+.patient-cell small, .cell-subline { font-size: 10px; }
+.status-badge { font-size: 10px; padding: 6px 9px; }
+.search-box input, .filter-tabs button { font-size: 11px; }
+.table-bottom, .page-footer { font-size: 10px; }
+.brand-name { font-size: 21px; }
+.patient-summary-strip strong { font-size: 30px; }
+.summary-label { font-size: 11px; }
+.patient-summary-strip small { font-size: 10px; }
+.directory-count { font-size: 10px; }
+.directory-toolbar select { font-size: 11px; height: 37px; }
+.patient-id { font-size: 10px !important; }
+.drawer-section h3 { font-size: 13px; }
+.detail-grid small { font-size: 10px; }
+.detail-grid strong { font-size: 12px; }
+.drawer-diagnosis { font-size: 14px; }
+.drawer-disclaimer { font-size: 10px; }
+.create-field { font-size: 12px; }
+.create-field select, .create-field textarea { font-family: var(--sans); font-size: 13px; }
+.create-field small { font-size: 10px; }
+.workflow-step strong { font-size: 11px; }
+.workflow-step small { font-size: 10px; }
+.upload-section > div:first-child > p:last-child { font-size: 12px; }
+.upload-drop strong, .audio-upload strong { font-size: 12px; }
+.upload-drop small, .audio-upload small { font-size: 10px; }
+.selected-files > div > span:nth-child(2) { font-size: 12px; }
+.selected-files small { font-size: 10px; }
+.safety-panel p { font-size: 12px; }
+.intake-overview > div { font-size: 11px; }
+.demo-warning, .clinical-note p { font-size: 10px; }
+.page-footer span:nth-child(2) { font-family: var(--font-hanken-grotesk), sans-serif; font-weight: 100; font-size: 14px; }
+.help-card p { font-size: 11px; }
+.help-card a, .text-link { font-size: 11px; }
+.clinical-note > span { font-family: var(--hand); font-size: 19px; }
+@media (max-width: 600px) {
+  h1 { font-size: clamp(32px, 8vw, 38px); }
+  h2 { font-size: 22px; }
+  .welcome-subtitle { font-size: 14px; }
+  .stat-top { font-size: 11px; }
+  .stat-value { font-size: 30px; }
+  .patient-table td { font-size: 11px; }
+  .page-footer span:nth-child(2) { font-size: 13px; }
+}
