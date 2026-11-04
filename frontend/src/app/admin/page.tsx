@@ -17,6 +17,7 @@ export default function PlatformAdminPage() {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [inviteUrl, setInviteUrl] = useState("");
+  const [createdEmail, setCreatedEmail] = useState("");
 
   useEffect(() => {
     fetch(`${API}/v1/auth/me`, { credentials: "include" })
@@ -35,6 +36,7 @@ export default function PlatformAdminPage() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Hospital workspace could not be created.");
       setCreated(data);
+      setCreatedEmail(email.trim());
       setInviteUrl(`${window.location.origin}/login?invitation=${encodeURIComponent(data.invitation_code)}`);
       setName(""); setEmail("");
       setNotice("Hospital workspace created. Share the secure invitation with its first hospital administrator.");
@@ -58,7 +60,7 @@ export default function PlatformAdminPage() {
             <button className="management-primary" disabled={busy || !me?.is_platform_admin}>{busy ? "Creating workspace…" : "Create hospital workspace"} <span>↗</span></button>
           </form>
           {notice && <p className="management-notice" role="status">{notice}</p>}
-          {created && <div className="management-invite"><strong>Administrator invitation created</strong><p>Send this link only to <b>{email || "the invited administrator"}</b>. It expires {new Date(created.invitation_expires_at).toLocaleString()} and can be used once.</p><div className="management-copy-row"><input readOnly value={inviteUrl}/><button type="button" onClick={()=>navigator.clipboard.writeText(inviteUrl)}>Copy link</button></div><small>Hospital ID: {created.tenant_id}</small></div>}
+          {created && <div className="management-invite"><strong>Administrator invitation created</strong><p>Send this link only to <b>{createdEmail}</b>. It expires {new Date(created.invitation_expires_at).toLocaleString()} and can be used once.</p><div className="management-copy-row"><input readOnly value={inviteUrl}/><button type="button" onClick={()=>navigator.clipboard.writeText(inviteUrl)}>Copy link</button></div><small>Hospital ID: {created.tenant_id}</small></div>}
         </section>
         <aside className="management-side"><div className="management-side-mark">✳</div><h2>Secure by design.</h2><ul><li>Every hospital gets an isolated workspace.</li><li>Invitations are tied to a verified email address.</li><li>Invitation links expire after seven days and are single-use.</li><li>Hospital administrators manage doctors and staff within their own hospital.</li></ul><div className="management-side-foot">Signed in as <strong>{me?.email || "Loading account…"}</strong></div></aside>
       </div>
