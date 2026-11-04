@@ -92,7 +92,8 @@ export default function LoginPage() {
           );
           bootstrapTokenRef.current = "";
           setBootstrapToken("");
-          setNotice("Signed in with Google.");
+          setNotice("Signed in successfully. Opening your workspace…");
+          window.location.assign("/");
         } catch (error) {
           setNotice(error instanceof Error ? error.message : "Google sign-in failed.");
         }
@@ -139,7 +140,8 @@ export default function LoginPage() {
           return;
         }
         await authApi.passwordLogin(email, password);
-        setNotice("Signed in to your workspace.");
+        setNotice("Signed in successfully. Opening your workspace…");
+        window.location.assign("/");
         return;
       }
       if (!challengeId) {
@@ -153,7 +155,8 @@ export default function LoginPage() {
         return;
       }
       await authApi.verifyOtp(challengeId, phone, otp);
-      setNotice("Signed in to your workspace.");
+      setNotice("Signed in successfully. Opening your workspace…");
+      window.location.assign("/");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Authentication failed.");
     }
@@ -217,9 +220,9 @@ export default function LoginPage() {
             {!googleClientId && <span>Continue with Google</span>}
           </div>
 
-          {process.env.NODE_ENV === "development" && <label className="auth-field">Local platform setup token<input type="password" autoComplete="off" spellCheck={false} value={bootstrapToken} onChange={(event) => { bootstrapTokenRef.current = event.target.value; setBootstrapToken(event.target.value); }} placeholder="Optional; one-time local setup only"/></label>}
+          <details className="auth-bootstrap"><summary>First-time platform administrator setup</summary><p>For the designated initial platform owner only. Enter the one-time setup key supplied by your system operator, then continue with Google.</p><label className="auth-field">One-time administrator setup key<input type="password" autoComplete="off" spellCheck={false} value={bootstrapToken} onChange={(event) => { bootstrapTokenRef.current = event.target.value; setBootstrapToken(event.target.value); }} placeholder="Enter your secure setup key"/></label></details>
 
-          {mode === "signup" && <div className="auth-security"><span>⌑</span><p><strong>Hospital invitation required.</strong><br/>Ask your hospital administrator to invite your work email. Open the invitation link, then continue with Google using that same verified email. For the first local platform administrator, switch to Sign in and use the one-time development setup token with Google sign-in.</p></div>}
+          {mode === "signup" && <div className="auth-security"><span>⌑</span><p><strong>Hospital invitation required.</strong><br/>Ask your hospital administrator to invite your work email. Open the invitation link, then continue with Google using that same verified email. For first-time platform setup, the designated platform owner uses the one-time administrator setup key on the Sign in tab.</p></div>}
 
           {mode === "login" && <>
           <div className="auth-divider"><span/> <small>OR CONTINUE WITH</small> <span/></div>
