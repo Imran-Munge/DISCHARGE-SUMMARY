@@ -7,6 +7,7 @@ const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").re
 
 type Me = { user_id: string; email: string | null; memberships: { tenant_id: string; tenant_name: string; role: string }[]; is_platform_admin: boolean };
 type Created = { tenant_id: string; invitation_code: string; invitation_expires_at: string };
+type Tenant = { id: string; name: string; status: string; timezone: string };
 
 export default function PlatformAdminPage() {
   const [me, setMe] = useState<Me | null>(null);
@@ -18,11 +19,12 @@ export default function PlatformAdminPage() {
   const [busy, setBusy] = useState(false);
   const [inviteUrl, setInviteUrl] = useState("");
   const [createdEmail, setCreatedEmail] = useState("");
+  const [tenants, setTenants] = useState<Tenant[]>([]);
 
   useEffect(() => {
     fetch(`${API}/v1/auth/me`, { credentials: "include" })
       .then(async r => { if (!r.ok) throw new Error("Please sign in to continue."); return r.json(); })
-      .then((data: Me) => setMe(data))
+      .then(async (data: Me) => { setMe(data); if (data.is_platform_admin) { const response = await fetch(`${API}/v1/tenants`, { credentials: "include" }); if (!response.ok) throw new Error("Unable to load hospital workspaces."); setTenants(await response.json()); } })
       .catch(e => setNotice(e.message || "Unable to load your account."));
   }, []);
 
@@ -37,6 +39,7 @@ export default function PlatformAdminPage() {
       if (!response.ok) throw new Error(data.detail || "Hospital workspace could not be created.");
       setCreated(data);
       setCreatedEmail(email.trim());
+      setTenants(current => [...current, { id: data.tenant_id, name: name.trim(), status: "active", timezone }].sort((a,b)=>a.name.localeCompare(b.name)));
       setInviteUrl(`${window.location.origin}/login?invitation=${encodeURIComponent(data.invitation_code)}`);
       setName(""); setEmail("");
       setNotice("Hospital workspace created. Share the secure invitation with its first hospital administrator.");
@@ -64,6 +67,7 @@ export default function PlatformAdminPage() {
         </section>
         <aside className="management-side"><div className="management-side-mark">✳</div><h2>Secure by design.</h2><ul><li>Every hospital gets an isolated workspace.</li><li>Invitations are tied to a verified email address.</li><li>Invitation links expire after seven days and are single-use.</li><li>Hospital administrators manage doctors and staff within their own hospital.</li></ul><div className="management-side-foot">Signed in as <strong>{me?.email || "Loading account…"}</strong></div></aside>
       </div>
+      {me?.is_platform_admin && <section className="management-card management-tenant-list"><div className="management-card-head"><span className="management-icon">▦</span><div><h2>Hospital workspaces</h2><p>{tenants.length} registered {tenants.length === 1 ? "workspace" : "workspaces"}</p></div></div>{tenants.length ? <div className="management-tenant-table">{tenants.map(tenant=><div className="management-tenant-row" key={tenant.id}><span><strong>{tenant.name}</strong><small>{tenant.timezone} · {tenant.id}</small></span><em>{tenant.status}</em></div>)}</div> : <p>No hospital workspaces have been created yet.</p>}</section>}
     </div>
   </main>;
 }
