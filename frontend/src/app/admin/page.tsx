@@ -6,7 +6,7 @@ import Link from "next/link";
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
 type Me = { user_id: string; email: string | null; memberships: { tenant_id: string; tenant_name: string; role: string }[]; is_platform_admin: boolean };
-type Created = { tenant_id: string; invitation_code: string; invitation_expires_at: string };
+type Created = { tenant_id: string; invitation_pin: string | null; invitation_email_sent: boolean; invitation_expires_at: string };
 type Tenant = { id: string; name: string; status: string; timezone: string };
 
 export default function PlatformAdminPage() {
@@ -17,7 +17,6 @@ export default function PlatformAdminPage() {
   const [created, setCreated] = useState<Created | null>(null);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [inviteUrl, setInviteUrl] = useState("");
   const [createdEmail, setCreatedEmail] = useState("");
   const [tenants, setTenants] = useState<Tenant[]>([]);
 
@@ -40,9 +39,8 @@ export default function PlatformAdminPage() {
       setCreated(data);
       setCreatedEmail(email.trim());
       setTenants(current => [...current, { id: data.tenant_id, name: name.trim(), status: "active", timezone }].sort((a,b)=>a.name.localeCompare(b.name)));
-      setInviteUrl(`${window.location.origin}/login?invitation=${encodeURIComponent(data.invitation_code)}`);
       setName(""); setEmail("");
-      setNotice("Hospital workspace created. Share the secure invitation with its first hospital administrator.");
+      setNotice(data.invitation_email_sent ? "Hospital created. A setup PIN has been sent to the first administrator." : "Hospital created. Email is in test mode; use the PIN shown below for local testing.");
     } catch (e) { setNotice(e instanceof Error ? e.message : "Something went wrong."); }
     finally { setBusy(false); }
   }
@@ -63,9 +61,9 @@ export default function PlatformAdminPage() {
             <button className="management-primary" disabled={busy || !me?.is_platform_admin}>{busy ? "Creating workspace…" : "Create hospital workspace"} <span>↗</span></button>
           </form>
           {notice && <p className="management-notice" role="status">{notice}</p>}
-          {created && <div className="management-invite"><strong>Administrator invitation created</strong><p>Send this link only to <b>{createdEmail}</b>. It expires {new Date(created.invitation_expires_at).toLocaleString()} and can be used once.</p><div className="management-copy-row"><input readOnly value={inviteUrl}/><button type="button" onClick={()=>navigator.clipboard.writeText(inviteUrl)}>Copy link</button></div><small>Hospital ID: {created.tenant_id}</small></div>}
+          {created && <div className="management-invite"><strong>Administrator invitation created</strong><p>The one-time PIN was issued to <b>{createdEmail}</b>. It expires {new Date(created.invitation_expires_at).toLocaleString()}.</p>{created.invitation_pin && <div className="management-copy-row"><input readOnly value={created.invitation_pin}/><button type="button" onClick={()=>navigator.clipboard.writeText(created.invitation_pin || "")}>Copy PIN</button></div>}<small>{created.invitation_email_sent ? "Check the invited administrator’s inbox." : "Local/test mode: share this PIN securely."} · Hospital ID: {created.tenant_id}</small></div>}
         </section>
-        <aside className="management-side"><div className="management-side-mark">✳</div><h2>Secure by design.</h2><ul><li>Every hospital gets an isolated workspace.</li><li>Invitations are tied to a verified email address.</li><li>Invitation links expire after seven days and are single-use.</li><li>Hospital administrators manage doctors and staff within their own hospital.</li></ul><div className="management-side-foot">Signed in as <strong>{me?.email || "Loading account…"}</strong></div></aside>
+        <aside className="management-side"><div className="management-side-mark">✳</div><h2>Secure by design.</h2><ul><li>Every hospital gets an isolated workspace.</li><li>Invitation PINs are delivered to the invited email address.</li><li>Setup PINs expire after ten minutes and can be used once.</li><li>Hospital administrators manage doctors and staff within their own hospital.</li></ul><div className="management-side-foot">Signed in as <strong>{me?.email || "Loading account…"}</strong></div></aside>
       </div>
       {me?.is_platform_admin && <section className="management-card management-tenant-list"><div className="management-card-head"><span className="management-icon">▦</span><div><h2>Hospital workspaces</h2><p>{tenants.length} registered {tenants.length === 1 ? "workspace" : "workspaces"}</p></div></div>{tenants.length ? <div className="management-tenant-table">{tenants.map(tenant=><div className="management-tenant-row" key={tenant.id}><span><strong>{tenant.name}</strong><small>{tenant.timezone} · {tenant.id}</small></span><em>{tenant.status}</em></div>)}</div> : <p>No hospital workspaces have been created yet.</p>}</section>}
     </div>
