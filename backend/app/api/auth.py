@@ -194,6 +194,7 @@ def _resolve_user(db: Session, identity: VerifiedIdentity) -> User:
         if existing_google is None:
             db.add(ExternalIdentity(user_id=user.id, provider="google", provider_subject=identity.subject))
 
+    user.status = "active"
     admin_record = db.get(PlatformAdmin, user.id)
     if admin_record is None:
         db.add(PlatformAdmin(user_id=user.id))
@@ -799,12 +800,19 @@ def accept_email_invitation(
 
     user = db.scalar(select(User).where(func.lower(User.email) == email).with_for_update())
     if user is None:
+        if len(payload.password) < 10:
+            raise HTTPException(status_code=422, detail="New passwords must contain at least 10 characters")
         user = User(email=email, status="active", password_hash=hash_password(payload.password))
         db.add(user)
         db.flush()
     elif user.status == "disabled":
         raise HTTPException(status_code=403, detail="Account is disabled")
-    elif not user.password_hash:
+    elif user.password_hash:
+        if not verify_password(payload.password, user.password_hash):
+            raise HTTPException(status_code=401, detail="This account already has a password. Enter your current password to accept this invitation.")
+    else:
+        if len(payload.password) < 10:
+            raise HTTPException(status_code=422, detail="New passwords must contain at least 10 characters")
         user.password_hash = hash_password(payload.password)
     user.status = "active"
 
