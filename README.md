@@ -47,12 +47,20 @@ npm run dev
 
 ### Backend
 
+Run these commands from the repository root on Linux/macOS:
+
 ```bash
 cd backend
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
-uvicorn app.main:app --reload
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python -c "import fastapi; print('FastAPI', fastapi.__version__)"
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
+
+**Important:** Activate `.venv` before starting the API, and use `python -m uvicorn` so Uvicorn runs with the same Python interpreter where the backend dependencies were installed. If you use an IDE, select `backend/.venv/bin/python` as its Python interpreter.
+
+If you see `ModuleNotFoundError: No module named 'fastapi'`, return to the `backend` directory, activate the environment with `source .venv/bin/activate`, and run `python -m pip install -r requirements.txt` again.
 
 The frontend runs on http://localhost:3000 and the API on http://localhost:8000.
