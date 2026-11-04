@@ -22,8 +22,6 @@ class AppleLoginRequest(BaseModel):
     authorization_code: str = Field(min_length=1, max_length=4096)
     challenge_id: UUID
     state: str = Field(min_length=16, max_length=256)
-    invitation_code: str | None = Field(default=None, max_length=256)
-    platform_admin_bootstrap_token: str | None = Field(default=None, max_length=256)
 
 
 class OtpSendRequest(BaseModel):
