@@ -179,6 +179,8 @@ def _resolve_user(
     )
     if external_identity is not None:
         user = external_identity.user
+        if not user.email or user.email.strip().lower() != identity.email.strip().lower():
+            raise HTTPException(status_code=409, detail="Google identity is linked to a different account")
         if user.status != "active":
             raise HTTPException(status_code=403, detail="Account is disabled or inactive")
     else:
@@ -888,7 +890,7 @@ def password_reset_request(payload: PasswordResetRequest, request: Request, _ori
                     "from": settings.EMAIL_FROM,
                     "to": [email],
                     "subject": "Reset your Discharge Summary password",
-                    "text": f"Reset your password using this link: {link}\\nThis link expires in one hour.",
+                    "text": f"Reset your password using this link: {link}\nThis link expires in one hour.",
                 },
                 timeout=15.0,
             )
@@ -902,7 +904,7 @@ def password_reset_request(payload: PasswordResetRequest, request: Request, _ori
                 Destination={"ToAddresses": [email]},
                 Message={
                     "Subject": {"Data": "Reset your Discharge Summary password"},
-                    "Body": {"Text": {"Data": f"Reset your password using this link: {link}\\nThis link expires in one hour."}},
+                    "Body": {"Text": {"Data": f"Reset your password using this link: {link}\nThis link expires in one hour."}},
                 },
             )
         db.commit()
