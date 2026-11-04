@@ -79,7 +79,7 @@ export default function Home() {
         <div className="content-wrap">
           <section className="welcome-row">
             <div><p className="eyebrow">TUESDAY · GENERAL MEDICINE</p><h1>Good afternoon, Dr. Mehta<span>.</span></h1><p className="welcome-subtitle">Here’s what’s happening across your unit today.</p></div>
-            <a className="primary-button" href="#patients"><Icon name="plus" size={17}/> Create discharge summary</a>
+            <a className="primary-button" href="/create-summary"><Icon name="plus" size={17}/> Create discharge summary</a>
           </section>
 
           <section className="stats-grid" aria-label="Today's activity">
@@ -100,7 +100,7 @@ export default function Home() {
             <div className="panel quick-panel">
               <div className="panel-heading"><div><p className="eyebrow">GET STARTED</p><h2>Quick actions</h2></div></div>
               <a className="quick-action" href="#patients"><span className="quick-icon"><Icon name="upload" size={18}/></span><span><strong>Upload case file</strong><small>Add photos, PDFs or reports</small></span><Icon name="chevron" size={16}/></a>
-              <a className="quick-action" href="#patients"><span className="quick-icon"><Icon name="plus" size={18}/></span><span><strong>Start a new summary</strong><small>Choose a patient and template</small></span><Icon name="chevron" size={16}/></a>
+              <a className="quick-action" href="/create-summary"><span className="quick-icon"><Icon name="plus" size={18}/></span><span><strong>Start a new summary</strong><small>Choose a patient and template</small></span><Icon name="chevron" size={16}/></a>
               <a className="quick-action" href="#patients"><span className="quick-icon"><Icon name="layout" size={18}/></span><span><strong>Browse templates</strong><small>Use your unit's house style</small></span><Icon name="chevron" size={16}/></a>
               <div className="quick-note"><span className="note-check"><Icon name="check" size={13}/></span><span>Every clinical line stays linked to its source. You review and sign before it leaves.</span></div>
             </div>
