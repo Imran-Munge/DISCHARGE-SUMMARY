@@ -1,8 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import unittest
 from uuid import uuid4
-import hashlib
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi import HTTPException
@@ -13,14 +11,15 @@ from sqlalchemy.orm import Session
 from app.core.authz import AuthenticatedUser, get_authenticated_user, require_tenant_membership, token_digest
 from app.core.config import settings
 from app.core.provider_auth import VerifiedIdentity
-from app.api.auth import _accept_invitation
+from app.api.auth import _resolve_user, accept_email_invitation
 from app.db.base import Base
+from app.schemas.auth import InvitationAcceptRequest
+from app.services.otp import otp_hash
 from app.models import (
     AuditEvent,
     AuthSession,
     HospitalProfile,
     PlatformAdmin,
-    PlatformAdminBootstrap,
     Tenant,
     TenantInvitation,
     TenantMembership,
@@ -150,107 +149,89 @@ class SecurityFoundationTests(unittest.TestCase):
             authenticated = get_authenticated_user(Request(scope), session)
             self.assertFalse(authenticated.is_platform_admin)
 
-    def test_provider_identity_links_only_with_single_use_invitation(self):
+    def test_google_signin_is_reserved_for_the_configured_verified_owner(self):
+        identity = VerifiedIdentity(
+            provider="google",
+            subject="synthetic-owner-subject",
+            email="owner@example.invalid",
+            email_verified=True,
+            claims={},
+        )
+        with patch("app.api.auth.settings") as configured:
+            configured.PLATFORM_ADMIN_EMAIL = "owner@example.invalid"
+            with Session(self.engine) as session:
+                user = _resolve_user(session, identity)
+                session.commit()
+                self.assertEqual(user.email, "owner@example.invalid")
+                self.assertIsNotNone(session.get(PlatformAdmin, user.id))
+
+    def test_unverified_or_non_owner_google_identity_is_rejected(self):
+        identities = [
+            VerifiedIdentity("google", "wrong-owner", "staff@example.invalid", True, {}),
+            VerifiedIdentity("google", "unverified-owner", "owner@example.invalid", False, {}),
+            VerifiedIdentity("apple", "apple-owner", "owner@example.invalid", True, {}),
+        ]
+        with patch("app.api.auth.settings") as configured:
+            configured.PLATFORM_ADMIN_EMAIL = "owner@example.invalid"
+            with Session(self.engine) as session:
+                for identity in identities:
+                    with self.assertRaises(HTTPException) as caught:
+                        _resolve_user(session, identity)
+                    self.assertEqual(caught.exception.status_code, 403)
+
+    def test_invitation_pin_sets_staff_password_and_is_single_use(self):
         with Session(self.engine) as session:
             inviter = User(email="admin@example.invalid", status="active")
-            tenant = Tenant(name="Invited Synthetic Hospital", status="active")
+            tenant = Tenant(name="PIN Onboarding Hospital", status="active")
             session.add_all([inviter, tenant])
             session.flush()
-            invitation_code = "synthetic-one-time-invitation"
+            now = datetime.now(timezone.utc)
             invitation = TenantInvitation(
                 tenant_id=tenant.id,
                 email="doctor@example.invalid",
                 role="doctor",
-                token_hash=hashlib.sha256(invitation_code.encode()).hexdigest(),
+                token_hash=token_digest("unused-high-entropy-token"),
+                setup_pin_hash=otp_hash("123456"),
+                setup_pin_expires_at=now + timedelta(minutes=10),
                 invited_by_user_id=inviter.id,
-                expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+                expires_at=now + timedelta(days=7),
             )
             session.add(invitation)
-            session.flush()
-            identity = VerifiedIdentity(
-                provider="apple",
-                subject="synthetic-apple-subject",
-                email="doctor@example.invalid",
-                email_verified=True,
-                claims={},
-            )
-            user = _accept_invitation(session, invitation_code, identity)
             session.commit()
-            self.assertEqual(user.external_identities[0].provider, "apple")
-            self.assertEqual(user.external_identities[0].provider_subject, "synthetic-apple-subject")
-            self.assertEqual(user.memberships[0].role, "doctor")
+
+            scope = {
+                "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                "method": "POST", "scheme": "http", "path": "/v1/auth/invitations/accept",
+                "raw_path": b"/v1/auth/invitations/accept", "query_string": b"", "root_path": "",
+                "headers": [(b"origin", b"http://localhost:3000")],
+                "client": ("testclient", 50000), "server": ("testserver", 80),
+            }
+            request = Request(scope)
+            response = Response()
+            result = accept_email_invitation(
+                InvitationAcceptRequest(email="doctor@example.invalid", pin="123456", password="strong-password-123"),
+                request,
+                response,
+                None,
+                session,
+            )
+            self.assertEqual(result.user.email, "doctor@example.invalid")
+            self.assertTrue(response.headers.get("set-cookie"))
             self.assertIsNotNone(invitation.accepted_at)
+            self.assertIsNotNone(invitation.setup_pin_consumed_at)
+            self.assertEqual(session.query(TenantMembership).filter_by(tenant_id=tenant.id, role="doctor").count(), 1)
+            self.assertIsNotNone(session.query(User).filter_by(email="doctor@example.invalid").one().password_hash)
 
-    def test_provider_identity_cannot_be_created_from_email_without_invitation(self):
-        from app.api.auth import _resolve_user
-
-        with Session(self.engine) as session:
-            identity = VerifiedIdentity(
-                provider="google",
-                subject="synthetic-google-subject",
-                email="doctor@example.invalid",
-                email_verified=True,
-                claims={},
-            )
             with self.assertRaises(HTTPException) as caught:
-                _resolve_user(session, identity, invitation_code=None)
-            self.assertEqual(caught.exception.status_code, 403)
+                accept_email_invitation(
+                    InvitationAcceptRequest(email="doctor@example.invalid", pin="123456", password="strong-password-123"),
+                    request,
+                    Response(),
+                    None,
+                    session,
+                )
+            self.assertEqual(caught.exception.status_code, 401)
 
-    def test_google_invitation_rejects_different_verified_email(self):
-        with Session(self.engine) as session:
-            inviter = User(email="admin@example.invalid", status="active")
-            tenant = Tenant(name="Email Checked Hospital", status="active")
-            session.add_all([inviter, tenant])
-            session.flush()
-            invitation_code = "synthetic-email-mismatch-code"
-            session.add(TenantInvitation(
-                tenant_id=tenant.id,
-                email="invited@example.invalid",
-                role="doctor",
-                token_hash=hashlib.sha256(invitation_code.encode()).hexdigest(),
-                invited_by_user_id=inviter.id,
-                expires_at=datetime.now(timezone.utc) + timedelta(days=1),
-            ))
-            session.commit()
-            identity = VerifiedIdentity(
-                provider="google",
-                subject="synthetic-google-email-mismatch",
-                email="different@example.invalid",
-                email_verified=True,
-                claims={},
-            )
-            with self.assertRaises(HTTPException) as caught:
-                _accept_invitation(session, invitation_code, identity)
-            self.assertEqual(caught.exception.status_code, 403)
-            self.assertEqual(caught.exception.detail, "Provider account does not match invitation")
-
-    def test_platform_admin_bootstrap_token_can_be_redeemed_only_once(self):
-        from app.api.auth import _resolve_user
-
-        config = SimpleNamespace(
-            APP_ENV="development",
-            platform_admin_identities=frozenset(),
-            PLATFORM_ADMIN_BOOTSTRAP_TOKEN="synthetic-high-entropy-bootstrap-token",
-        )
-        first_identity = VerifiedIdentity("google", "first-synthetic-subject", "admin@example.invalid", True, {})
-        second_identity = VerifiedIdentity("apple", "second-synthetic-subject", None, False, {})
-        with patch("app.api.auth.settings", config):
-            with Session(self.engine) as session:
-                config.APP_ENV = "production"
-                with self.assertRaises(HTTPException):
-                    _resolve_user(session, first_identity, None, config.PLATFORM_ADMIN_BOOTSTRAP_TOKEN)
-                config.APP_ENV = "development"
-                unverified_google = VerifiedIdentity("google", "unverified-subject", "admin@example.invalid", False, {})
-                with self.assertRaises(HTTPException):
-                    _resolve_user(session, unverified_google, None, config.PLATFORM_ADMIN_BOOTSTRAP_TOKEN)
-                with self.assertRaises(HTTPException):
-                    _resolve_user(session, second_identity, None, config.PLATFORM_ADMIN_BOOTSTRAP_TOKEN)
-                user = _resolve_user(session, first_identity, None, config.PLATFORM_ADMIN_BOOTSTRAP_TOKEN)
-                session.commit()
-                self.assertIsNotNone(session.get(PlatformAdmin, user.id))
-                self.assertIsNotNone(session.get(PlatformAdminBootstrap, 1))
-                with self.assertRaises(HTTPException):
-                    _resolve_user(session, second_identity, None, config.PLATFORM_ADMIN_BOOTSTRAP_TOKEN)
 
 
 if __name__ == "__main__":
