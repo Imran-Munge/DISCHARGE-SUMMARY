@@ -133,15 +133,6 @@ class PlatformAdmin(Base):
     user: Mapped[User] = relationship(foreign_keys=[user_id])
 
 
-class PlatformAdminBootstrap(Base):
-    __tablename__ = "platform_admin_bootstrap"
-    __table_args__ = (CheckConstraint("id = 1", name="ck_platform_admin_bootstrap_singleton"),)
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
-    user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, unique=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
-
-
 class AuthSession(UUIDPrimaryKey, Base):
     __tablename__ = "auth_sessions"
     __table_args__ = (
