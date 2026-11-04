@@ -44,9 +44,10 @@ INVITATION_PIN_MAX_ATTEMPTS=5
 FRONTEND_ORIGINS=https://blackmintlabs.com,https://www.blackmintlabs.com
 AUTH_COOKIE_SECURE=true
 AUTH_COOKIE_SAMESITE=lax
+PASSWORD_RESET_BASE_URL=https://blackmintlabs.com/reset-password
 ```
 
-In Resend, add `blackmintlabs.com`, publish the DNS records it supplies (SPF, DKIM and any recommended DMARC record), and wait until the domain is verified before sending production invitations. Store the API key only in the backend secret manager.
+In Resend, add `blackmintlabs.com`, publish the DNS records it supplies (SPF, DKIM and any recommended DMARC record), and wait until the domain is verified before sending production invitations. Store the API key only in the backend secret manager. Set the Google OAuth JavaScript origins to `http://localhost:3000`, `https://blackmintlabs.com` and `https://www.blackmintlabs.com`. The deployed frontend and API must also be added to their respective hosting environment settings.
 
 ## Account workflow
 
