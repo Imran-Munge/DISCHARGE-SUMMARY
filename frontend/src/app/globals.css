@@ -490,3 +490,92 @@ h2 { font-size: 24px; }
 @media(max-width:900px){.auth-layout{grid-template-columns:minmax(0,1fr) minmax(350px,430px);gap:32px}.auth-story h1{font-size:45px}.auth-illustration{transform:scale(.85);transform-origin:left center;margin-bottom:-20px}.auth-story-footer{gap:10px}}
 @media(max-width:700px){.auth-page{padding:0 18px}.auth-header{height:68px}.auth-header-note{display:none}.auth-layout{display:flex;flex-direction:column;gap:25px;padding:35px 0 38px;align-items:stretch}.auth-story{padding-top:0}.auth-story>.eyebrow{margin-bottom:12px}.auth-story h1{font-size:39px;letter-spacing:-1.2px;margin-bottom:12px}.auth-story-copy{font-size:14px;max-width:520px}.auth-proof{margin-top:17px}.auth-illustration{display:none}.auth-story-footer{display:none}.auth-card{max-width:500px;margin:0 auto;padding:25px 21px}.auth-card-heading h2{font-size:26px}.auth-footer{flex-wrap:wrap;gap:9px 15px}.auth-footer span:nth-child(2){margin-left:0}.auth-footer a{margin-left:auto}}
 @media(max-width:390px){.auth-page{padding:0 13px}.auth-card{padding:22px 16px}.auth-story h1{font-size:35px}.auth-footer{font-size:8px}}
+
+
+/* Large editorial typography — Zilla Slab leads; IBM Plex Mono labels; Hanken Grotesk supporting copy */
+:root {
+  --serif: var(--font-zilla-slab), "Zilla Slab", Georgia, serif;
+  --sans: var(--font-zilla-slab), "Zilla Slab", Georgia, serif;
+  --mono: var(--font-ibm-plex-mono), "IBM Plex Mono", monospace;
+}
+body {
+  font-family: var(--font-zilla-slab), "Zilla Slab", Georgia, serif;
+  font-size: 18px;
+  line-height: 1.6;
+}
+h1 { font-size: clamp(44px, 4.5vw, 64px); line-height: 1.04; letter-spacing: -1.2px; }
+h2 { font-size: clamp(29px, 2.6vw, 36px); line-height: 1.12; letter-spacing: -.45px; }
+h3 { font-size: 24px; line-height: 1.2; }
+p { line-height: 1.65; }
+.welcome-subtitle, .panel-subtitle, .auth-story-copy {
+  font-family: var(--font-hanken-grotesk), sans-serif;
+  font-size: 18px;
+  line-height: 1.65;
+}
+.nav-heading, .eyebrow { font-size: 13px; letter-spacing: 1.2px; }
+.nav-link { min-height: 48px; font-size: 15px; }
+.breadcrumb, .system-status, .topbar-date { font-size: 13px; }
+.brand-name { font-size: 25px; }
+.hospital-copy strong, .profile-copy strong, .help-card strong { font-size: 15px; }
+.hospital-copy span, .profile-copy span { font-size: 13px; }
+.primary-button { min-height: 50px; height: auto; padding: 12px 20px; font-size: 14px; }
+.secondary-button { min-height: 44px; height: auto; padding: 10px 15px; font-size: 13px; }
+.stat-top { font-size: 14px; }
+.stat-value { font-size: 42px; }
+.stat-foot { font-size: 13px; }
+.review-content strong, .quick-action strong, .patient-cell strong { font-size: 15px; }
+.review-content p, .quick-action small, .review-tags span { font-size: 13px; }
+.quick-action { min-height: 68px; }
+.patient-table th { font-size: 12px; }
+.patient-table td { font-size: 14px; }
+.patient-cell small, .cell-subline, .patient-id { font-size: 12px !important; }
+.status-badge { font-size: 12px; padding: 7px 11px; }
+.search-box { min-height: 42px; }
+.search-box input, .filter-tabs button { font-size: 13px; }
+.table-bottom, .page-footer { font-size: 12px; }
+.summary-label { font-size: 13px; }
+.patient-summary-strip strong { font-size: 36px; }
+.patient-summary-strip small { font-size: 12px; }
+.directory-toolbar select, .form-field select { min-height: 42px; font-size: 13px; }
+.drawer-section h3 { font-size: 16px; }
+.detail-grid small { font-size: 12px; }
+.detail-grid strong { font-size: 15px; }
+.drawer-diagnosis { font-size: 17px; }
+.create-field { font-size: 14px; }
+.create-field select, .create-field textarea { font-size: 15px; }
+.create-field small, .workflow-step small, .upload-drop small, .audio-upload small { font-size: 12px; }
+.workflow-step strong { font-size: 13px; }
+.upload-section h3, .intake-overview h3, .safety-panel h3 { font-size: 22px; }
+.upload-section > div:first-child > p:last-child, .safety-panel p { font-size: 14px; }
+.upload-drop strong, .audio-upload strong { font-size: 14px; }
+.intake-overview > div { font-size: 13px; }
+.demo-warning, .clinical-note p { font-size: 12px; }
+.help-card p { font-size: 13px; }
+.help-card a, .text-link { font-size: 13px; }
+.auth-story h1 { font-size: clamp(48px, 5.2vw, 72px); }
+.auth-card-heading h2 { font-size: 34px; }
+.auth-card-heading > p:last-child { font-size: 16px; }
+.auth-field { font-size: 13px; }
+.auth-field > input, .phone-input input { font-size: 15px; }
+.auth-google, .auth-submit { min-height: 52px; height: auto; font-size: 14px; }
+.auth-mode-switch button { min-height: 42px; height: auto; font-size: 13px; }
+.auth-method-switch button, .auth-form-meta button, .auth-remember { font-size: 12px; }
+.auth-terms, .auth-security p { font-size: 11px; }
+.auth-header-note, .auth-proof span, .auth-float-note { font-size: 12px; }
+.page-footer span:nth-child(2) { font-family: var(--font-hanken-grotesk), sans-serif; font-weight: 400; font-size: 15px; }
+@media (max-width: 850px) {
+  body { font-size: 17px; }
+  h1 { font-size: clamp(40px, 6vw, 54px); }
+  h2 { font-size: 29px; }
+}
+@media (max-width: 600px) {
+  body { font-size: 16px; }
+  h1 { font-size: clamp(36px, 9vw, 44px); }
+  h2 { font-size: 25px; }
+  h3 { font-size: 21px; }
+  .welcome-subtitle, .panel-subtitle, .auth-story-copy { font-size: 16px; }
+  .stat-value { font-size: 34px; }
+  .patient-table td { font-size: 13px; }
+  .auth-story h1 { font-size: clamp(40px, 10vw, 48px); }
+  .auth-card-heading h2 { font-size: 30px; }
+}
