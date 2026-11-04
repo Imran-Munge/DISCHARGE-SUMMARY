@@ -1,5 +1,3 @@
-import { buildGoogleLoginPayload } from "./google-login-payload";
-
 const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
 async function authFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -42,11 +40,13 @@ export const authApi = {
     }),
   googleChallenge: () =>
     authFetch<{ challenge_id: string; nonce: string; state: string }>("/v1/auth/challenges/google", { method: "POST" }),
-  googleLogin: (idToken: string, challengeId: string, state: string, invitationCode?: string, bootstrapToken?: string) =>
+  googleLogin: (idToken: string, challengeId: string, state: string) =>
     authFetch("/v1/auth/google", {
       method: "POST",
-      body: JSON.stringify(buildGoogleLoginPayload(idToken, challengeId, state, invitationCode, bootstrapToken)),
+      body: JSON.stringify({ id_token: idToken, challenge_id: challengeId, state }),
     }),
+  acceptInvitation: (email: string, pin: string, password: string) =>
+    authFetch("/v1/auth/invitations/accept", { method: "POST", body: JSON.stringify({ email, pin, password }) }),
   resetPhonePassword: (challengeId: string, phone: string, code: string, password: string) =>
     authFetch("/v1/auth/phone-password-reset/verify", {
       method: "POST",
