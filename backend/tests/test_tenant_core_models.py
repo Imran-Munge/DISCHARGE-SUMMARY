@@ -77,6 +77,27 @@ class TenantCoreModelTests(unittest.TestCase):
             session.flush()
             self.assertIsInstance(tenant.id, type(uuid4()))
 
+    def test_top_level_json_mutations_are_persisted(self) -> None:
+        with Session(self.engine) as session:
+            tenant = Tenant(name="Synthetic Hospital", retention_policy={"days": 30})
+            profile = HospitalProfile(settings={"theme": "light"})
+            user = User(email="staff@example.invalid", auth_provider_id="provider|synthetic-json")
+            membership = TenantMembership(user=user, role="medical_staff", permissions={"read": False})
+            tenant.hospital_profile = profile
+            tenant.memberships.append(membership)
+            session.add(tenant)
+            session.commit()
+
+            tenant.retention_policy["days"] = 60
+            profile.settings["theme"] = "dark"
+            membership.permissions["read"] = True
+            session.commit()
+
+            session.expire_all()
+            self.assertEqual(session.get(Tenant, tenant.id).retention_policy, {"days": 60})
+            self.assertEqual(session.get(HospitalProfile, tenant.id).settings, {"theme": "dark"})
+            self.assertEqual(session.get(TenantMembership, membership.id).permissions, {"read": True})
+
 
 if __name__ == "__main__":
     unittest.main()

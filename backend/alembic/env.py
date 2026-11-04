@@ -7,8 +7,7 @@ from app.core.config import settings
 from app.db.session import Base
 import app.models  # noqa: F401  # Register model metadata for Alembic.
 
-# Import models here so Alembic can detect them.
-# We'll add model imports as we create the schema.
+# Importing app.models registers its model classes on Base.metadata for Alembic.
 
 config = context.config
 

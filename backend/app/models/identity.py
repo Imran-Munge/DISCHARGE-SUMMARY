@@ -14,11 +14,15 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.mutable import MutableDict
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, Timestamped, UUIDPrimaryKey
 
-JSONValue = JSON().with_variant(JSONB, "postgresql")
+# MutableDict tracks changes to the top-level object. Nested dictionaries/lists
+# are not tracked recursively: reassign the top-level value after nested edits,
+# or add a recursive mutable type if nested in-place edits become necessary.
+JSONValue = MutableDict.as_mutable(JSON().with_variant(JSONB, "postgresql"))
 
 
 class Tenant(UUIDPrimaryKey, Timestamped, Base):
