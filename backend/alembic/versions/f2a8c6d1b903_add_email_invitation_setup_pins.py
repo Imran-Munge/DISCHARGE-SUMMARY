@@ -25,9 +25,21 @@ def upgrade() -> None:
         "tenant_invitations",
         "setup_pin_attempt_count >= 0 AND setup_pin_attempt_count <= 5",
     )
+    # The configured owner email replaces the old one-time bootstrap claim.
+    op.drop_table("platform_admin_bootstrap")
 
 
 def downgrade() -> None:
+    op.create_table(
+        "platform_admin_bootstrap",
+        sa.Column("id", sa.Integer(), nullable=False),
+        sa.Column("user_id", sa.Uuid(), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
+        sa.CheckConstraint("id = 1", name="ck_platform_admin_bootstrap_singleton"),
+        sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="RESTRICT"),
+        sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("user_id"),
+    )
     op.drop_constraint("ck_tenant_invitations_setup_pin_attempt_count", "tenant_invitations", type_="check")
     op.drop_column("tenant_invitations", "setup_pin_consumed_at")
     op.drop_column("tenant_invitations", "setup_pin_attempt_count")
