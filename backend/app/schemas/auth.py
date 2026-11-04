@@ -66,7 +66,7 @@ class PhonePasswordResetVerifyRequest(BaseModel):
     challenge_id: UUID
     phone: str = Field(min_length=7, max_length=32)
     code: str = Field(pattern=r"^[0-9]{6}$")
-    password: str = Field(min_length=8, max_length=128)
+    password: str = Field(min_length=8, max_length=72)
 
 
 class MembershipSummary(BaseModel):
