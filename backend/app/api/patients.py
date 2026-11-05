@@ -44,7 +44,7 @@ def list_patients(
     tenant_id = _tenant_for_user(db, identity)
     rows = db.scalars(
         select(Patient)
-        .where(Patient.tenant_id == tenant_id, Patient.owner_user_id == identity.user.id)
+        .where(Patient.tenant_id == tenant_id)
         .order_by(Patient.created_at.desc())
     ).all()
     return [_response(patient) for patient in rows]
@@ -58,6 +58,10 @@ def create_patient(
     db: Session = Depends(get_db),
 ):
     tenant_id = _tenant_for_user(db, identity)
+    try:
+        phone = normalize_phone(payload.phone)
+    except InvalidPhoneNumber as exc:
+        raise HTTPException(status_code=422, detail="Enter a valid mobile number with country code") from exc
     patient = Patient(
         tenant_id=tenant_id,
         owner_user_id=identity.user.id,
@@ -78,8 +82,9 @@ def get_patient(
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_db),
 ):
+    tenant_id = _tenant_for_user(db, identity)
     patient = db.scalar(
-        select(Patient).where(Patient.id == patient_id, Patient.owner_user_id == identity.user.id)
+        select(Patient).where(Patient.id == patient_id, Patient.tenant_id == tenant_id)
     )
     if patient is None:
         raise HTTPException(status_code=404, detail="Patient not found")
