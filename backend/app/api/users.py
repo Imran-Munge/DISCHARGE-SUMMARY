@@ -87,10 +87,12 @@ def create_user(
         phone = normalize_phone(payload.phone)
     except InvalidPhoneNumber as exc:
         raise HTTPException(status_code=422, detail={"field": "phone", "message": "Enter a valid mobile number, including the country code (for example, +91 98765 43210)."}) from exc
-    if db.scalar(select(User).where(User.username == username)) or db.scalar(select(User).where(User.email == email)):
-        raise HTTPException(status_code=409, detail="Username or email already exists")
+    if db.scalar(select(User).where(User.username == username)):
+        raise HTTPException(status_code=409, detail={"field": "username", "message": "This username is already in use."})
+    if db.scalar(select(User).where(User.email == email)):
+        raise HTTPException(status_code=409, detail={"field": "email", "message": "An account with this email already exists."})
     if db.scalar(select(User).where(User.phone == phone)):
-        raise HTTPException(status_code=409, detail="Mobile number is already registered")
+        raise HTTPException(status_code=409, detail={"field": "phone", "message": "This mobile number is already registered."})
 
     code = generate_otp()
     now = datetime.now(timezone.utc)
@@ -107,7 +109,17 @@ def create_user(
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Username, email or mobile number is already registered") from exc
+        # Re-check after rollback to identify a concurrent duplicate without leaking DB details.
+        duplicate_field = None
+        duplicate_message = "This account conflicts with an existing record. Check the username, email and mobile number."
+        if db.scalar(select(User).where(User.username == username)):
+            duplicate_field, duplicate_message = "username", "This username is already in use."
+        elif db.scalar(select(User).where(User.email == email)):
+            duplicate_field, duplicate_message = "email", "An account with this email already exists."
+        elif db.scalar(select(User).where(User.phone == phone)):
+            duplicate_field, duplicate_message = "phone", "This mobile number is already registered."
+        detail = {"field": duplicate_field, "message": duplicate_message} if duplicate_field else duplicate_message
+        raise HTTPException(status_code=409, detail=detail) from exc
 
     sent = _send_verification_email(email, code)
     response.headers["Cache-Control"] = "no-store"
