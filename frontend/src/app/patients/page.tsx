@@ -3,8 +3,9 @@ import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { Icon } from "../lib/Icon";
 import { WorkspaceHeader } from "../lib/WorkspaceHeader";
+import { apiErrorMessage } from "../lib/api-error.js";
 
-const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
 type Patient = { id: string; patient_code: string; name: string; phone: string; email: string | null; created_at: string };
 
 export default function PatientsPage() {
@@ -17,7 +18,7 @@ export default function PatientsPage() {
   async function load() {
     const response = await fetch(API + "/v1/patients", { credentials: "include", cache: "no-store" });
     if (response.status === 401) { window.location.assign("/login"); throw new Error("Please sign in to continue."); }
-    if (!response.ok) throw new Error("Unable to load your hospital patient records.");
+    if (!response.ok) throw new Error(await apiErrorMessage(response, "Unable to load your hospital patient records."));
     setPatients(await response.json());
   }
   useEffect(() => { void load().catch(error => setNotice(error.message)); }, []);
@@ -33,7 +34,7 @@ export default function PatientsPage() {
         body: JSON.stringify({ name: form.name.trim(), phone: form.phone.trim(), email: form.email.trim() || null }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "Patient could not be created.");
+      if (!response.ok) throw new Error(await apiErrorMessage(response, "Patient could not be created."));
       setPatients(current => [data, ...current]);
       setForm({ name: "", phone: "", email: "" }); setAdding(false);
     } catch (error) { setNotice(error instanceof Error ? error.message : "Could not add patient."); }
