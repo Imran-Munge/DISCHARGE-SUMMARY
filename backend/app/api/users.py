@@ -1,0 +1,164 @@
+from datetime import datetime, timedelta, timezone
+import logging
+import secrets
+from uuid import UUID
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.authz import AuthenticatedUser, get_authenticated_user, require_trusted_origin
+from app.core.config import settings
+from app.db.dependencies import get_db
+from app.models import PlatformAdmin, Tenant, TenantMembership, User
+from app.schemas.auth import AdminUserCreateRequest, AdminUserResponse, EmailVerifyRequest
+from app.services.otp import generate_otp, otp_hash, normalize_phone
+from app.services.passwords import hash_password
+
+router = APIRouter(prefix="/v1/admin/users", tags=["user management"])
+logger = logging.getLogger("admin.users")
+
+
+def _require_owner(identity: AuthenticatedUser) -> None:
+    if not identity.is_platform_admin:
+        raise HTTPException(status_code=403, detail="Platform owner access required")
+
+
+def _send_verification_email(email: str, code: str) -> bool:
+    if settings.EMAIL_PROVIDER == "test":
+        return False
+    if settings.EMAIL_PROVIDER != "resend" or not settings.RESEND_API_KEY or not settings.EMAIL_FROM:
+        logger.error("Email verification not sent: Resend is not configured")
+        return False
+    try:
+        response = httpx.post(
+            "https://api.resend.com/emails",
+            headers={"Authorization": f"Bearer {settings.RESEND_API_KEY}", "Content-Type": "application/json"},
+            json={
+                "from": settings.EMAIL_FROM,
+                "to": [email],
+                "subject": "Verify your Discharge Summary account",
+                "text": f"Your email verification code is {code}. It expires in 10 minutes.",
+                "html": f"<p>Your email verification code is:</p><p style='font-size:28px;font-weight:700;letter-spacing:8px'>{code}</p><p>It expires in 10 minutes.</p>",
+            },
+            timeout=15,
+        )
+        response.raise_for_status()
+        return True
+    except Exception:
+        logger.exception("Account verification email failed")
+        return False
+
+
+def _response(user: User) -> AdminUserResponse:
+    return AdminUserResponse(
+        user_id=user.id, username=user.username or "", email=user.email or "",
+        phone=user.phone or "", status=user.status, email_verified=user.email_verified,
+    )
+
+
+@router.get("", response_model=list[AdminUserResponse])
+def list_users(
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+):
+    _require_owner(identity)
+    users = db.scalars(select(User).where(User.id != identity.user.id).order_by(User.created_at.desc())).all()
+    return [_response(user) for user in users]
+
+
+@router.post("", response_model=AdminUserResponse, status_code=status.HTTP_201_CREATED)
+def create_user(
+    payload: AdminUserCreateRequest,
+    request: Request,
+    response: Response,
+    _origin: None = Depends(require_trusted_origin),
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+):
+    _require_owner(identity)
+    email = str(payload.email).strip().lower()
+    username = payload.username.strip().lower()
+    if email == settings.PLATFORM_ADMIN_EMAIL.strip().lower():
+        raise HTTPException(status_code=409, detail="The platform owner email is reserved")
+    try:
+        phone = normalize_phone(payload.phone)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Enter a valid mobile number with country code") from exc
+    if db.scalar(select(User).where(User.username == username)) or db.scalar(select(User).where(User.email == email)):
+        raise HTTPException(status_code=409, detail="Username or email already exists")
+    if db.scalar(select(User).where(User.phone == phone)):
+        raise HTTPException(status_code=409, detail="Mobile number is already registered")
+
+    code = generate_otp()
+    now = datetime.now(timezone.utc)
+    user = User(
+        email=email, username=username, phone=phone, password_hash=hash_password(payload.password),
+        status="invited", email_verified=False, email_verification_hash=otp_hash(code),
+        email_verification_expires_at=now + timedelta(minutes=10), email_verification_attempts=0,
+    )
+    tenant = Tenant(name=f"{username}'s workspace", status="active", timezone="Asia/Kolkata")
+    db.add_all([user, tenant])
+    try:
+        db.flush()
+        db.add(TenantMembership(tenant_id=tenant.id, user_id=user.id, role="doctor", status="invited"))
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Username, email or mobile number is already registered") from exc
+
+    sent = _send_verification_email(email, code)
+    response.headers["Cache-Control"] = "no-store"
+    result = _response(user)
+    # In local/test mode only, return the code so the flow can be exercised without an email provider.
+    if settings.APP_ENV.lower() in {"development", "test"} and not sent:
+        result.model_extra = {"verification_code": code}
+    return result
+
+
+@router.post("/verify-email", response_model=AdminUserResponse)
+def verify_user_email(
+    payload: EmailVerifyRequest,
+    _origin: None = Depends(require_trusted_origin),
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+):
+    _require_owner(identity)
+    email = str(payload.email).strip().lower()
+    user = db.scalar(select(User).where(User.email == email))
+    now = datetime.now(timezone.utc)
+    if user is None or user.email_verified or not user.email_verification_hash or not user.email_verification_expires_at or user.email_verification_expires_at <= now or user.email_verification_attempts >= 5:
+        raise HTTPException(status_code=400, detail="Verification code is invalid or expired")
+    if not secrets.compare_digest(user.email_verification_hash, otp_hash(payload.code)):
+        user.email_verification_attempts += 1
+        db.commit()
+        raise HTTPException(status_code=400, detail="Verification code is incorrect")
+    user.email_verified = True
+    user.status = "active"
+    user.email_verification_hash = None
+    user.email_verification_expires_at = None
+    membership = db.scalar(select(TenantMembership).where(TenantMembership.user_id == user.id))
+    if membership:
+        membership.status = "active"
+    db.commit()
+    return _response(user)
+
+
+@router.post("/{user_id}/disable", status_code=204)
+def disable_user(
+    user_id: UUID,
+    _origin: None = Depends(require_trusted_origin),
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+):
+    _require_owner(identity)
+    user = db.get(User, user_id)
+    if user is None or user.id == identity.user.id:
+        raise HTTPException(status_code=404, detail="User not found")
+    user.status = "disabled"
+    for membership in user.memberships:
+        membership.status = "suspended"
+    db.commit()
+    return Response(status_code=204)
