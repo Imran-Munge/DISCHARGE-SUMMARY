@@ -49,7 +49,13 @@ export default function LoginPage() {
     } catch (error) { setNotice(error instanceof Error ? error.message : "Google sign-in is unavailable."); }
   }
 
-  useEffect(() => {\n    if (choice === "admin") void initializeGoogleSignIn();\n    // Google Identity Services is loaded by next/script; re-run when the Admin panel mounts.\n    // eslint-disable-next-line react-hooks/exhaustive-deps\n  }, [choice]);\n\n  async function signIn(event: React.FormEvent<HTMLFormElement>) {
+  useEffect(() => {
+    if (choice === "admin") void initializeGoogleSignIn();
+    // Google Identity Services is loaded by next/script; re-run when the Admin panel mounts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [choice]);
+
+  async function signIn(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setNotice("");
     try {
       await authApi.passwordLogin(username.trim(), password);
