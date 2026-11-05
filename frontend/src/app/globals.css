@@ -2773,3 +2773,14 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
  .ds-benefits small{font-size:9px}
  .ds-login-card{padding:24px 18px}
 }
+
+/* Login hero visual and benefit alignment refinement */
+.ds-hero-image{background-position:center right;background-size:cover;opacity:1}
+.ds-login-hero{overflow:hidden}
+.ds-hero-content{position:relative;z-index:1}
+.ds-benefits{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:clamp(14px,2.2vw,34px);max-width:650px}
+.ds-benefits>div{min-width:0;width:100%;align-items:flex-start}
+.ds-benefits strong,.ds-benefits small{white-space:nowrap}
+.ds-benefits small{font-size:clamp(10px,.78vw,12px)}
+@media(max-width:760px){.ds-benefits{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;max-width:100%}.ds-benefits strong,.ds-benefits small{white-space:normal}}
+@media(max-width:430px){.ds-benefits{gap:8px}}
