@@ -112,6 +112,7 @@ def create_user(
     sent = _send_verification_email(email, code)
     response.headers["Cache-Control"] = "no-store"
     result = _response(user)
+    result.email_sent = sent
     # In local/test mode only, return the code so the flow can be exercised without an email provider.
     if settings.APP_ENV.lower() in {"development", "test"} and not sent:
         result.verification_code = code
