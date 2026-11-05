@@ -4,7 +4,8 @@ import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
@@ -24,6 +25,7 @@ from app.services.audit import record_event
 from app.services.otp import InvalidPhoneNumber, normalize_phone, generate_otp, otp_hash
 from app.core.authz import token_digest
 from app.core.config import settings
+from app.services.passwords import hash_password
 
 router = APIRouter(prefix="/v1", tags=["tenants"])
 logger = logging.getLogger("tenants.invitations")
@@ -112,24 +114,49 @@ def create_tenant(
     if not identity.is_platform_admin or db.get(PlatformAdmin, identity.user.id) is None:
         raise HTTPException(status_code=403, detail="Platform administration access required")
 
+    username = payload.username.strip().lower()
+    if db.scalar(select(User.id).where(func.lower(User.username) == username)):
+        raise HTTPException(status_code=409, detail="This username is already in use.")
+
     tenant = Tenant(name=payload.name.strip(), status="active", timezone=payload.timezone)
     tenant.hospital_profile = HospitalProfile()
-    db.add(tenant)
-    db.flush()
-    record_event(
-        db,
-        action="tenant.created",
-        resource_type="tenant",
-        outcome="success",
-        actor_user_id=identity.user.id,
-        actor_type="platform_admin",
-        tenant_id=tenant.id,
-        resource_id=tenant.id,
-        request_id=request.headers.get("x-request-id"),
+    hospital_user = User(
+        username=username,
+        password_hash=hash_password(payload.password),
+        status="active",
+        email_verified=True,
     )
-    db.commit()
-    response = TenantCreateResponse(tenant_id=tenant.id, name=tenant.name, status=tenant.status)
-    return response
+    membership = TenantMembership(
+        tenant=tenant,
+        user=hospital_user,
+        role="hospital_admin",
+        status="active",
+    )
+    db.add_all([tenant, hospital_user, membership])
+    try:
+        db.flush()
+        record_event(
+            db,
+            action="tenant.created",
+            resource_type="tenant",
+            outcome="success",
+            actor_user_id=identity.user.id,
+            actor_type="platform_admin",
+            tenant_id=tenant.id,
+            resource_id=tenant.id,
+            request_id=request.headers.get("x-request-id"),
+        )
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This hospital username is already in use.") from exc
+
+    return TenantCreateResponse(
+        tenant_id=tenant.id,
+        name=tenant.name,
+        username=username,
+        status=tenant.status,
+    )
 
 
 @router.get("/tenants/{tenant_id}", response_model=TenantResponse)
