@@ -1,8 +1,9 @@
 from datetime import datetime, timezone
 from uuid import UUID
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy import func, select, update
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -10,7 +11,7 @@ from app.core.authz import AuthenticatedUser, get_authenticated_user, require_tr
 from app.core.config import settings
 from app.db.dependencies import get_db
 from app.models import AuthSession, Patient, PlatformAdmin, Tenant, TenantMembership, UploadObject, User
-from app.schemas.auth import AdminUserAssignRequest, AdminUserCreateRequest, AdminUserResponse
+from app.schemas.auth import AdminUserAssignRequest, AdminUserCreateRequest, AdminUserResponse, WorkspaceMembershipResponse, WorkspaceUserPage, WorkspaceUserResponse, WorkspaceUserSummary
 from app.services.audit import record_event
 from app.services.otp import InvalidPhoneNumber, normalize_phone
 from app.services.passwords import hash_password
@@ -57,6 +58,111 @@ def list_users(
             seen.add(user.id)
             result.append(_response(user, membership, tenant))
     return result
+
+
+@router.get("/workspace-directory", response_model=WorkspaceUserPage)
+def workspace_user_directory(
+    response: Response,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    search: str | None = Query(None, max_length=200),
+    tenant_id: UUID | None = None,
+    role: Literal["hospital_admin", "doctor", "medical_staff"] | None = None,
+    account_status: Literal["active", "invited", "disabled"] | None = None,
+    workspace_status: Literal["pending", "active", "suspended"] | None = None,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+) -> WorkspaceUserPage:
+    """Return real registered accounts and every hospital membership to platform admins only."""
+    _require_owner(identity)
+
+    base = (
+        select(User.id, User.created_at)
+        .join(TenantMembership, TenantMembership.user_id == User.id)
+        .join(Tenant, Tenant.id == TenantMembership.tenant_id)
+        .where(User.email.is_not(None))
+    )
+    if search and search.strip():
+        term = f"%{search.strip().lower()}%"
+        base = base.where(
+            or_(
+                func.lower(User.email).like(term),
+                func.lower(func.coalesce(User.username, "")).like(term),
+            )
+        )
+    if tenant_id:
+        base = base.where(Tenant.id == tenant_id)
+    if role:
+        base = base.where(TenantMembership.role == role)
+    if account_status:
+        base = base.where(User.status == account_status)
+    if workspace_status:
+        base = base.where(Tenant.status == workspace_status)
+
+    unique_users = base.distinct().subquery()
+    total = db.scalar(select(func.count()).select_from(unique_users)) or 0
+    page_ids = db.scalars(
+        select(unique_users.c.id)
+        .order_by(unique_users.c.created_at.desc(), unique_users.c.id)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+
+    grouped: dict[UUID, WorkspaceUserResponse] = {}
+    if page_ids:
+        rows = db.execute(
+            select(User, TenantMembership, Tenant)
+            .join(TenantMembership, TenantMembership.user_id == User.id)
+            .join(Tenant, Tenant.id == TenantMembership.tenant_id)
+            .where(User.id.in_(page_ids), User.email.is_not(None))
+            .order_by(User.created_at.desc(), Tenant.name.asc())
+        ).all()
+        for user, membership, tenant in rows:
+            if user.id not in grouped:
+                grouped[user.id] = WorkspaceUserResponse(
+                    user_id=user.id,
+                    username=user.username,
+                    email=user.email or "",
+                    account_status=user.status,
+                    created_at=user.created_at,
+                    memberships=[],
+                )
+            grouped[user.id].memberships.append(
+                WorkspaceMembershipResponse(
+                    tenant_id=tenant.id,
+                    hospital_name=tenant.name,
+                    role=membership.role,
+                    membership_status=membership.status,
+                    workspace_status=tenant.status,
+                )
+            )
+
+    def count_users(*conditions) -> int:
+        statement = (
+            select(func.count(func.distinct(User.id)))
+            .join(TenantMembership, TenantMembership.user_id == User.id)
+            .join(Tenant, Tenant.id == TenantMembership.tenant_id)
+            .where(User.email.is_not(None), *conditions)
+        )
+        return db.scalar(statement) or 0
+
+    summary = WorkspaceUserSummary(
+        total_users=count_users(),
+        active_users=count_users(User.status == "active"),
+        inactive_users=count_users(User.status != "active"),
+        hospital_admins=count_users(TenantMembership.role == "hospital_admin"),
+        doctors=count_users(TenantMembership.role == "doctor"),
+        medical_staff=count_users(TenantMembership.role == "medical_staff"),
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    return WorkspaceUserPage(
+        items=list(grouped.values()),
+        total=total,
+        page=page,
+        page_size=page_size,
+        summary=summary,
+    )
 
 
 @router.post("", response_model=AdminUserResponse, status_code=status.HTTP_201_CREATED)
