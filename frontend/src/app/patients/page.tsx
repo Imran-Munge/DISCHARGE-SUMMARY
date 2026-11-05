@@ -8,11 +8,17 @@ import { PatientPhotoUploadError, createPatientWithOptionalPhoto, uploadPatientP
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
 type Patient = { id: string; patient_code: string; name: string; phone: string; email: string | null; created_at: string; photo_url?: string | null };
+type PatientEncounter = { id: string; status: string; summary?: { status: string } | null };
+type PatientFilter = "all" | "active" | "summaries" | "drafts";
 const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const PHOTO_MAX_BYTES = 5 * 1024 * 1024;
 
 export default function PatientsPage() {
   const [patients, setPatients] = useState<Patient[]>([]);
+  const [encountersByPatient, setEncountersByPatient] = useState<Record<string, PatientEncounter[]>>({});
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<PatientFilter>("all");
+  const [openActions, setOpenActions] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -115,7 +121,19 @@ export default function PatientsPage() {
     const response = await fetch(API + "/v1/patients", { credentials: "include", cache: "no-store" });
     if (response.status === 401) { window.location.assign("/login"); throw new Error("Please sign in to continue."); }
     if (!response.ok) throw new Error(await apiErrorMessage(response, "Unable to load your hospital patient records."));
-    setPatients(await response.json());
+    const loaded: Patient[] = await response.json();
+    setPatients(loaded);
+    await Promise.all(loaded.map(async patient => {
+      try {
+        const encounterResponse = await fetch(API + "/v1/patients/" + patient.id + "/encounters", { credentials: "include", cache: "no-store" });
+        if (encounterResponse.ok) {
+          const encounters: PatientEncounter[] = await encounterResponse.json();
+          setEncountersByPatient(current => ({ ...current, [patient.id]: encounters }));
+        }
+      } catch {
+        // Directory cards remain usable when encounter details are temporarily unavailable.
+      }
+    }));
   }
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load().catch(error => setNotice(error.message)); }, []);
@@ -154,30 +172,71 @@ export default function PatientsPage() {
     finally { setBusy(false); }
   }
 
-  return <main className="patient-workspace">
+  const normalizedSearch = search.trim().toLowerCase();
+  const isActive = (patient: Patient) => (encountersByPatient[patient.id] || []).some(encounter =>
+    !["discharged", "closed", "cancelled"].includes(encounter.status.toLowerCase()));
+  const hasSummary = (patient: Patient) => (encountersByPatient[patient.id] || []).some(encounter => Boolean(encounter.summary));
+  const hasDraft = (patient: Patient) => (encountersByPatient[patient.id] || []).some(encounter =>
+    Boolean(encounter.summary) && ["draft", "in_review"].includes(encounter.summary?.status || ""));
+  const activeCount = patients.filter(isActive).length;
+  const summaryCount = patients.filter(hasSummary).length;
+  const draftCount = patients.filter(hasDraft).length;
+  const filterMatches = (patient: Patient) => {
+    if (filter === "active") return isActive(patient);
+    if (filter === "summaries") return hasSummary(patient);
+    if (filter === "drafts") return hasDraft(patient);
+    return true;
+  };
+  const visiblePatients = patients.filter(patient => filterMatches(patient) && (
+    !normalizedSearch ||
+    patient.name.toLowerCase().includes(normalizedSearch) ||
+    patient.patient_code.toLowerCase().includes(normalizedSearch) ||
+    patient.phone.includes(normalizedSearch) ||
+    (patient.email || "").toLowerCase().includes(normalizedSearch)
+  ));
+
+  return <main className="patient-workspace patient-directory">
     <WorkspaceHeader active="patients"/>
     <section className="patient-workspace-content">
-      <p className="eyebrow">HOSPITAL WORKSPACE</p>
-      <h1>Patient directory<span>.</span></h1>
-      <p className="patient-workspace-lead">Manage your hospital&apos;s patient records and start a discharge summary whenever you are ready.</p>
-      <div className="patient-workspace-toolbar">
-        <div><strong>{patients.length.toString().padStart(2, "0")}</strong><span>Patients in this hospital</span></div>
-        <div className="patient-toolbar-actions">
-          <Link href="/create-summary" className="secondary-button"><Icon name="file-plus" size={16}/> Create summary</Link>
-          <button className="primary-button" onClick={() => setAdding(true)}><Icon name="plus" size={17}/> Add patient</button>
+      <div className="patient-directory-heading">
+        <div><p className="patient-directory-kicker">HOSPITAL WORKSPACE</p><h1>Patient Directory</h1><p className="patient-workspace-lead">Manage patient records and discharge summaries.</p></div>
+        <div className="patient-directory-tools">
+          <label className="patient-directory-search"><Icon name="search" size={17}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search patients..." aria-label="Search patients"/></label>
+          <button type="button" className="patient-directory-notification" aria-label="Notifications"><Icon name="bell" size={18}/></button>
         </div>
       </div>
+      <div className="patient-directory-stats">
+        <div className="patient-stat-card"><span className="patient-stat-icon"><Icon name="users" size={20}/></span><div><strong>{patients.length}</strong><span>Total Patients</span></div></div>
+        <div className="patient-stat-card"><span className="patient-stat-icon patient-stat-icon-active"><Icon name="activity" size={20}/></span><div><strong>{activeCount}</strong><span>Active Patients</span></div></div>
+        <div className="patient-stat-card"><span className="patient-stat-icon"><Icon name="file-text" size={20}/></span><div><strong>{summaryCount}</strong><span>With Summaries</span></div></div>
+        <div className="patient-stat-card"><span className="patient-stat-icon patient-stat-icon-draft"><Icon name="clock" size={20}/></span><div><strong>{draftCount}</strong><span>Draft Summaries</span></div></div>
+      </div>
+      <div className="patient-directory-controls">
+        <div className="patient-filter-tabs" role="tablist" aria-label="Patient filters">
+          <button type="button" role="tab" aria-selected={filter === "all"} className={filter === "all" ? "active" : ""} onClick={() => setFilter("all")}>All Patients <span>{patients.length}</span></button>
+          <button type="button" role="tab" aria-selected={filter === "active"} className={filter === "active" ? "active" : ""} onClick={() => setFilter("active")}>Active <span>{activeCount}</span></button>
+          <button type="button" role="tab" aria-selected={filter === "summaries"} className={filter === "summaries" ? "active" : ""} onClick={() => setFilter("summaries")}>With Summary <span>{summaryCount}</span></button>
+          <button type="button" role="tab" aria-selected={filter === "drafts"} className={filter === "drafts" ? "active" : ""} onClick={() => setFilter("drafts")}>Drafts <span>{draftCount}</span></button>
+        </div>
+        <button className="primary-button patient-add-button" onClick={() => setAdding(true)}><Icon name="plus" size={17}/> Add Patient</button>
+      </div>
       {notice && <p className="management-notice" role="status">{notice}</p>}
-      {patients.length ? <div className="patient-card-grid">{patients.map(patient => <article className="patient-record-card" key={patient.id}>
-        <div className="patient-card-top"><span className="patient-card-mark">{patient.photo_url ? <img src={API + patient.photo_url} alt={patient.name + " patient photo"} loading="lazy"/> : patient.name.split(" ").map(x => x[0]).slice(0, 2).join("").toUpperCase()}</span><span className="patient-card-code">{patient.patient_code}</span></div>
+      {visiblePatients.length ? <div className="patient-card-grid">{visiblePatients.map(patient => <article className="patient-record-card" key={patient.id}>
+        <div className="patient-card-top">
+          <span className="patient-card-mark">{patient.photo_url ? <img src={API + patient.photo_url} alt={patient.name + " patient photo"} loading="lazy"/> : patient.name.split(" ").map(x => x[0]).slice(0, 2).join("").toUpperCase()}</span>
+          <span className="patient-card-code">{patient.patient_code}</span>
+          <div className="patient-card-menu-wrap">
+            <button type="button" className="patient-card-menu-button" aria-label={"Actions for " + patient.name} aria-expanded={openActions === patient.id} onClick={() => setOpenActions(openActions === patient.id ? null : patient.id)}><Icon name="more-horizontal" size={19}/></button>
+            {openActions === patient.id && <div className="patient-card-menu"><button type="button" onClick={() => { openPatientPhoto(patient); setOpenActions(null); }}><Icon name="camera" size={15}/>{patient.photo_url ? "Change photo" : "Add photo"}</button>{patient.photo_url && <button type="button" className="danger" onClick={() => { void removePatientPhoto(patient); setOpenActions(null); }}><Icon name="trash-2" size={15}/>Remove photo</button>}</div>}
+          </div>
+        </div>
         <strong>{patient.name}</strong>
-        <span><Icon name="user-round" size={14}/> {patient.phone}</span>
+        <span className="patient-card-contact"><Icon name="user-round" size={14}/> <b>{patient.phone}</b></span>
         {patient.email && <span><Icon name="mail" size={14}/> {patient.email}</span>}
-        <div className="patient-card-photo-actions"><button type="button" className="patient-photo-action" onClick={() => openPatientPhoto(patient)}><Icon name="camera" size={15}/>{patient.photo_url ? "Change photo" : "Add patient photo"}</button>{patient.photo_url && <button type="button" className="patient-photo-action patient-photo-action-remove" onClick={() => void removePatientPhoto(patient)}><Icon name="trash-2" size={14}/>Remove photo</button>}</div>
-        <div className="patient-card-actions"><Link href={"/create-summary?patient_id=" + patient.id} className="patient-card-action">Create summary <Icon name="arrow-up-right" size={16}/></Link><Link href={"/create-summary?patient_id=" + patient.id} className="patient-card-open" aria-label={"Open summary workflow for " + patient.name}><Icon name="arrow-right" size={17}/></Link></div>
+        <div className="patient-card-actions"><button type="button" className="patient-card-view" onClick={() => openPatientPhoto(patient)}>View</button><Link href={"/create-summary?patient_id=" + patient.id} className="patient-card-create">Create Summary <Icon name="arrow-up-right" size={16}/></Link></div>
       </article>)}</div> : <div className="patient-empty">
-        <span><Icon name="users" size={25}/></span><h2>No patients yet</h2><p>Add the first patient record to this hospital workspace, then start a discharge summary.</p>
-        <button className="primary-button" onClick={() => setAdding(true)}><Icon name="plus" size={17}/> Add first patient</button>
+        <span><Icon name="users" size={25}/></span><h2>{patients.length ? "No matching patients" : "No patients yet"}</h2><p>{patients.length ? "Try another search or patient filter." : "Add the first patient record to this hospital workspace, then start a discharge summary."}</p>
+        {!patients.length && <button className="primary-button" onClick={() => setAdding(true)}><Icon name="plus" size={17}/> Add first patient</button>}
       </div>}
     </section>
     {adding && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !busy) closeAddPatient(); }}>
