@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
+import { Icon } from "../lib/Icon";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 type Hospital = { id: string; name: string; status: string; timezone: string };
@@ -78,8 +79,8 @@ export default function AdminUsersPage() {
   return (
     <main className="management-page admin-users-page">
       <header className="management-header">
-        <Link className="brand" href="/"><span className="brand-mark"><span/><span/><span/><span/></span><span className="brand-name">discharge<span>summary</span></span></Link>
-        <button type="button" className="management-back" onClick={async () => { await request<void>("/v1/auth/logout", { method: "POST" }); window.location.assign("/login"); }}>Sign out</button>
+        <Link className="brand" href="/admin"><span className="brand-mark"><span/><span/><span/><span/></span><span className="brand-name">discharge<span>summary</span></span></Link>
+        <button type="button" className="management-back" onClick={async () => { await request<void>("/v1/auth/logout", { method: "POST" }); window.location.assign("/login"); }}><Icon name="log-out" size={16}/> Sign out</button>
       </header>
 
       <div className="management-content">
@@ -91,7 +92,7 @@ export default function AdminUsersPage() {
 
         <section className="management-card">
           <div className="management-card-head">
-            <span className="management-icon">＋</span>
+            <span className="management-icon"><Icon name="hospital" size={20}/></span>
             <div><h2>Create a hospital</h2><p>Each new hospital starts with an independent, empty workspace.</p></div>
           </div>
           <form className="management-form" onSubmit={createHospital}>
@@ -99,7 +100,7 @@ export default function AdminUsersPage() {
               <input required minLength={2} maxLength={200} value={hospitalName} onChange={event => setHospitalName(event.target.value)} placeholder="e.g. City Care Hospital" />
             </label>
             <button className="management-primary" disabled={busy || hospitalName.trim().length < 2}>
-              {busy ? "Creating…" : "＋ Create hospital workspace"}
+              {busy ? "Creating…" : <><Icon name="plus" size={17}/> Create hospital workspace</>}
             </button>
             {notice && <p className="management-notice" role="status" aria-live="polite">{notice}</p>}
           </form>
@@ -116,12 +117,12 @@ export default function AdminUsersPage() {
               {hospitals.map(hospital => (
                 <div className="admin-user-row" key={hospital.id}>
                   <div>
-                    <strong>{hospital.name}</strong>
+                    <strong><Icon name="hospital" size={17}/> {hospital.name}</strong>
                     <span>Hospital workspace · {hospital.timezone}</span>
                     <span>Patient records and discharge summaries are isolated to this hospital.</span>
                   </div>
                   <span className={"admin-user-status " + (hospital.status === "active" ? "verified" : "pending")}>
-                    {hospital.status === "active" ? "Active" : hospital.status}
+                    {hospital.status === "active" ? <><Icon name="check" size={13}/> Active</> : hospital.status}
                   </span>
                 </div>
               ))}
