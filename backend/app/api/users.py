@@ -10,7 +10,7 @@ from app.core.authz import AuthenticatedUser, get_authenticated_user, require_tr
 from app.core.config import settings
 from app.db.dependencies import get_db
 from app.models import AuthSession, Patient, PlatformAdmin, Tenant, TenantMembership, UploadObject, User
-from app.schemas.auth import AdminUserAssignRequest, AdminUserCreateRequest, AdminUserResponse, WorkspaceMembershipResponse, WorkspaceUserPage, WorkspaceUserResponse, WorkspaceUserSummary
+from app.schemas.auth import AdminUserAssignRequest, AdminUserCreateRequest, AdminUserResponse
 from app.services.audit import record_event
 from app.services.otp import InvalidPhoneNumber, normalize_phone
 from app.services.passwords import hash_password
