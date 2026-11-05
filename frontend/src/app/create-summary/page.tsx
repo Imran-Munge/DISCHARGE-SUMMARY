@@ -534,168 +534,368 @@ function CreateSummaryPageInner() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  const steps = ["Patient", "Documents", "Optional audio & notes", "Review"];
+  const steps = ["Patient", "Documents", "Audio & Notes", "Review"];
 
   return (
     <main className="patient-workspace create-summary-page">
       <WorkspaceHeader active="create" />
       <section className="patient-workspace-content">
-        <p className="eyebrow">CLINICAL DOCUMENTATION</p>
-        <div className="patient-workspace-toolbar create-summary-heading">
-          <div>
+        <div className="create-summary-redesign">
+          <div className="create-summary-header">
+            <Link href="/patients" className="create-summary-back secondary-button">
+              <Icon name="chevron-left" size={16} /> Patient directory
+            </Link>
+            <p className="eyebrow">CLINICAL DOCUMENTATION</p>
             <h1>Create Discharge Summary<span>.</span></h1>
             <p className="patient-workspace-lead">Start with the patient&apos;s documents. Audio and notes are optional.</p>
           </div>
-          <Link href="/patients" className="secondary-button"><Icon name="chevron-left" size={16} /> Patient directory</Link>
-        </div>
 
-        {notice && <div className="intake-feedback" role="status">{notice}</div>}
-        {patientError && <div className="intake-feedback intake-feedback-error" role="alert"><span>{patientError}</span><button className="secondary-button" type="button" onClick={() => window.location.reload()}>Retry</button></div>}
+          {notice && <div className="intake-feedback" role="status">{notice}</div>}
+          {patientError && <div className="intake-feedback intake-feedback-error" role="alert"><span>{patientError}</span><button className="secondary-button" type="button" onClick={() => window.location.reload()}>Retry</button></div>}
 
-        {drafts.length > 0 && (
-          <section className="directory-panel summary-drafts">
-            <div className="directory-title"><div><p className="eyebrow">SAVED WORK</p><h2>Continue an existing draft</h2></div><span className="directory-count">{drafts.length} drafts</span></div>
-            <div className="draft-preview">
-              {drafts.slice(0, 3).map((draft) => (
-                <div className="draft-preview-row" key={draft.id}>
-                  <div><strong>{draft.patient.name}</strong><small>{draft.patient.patient_code} · {draft.encounter_number}</small></div>
-                  <span className="status-pill">{draft.summary?.status || draft.status}</span>
+          {/* Drafts preview section */}
+          {drafts.length > 0 && (
+            <section className="drafts-preview-section">
+              <div className="drafts-preview-header">
+                <div className="drafts-preview-title">
+                  <p className="eyebrow">SAVED WORK</p>
+                  <h3>Continue an existing draft</h3>
                 </div>
-              ))}
-              {drafts.length > 3 && <div className="draft-preview-more">+ {drafts.length - 3} more</div>}
-            </div>
-            <div className="draft-preview-action">
-              <Link href="/drafts" className="secondary-button"><Icon name="file-text" size={16} /> See all drafts</Link>
-            </div>
-          </section>
-        )}
-
-        <section className="directory-panel summary-workflow-panel">
-          <div className="workflow-steps" aria-label="Discharge summary workflow">
-            {steps.map((label, index) => (
-              <div className={`workflow-step ${step === index + 1 ? "current" : step > index + 1 ? "complete" : ""}`} key={label}>
-                <span>{step > index + 1 ? <Icon name="check" size={13} /> : index + 1}</span><strong>{label}</strong>
+                <Link href="/drafts" className="drafts-preview-link">See all drafts <Icon name="arrow-right" size={14} /></Link>
               </div>
-            ))}
-          </div>
-
-          {step === 1 && (
-            <div className="summary-step">
-              <p className="eyebrow">STEP 1 · PATIENT</p>
-              <h2>Select a patient</h2>
-              {loading ? <p>Loading your patients…</p> : patients.length > 0 ? (
-                <>
-                  <label className="create-field">Patient<select value={patientId} onChange={(event) => setPatientId(event.target.value)}>
-                    <option value="">Choose a patient</option>{patients.map((patient) => <option key={patient.id} value={patient.id}>{patient.name} — {patient.patient_code}</option>)}
-                  </select></label>
-                  {selectedPatient && <div className="selected-patient-card"><div className="patient-initials">{selectedPatient.photo_url ? <img src={API + selectedPatient.photo_url} alt={selectedPatient.name + " patient photo"}/> : selectedPatient.name.split(" ").map((part) => part[0]).slice(0, 2).join("")}</div><div><strong>{selectedPatient.name}</strong><p>{selectedPatient.patient_code}</p><small>{selectedPatient.phone}</small></div><span className="selected-check"><Icon name="check" size={16} /></span></div>}
-                </>
-              ) : <div className="intake-feedback">No patients are available yet. Add a patient to begin.</div>}
-
-              <button className="secondary-button summary-add-patient" type="button" onClick={() => setNewPatientOpen((open) => !open)}>
-                <Icon name="plus" size={16} /> {newPatientOpen ? "Close new patient form" : "Add a new patient"}
-              </button>
-              {newPatientOpen && <form className="summary-new-patient" onSubmit={createPatient}>
-                <label className="create-field">Patient name<input required minLength={2} maxLength={200} value={newPatientName} onChange={(event) => setNewPatientName(event.target.value)} /></label>
-                <label className="create-field">Phone number<input required minLength={7} maxLength={32} value={newPatientPhone} onChange={(event) => setNewPatientPhone(event.target.value)} placeholder="Include country code" /></label>
-                <label className="create-field">Email <span>Optional</span><input type="email" value={newPatientEmail} onChange={(event) => setNewPatientEmail(event.target.value)} /></label>
-                <button className="primary-button" type="submit" disabled={busy}>{busy ? "Saving…" : "Save patient"}</button>
-              </form>}
-              <div className="create-actions"><button className="primary-button" type="button" onClick={() => void continueFromPatient()} disabled={!selectedPatient || busy || loading}>{busy ? "Preparing encounter…" : "Continue to documents"} <Icon name="arrow-right" size={16} /></button></div>
-              {encounter && patientId !== encounter.patient.id && <p className="summary-help">Changing the patient starts a separate encounter. The existing draft and its files remain with {encounter.patient.name}.</p>}
-            </div>
-          )}
-
-          {step === 2 && encounter && (
-            <div className="summary-step">
-              <p className="eyebrow">STEP 2 · PRIMARY INPUT</p>
-              <div className="summary-step-title"><div><h2>Upload patient documents</h2><p>Documents are uploaded privately and held for security scanning.</p></div><span className="summary-patient-tag">{selectedPatient?.name || encounter.patient.name}</span></div>
-              <div className={`summary-upload-zone ${documentQueue.length ? "has-selection" : ""}`} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
-                <input ref={fileInputRef} type="file" disabled={busy} accept=".pdf,.docx,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => { addFiles(event.target.files, "document"); event.target.value = ""; }} />
-                {documentQueue.length === 0 ? <div className="summary-upload-empty-state">
-                  <span className="summary-upload-icon"><Icon name="upload" size={22} /></span>
-                  <strong>Drop documents here</strong>
-                  <span>or choose files from your device</span>
-                  <button className="secondary-button" type="button" onClick={() => fileInputRef.current?.click()} disabled={busy}>Browse files</button>
-                  <small>PDF, DOCX or XLSX · up to 20 MB per file</small>
-                </div> : documentQueue.map((item) => {
-                const uploaded = item.uploadId ? storedUploads.find((upload) => upload.upload_id === item.uploadId) : undefined;
-                const kindLabel = fileContentType(item.file, "document") === "application/pdf" ? "PDF" : item.file.name.split(".").pop()?.toUpperCase() || "Document";
-                return <article className="summary-selected-document" key={item.id}>
-                  <div className="summary-selected-document-header">
-                    <Icon name="file-text" size={20} />
-                    <div className="summary-selected-document-info"><strong>{item.file.name}</strong><small>{kindLabel} · {formatSize(item.file.size)}</small>{item.error && <em>{item.error}</em>}{item.state === "uploading" && <progress max={100} value={item.progress} aria-label={`Uploading ${item.file.name}`} />}</div>
-                    <span className={`summary-file-status ${item.state}`}>{item.state === "uploading" ? `Uploading ${item.progress}%` : item.state === "failed" ? "Upload failed" : item.state === "uploaded" ? statusText(uploaded?.status || "pending_upload") : "Ready to upload"}</span>
-                    <button className="summary-document-action summary-document-action-replace" type="button" disabled={busy || item.state === "uploading"} onClick={() => replaceInputRef.current?.click()}><Icon name="refresh-ccw" size={14} /> Replace</button>
-                    <button className="summary-document-action summary-document-action-remove" type="button" disabled={busy || item.state === "uploading"} onClick={() => void removeQueued(item.id)} aria-label={`Remove ${item.file.name}`}><Icon name="trash-2" size={14} /> Remove</button>
-                  </div>
-                  {item.previewUrl && <div className="summary-pdf-preview"><iframe src={item.previewUrl} title={`Preview of ${item.file.name}`} /></div>}
-                  {!item.previewUrl && <div className="summary-document-type-preview"><Icon name="file-text" size={24} /><span>{kindLabel} document selected</span><small>Preview is not available for this file type.</small></div>}
-                </article>;
-              })}
-                <input ref={replaceInputRef} className="visually-hidden" type="file" disabled={busy} accept=".pdf,.docx,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => { replaceQueued(documentQueue[0]?.id || "", event.target.files?.[0]); event.target.value = ""; }} />
-              </div>
-              {documentQueue.some((item) => item.state !== "uploaded") && <button className="primary-button summary-upload-button" type="button" onClick={() => void uploadQueued("document")} disabled={busy || documentQueue.some((item) => item.state === "uploading")}>
-                {busy ? "Uploading document…" : documentQueue.some((item) => item.state === "failed") ? "Retry upload" : "Upload document"} <Icon name="upload" size={16} />
-              </button>}
-              <div className="summary-file-list">
-                {storedUploads.filter((upload) => !upload.content_type.startsWith("audio/") && upload.upload_id !== documentQueue[0]?.uploadId).map((upload) => (
-                  <div className="summary-file-row" key={upload.upload_id}>
-                    <Icon name="file-text" size={18} /><div className="summary-file-main"><strong>{upload.original_filename}</strong><small>{upload.content_type.split("/").pop()?.toUpperCase()} · {formatSize(upload.expected_bytes)}</small></div><span className={`summary-file-status ${upload.status}`}>{statusText(upload.status)}</span>
+              <div className="drafts-preview-list">
+                {drafts.slice(0, 2).map((draft) => (
+                  <div className="draft-preview-row" key={draft.id}>
+                    <div>
+                      <strong>{draft.patient.name}</strong>
+                      <small>{draft.patient.patient_code} · {draft.encounter_number}</small>
+                    </div>
+                    <span className="status-badge slate">{draft.summary?.status || draft.status}</span>
                   </div>
                 ))}
-                {!documents.length && !documentQueue.length && <p className="summary-empty-files">No documents uploaded yet.</p>}
               </div>
-              <p className="summary-help">Each file is uploaded privately, checksum and file validated, then held in quarantine until scanning completes.</p>
-              <div className="create-actions"><button className="secondary-button" type="button" onClick={() => setStep(1)}>Back</button><button className="primary-button" type="button" disabled={acceptedDocumentCount === 0 || busy || documentQueue.some((item) => item.state !== "uploaded")} onClick={() => setStep(3)}>Continue to optional audio <Icon name="arrow-right" size={16} /></button></div>
-              {acceptedDocumentCount === 0 && <p className="summary-inline-error" role="status">Upload at least one document to continue. Files rejected by validation do not count.</p>}
+            </section>
+          )}
+
+          {/* 4-step workflow stepper */}
+          <nav className="workflow-stepper" aria-label="Discharge summary workflow" role="tablist">
+            {steps.map((label, index) => (
+              <div
+                className={`workflow-step ${step === index + 1 ? "current" : step > index + 1 ? "complete" : ""}`}
+                key={label}
+                role="tab"
+                aria-selected={step === index + 1}
+                aria-current={step === index + 1 ? "step" : undefined}
+              >
+                <span className="workflow-step-indicator">
+                  {step > index + 1 ? <Icon name="check" size={16} /> : index + 1}
+                </span>
+                <span className="workflow-step-label">{label}</span>
+              </div>
+            ))}
+          </nav>
+
+          {/* Main content panel */}
+          <section className="summary-panel">
+            {step === 1 && (
+              <div>
+                <header className="summary-panel-header">
+                  <div className="summary-panel-title">
+                    <p className="summary-panel-eyebrow eyebrow">STEP 1 · PATIENT</p>
+                    <h2>Select a patient</h2>
+                  </div>
+                </header>
+                <div className="summary-panel-body">
+                  {loading ? (
+                    <p>Loading your patients…</p>
+                  ) : patients.length > 0 ? (
+                    <>
+                      <label className="create-field">
+                        Patient
+                        <select value={patientId} onChange={(event) => setPatientId(event.target.value)}>
+                          <option value="">Choose a patient</option>
+                          {patients.map((patient) => (
+                            <option key={patient.id} value={patient.id}>
+                              {patient.name} — {patient.patient_code}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {selectedPatient && (
+                        <div className="selected-patient-card">
+                          <div className="selected-patient-avatar">
+                            {selectedPatient.photo_url ? (
+                              <img src={API + selectedPatient.photo_url} alt={selectedPatient.name + " patient photo"} />
+                            ) : (
+                              selectedPatient.name.split(" ").map((part) => part[0]).slice(0, 2).join("")
+                            )}
+                          </div>
+                          <div className="selected-patient-info">
+                            <strong>{selectedPatient.name}</strong>
+                            <p>{selectedPatient.patient_code}</p>
+                            <small>{selectedPatient.phone}</small>
+                          </div>
+                          <span className="selected-patient-check"><Icon name="check" size={16} /></span>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="intake-feedback">No patients are available yet. Add a patient to begin.</div>
+                  )}
+
+                  <button className="secondary-button add-patient-button" type="button" onClick={() => setNewPatientOpen((open) => !open)}>
+                    <Icon name="plus" size={16} /> {newPatientOpen ? "Close new patient form" : "Add a new patient"}
+                  </button>
+                  {newPatientOpen && (
+                    <form className="summary-new-patient" onSubmit={createPatient}>
+                      <label className="create-field">Patient name<input required minLength={2} maxLength={200} value={newPatientName} onChange={(event) => setNewPatientName(event.target.value)} /></label>
+                      <label className="create-field">Phone number<input required minLength={7} maxLength={32} value={newPatientPhone} onChange={(event) => setNewPatientPhone(event.target.value)} placeholder="Include country code" /></label>
+                      <label className="create-field">Email <span>Optional</span><input type="email" value={newPatientEmail} onChange={(event) => setNewPatientEmail(event.target.value)} /></label>
+                      <button className="primary-button" type="submit" disabled={busy}>{busy ? "Saving…" : "Save patient"}</button>
+                    </form>
+                  )}
+                  <div className="create-actions">
+                    <button className="primary-button" type="button" onClick={() => void continueFromPatient()} disabled={!selectedPatient || busy || loading}>
+                      {busy ? "Preparing encounter…" : "Continue to documents"} <Icon name="arrow-right" size={16} />
+                    </button>
+                  </div>
+                  {encounter && patientId !== encounter.patient.id && (
+                    <p className="summary-help">Changing the patient starts a separate encounter. The existing draft and its files remain with {encounter.patient.name}.</p>
+                  )}
+                </div>
+              </div>
+            )}
+
+          {step === 2 && encounter && (
+            <div>
+              <header className="summary-panel-header">
+                <div className="summary-panel-title">
+                  <p className="summary-panel-eyebrow eyebrow">STEP 2 · DOCUMENTS</p>
+                  <h2>Upload patient documents</h2>
+                  <p className="summary-panel-subtitle">Documents are uploaded privately and held for security scanning.</p>
+                </div>
+                <span className="summary-panel-patient-tag">{selectedPatient?.name || encounter.patient.name}</span>
+              </header>
+              <div className="summary-panel-body">
+                <div className={`summary-upload-zone ${documentQueue.length ? "has-selection" : ""}`} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
+                  <input ref={fileInputRef} type="file" disabled={busy} accept=".pdf,.docx,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => { addFiles(event.target.files, "document"); event.target.value = ""; }} />
+                  {documentQueue.length === 0 ? (
+                    <div className="summary-upload-empty-state">
+                      <span className="summary-upload-icon"><Icon name="upload" size={22} /></span>
+                      <strong>Drop documents here</strong>
+                      <span>or choose files from your device</span>
+                      <button className="secondary-button" type="button" onClick={() => fileInputRef.current?.click()} disabled={busy}>Browse files</button>
+                      <small>PDF, DOCX or XLSX · up to 20 MB per file</small>
+                    </div>
+                  ) : (
+                    documentQueue.map((item) => {
+                      const uploaded = item.uploadId ? storedUploads.find((upload) => upload.upload_id === item.uploadId) : undefined;
+                      const kindLabel = fileContentType(item.file, "document") === "application/pdf" ? "PDF" : item.file.name.split(".").pop()?.toUpperCase() || "Document";
+                      return (
+                        <article className="summary-selected-document" key={item.id}>
+                          <div className="summary-selected-document-header">
+                            <Icon name="file-text" size={20} />
+                            <div className="summary-selected-document-info">
+                              <strong>{item.file.name}</strong>
+                              <small>{kindLabel} · {formatSize(item.file.size)}</small>
+                              {item.error && <em>{item.error}</em>}
+                              {item.state === "uploading" && <progress max={100} value={item.progress} aria-label={`Uploading ${item.file.name}`} />}
+                            </div>
+                            <span className={`summary-file-status ${item.state}`}>
+                              {item.state === "uploading" ? `Uploading ${item.progress}%` : item.state === "failed" ? "Upload failed" : item.state === "uploaded" ? statusText(uploaded?.status || "pending_upload") : "Ready to upload"}
+                            </span>
+                            <button className="summary-document-action summary-document-action-replace" type="button" disabled={busy || item.state === "uploading"} onClick={() => replaceInputRef.current?.click()}><Icon name="refresh-ccw" size={14} /> Replace</button>
+                            <button className="summary-document-action summary-document-action-remove" type="button" disabled={busy || item.state === "uploading"} onClick={() => void removeQueued(item.id)} aria-label={`Remove ${item.file.name}`}><Icon name="trash-2" size={14} /> Remove</button>
+                          </div>
+                          {item.previewUrl && <div className="summary-pdf-preview"><iframe src={item.previewUrl} title={`Preview of ${item.file.name}`} /></div>}
+                          {!item.previewUrl && <div className="summary-document-type-preview"><Icon name="file-text" size={24} /><span>{kindLabel} document selected</span><small>Preview is not available for this file type.</small></div>}
+                        </article>
+                      );
+                    })
+                  )}
+                  <input ref={replaceInputRef} className="visually-hidden" type="file" disabled={busy} accept=".pdf,.docx,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => { replaceQueued(documentQueue[0]?.id || "", event.target.files?.[0]); event.target.value = ""; }} />
+                </div>
+                {documentQueue.some((item) => item.state !== "uploaded") && (
+                  <button className="primary-button summary-upload-button" type="button" onClick={() => void uploadQueued("document")} disabled={busy || documentQueue.some((item) => item.state === "uploading")}>
+                    {busy ? "Uploading document…" : documentQueue.some((item) => item.state === "failed") ? "Retry upload" : "Upload document"} <Icon name="upload" size={16} />
+                  </button>
+                )}
+                <div className="summary-file-list">
+                  {storedUploads.filter((upload) => !upload.content_type.startsWith("audio/") && upload.upload_id !== documentQueue[0]?.uploadId).map((upload) => (
+                    <div className="summary-file-row" key={upload.upload_id}>
+                      <Icon name="file-text" size={18} /><div className="summary-file-main"><strong>{upload.original_filename}</strong><small>{upload.content_type.split("/").pop()?.toUpperCase()} · {formatSize(upload.expected_bytes)}</small></div><span className={`summary-file-status ${upload.status}`}>{statusText(upload.status)}</span>
+                    </div>
+                  ))}
+                  {!documents.length && !documentQueue.length && <p className="summary-empty-files">No documents uploaded yet.</p>}
+                </div>
+                <p className="summary-help">Each file is uploaded privately, checksum and file validated, then held in quarantine until scanning completes.</p>
+                <div className="create-actions">
+                  <button className="secondary-button" type="button" onClick={() => setStep(1)}>Back</button>
+                  <button className="primary-button" type="button" disabled={acceptedDocumentCount === 0 || busy || documentQueue.some((item) => item.state !== "uploaded")} onClick={() => setStep(3)}>
+                    Continue to audio & notes <Icon name="arrow-right" size={16} />
+                  </button>
+                </div>
+                {acceptedDocumentCount === 0 && <p className="summary-inline-error" role="status">Upload at least one document to continue. Files rejected by validation do not count.</p>}
+              </div>
             </div>
           )}
 
           {step === 3 && encounter && (
-            <div className="summary-step">
-              <p className="eyebrow">STEP 3 · OPTIONAL</p>
-              <h2>Audio and additional notes</h2>
-              <p className="summary-intro">Both sections are optional. Continue without either when you are ready.</p>
-              <section className="summary-optional-section">
-                <div className="summary-optional-heading"><div><h3>Audio recording or file</h3><p>Optional · recordings are stored privately and held for scanning.</p></div><Icon name="mic" size={20} /></div>
-                <div className="summary-audio-actions"><button className="secondary-button" type="button" onClick={() => void startRecording()} disabled={recording || busy}><Icon name="mic" size={16} /> {recording ? "Recording…" : "Start recording"}</button>{recording && <button className="secondary-button" type="button" onClick={stopRecording}>Stop recording</button>}<button className="secondary-button" type="button" onClick={() => audioInputRef.current?.click()} disabled={busy}>Upload audio file</button><input ref={audioInputRef} className="visually-hidden" type="file" accept=".mp3,.wav,.m4a,.mp4,.webm,.ogg,audio/mpeg,audio/wav,audio/mp4,audio/webm,audio/ogg" multiple onChange={(event) => { addFiles(event.target.files, "audio"); event.target.value = ""; }} /></div>
-                <div className="summary-file-list">
-                  {audioUploads.map((upload) => <div className="summary-file-row" key={upload.upload_id}><Icon name="mic" size={18} /><div className="summary-file-main"><strong>{upload.original_filename}</strong><small>{formatSize(upload.expected_bytes)}</small></div><span className={`summary-file-status ${upload.status}`}>{statusText(upload.status)}</span></div>)}
-                  {audioQueue.map((item) => <div className="summary-file-row" key={item.id}><Icon name="mic" size={18} /><div className="summary-file-main"><strong>{item.file.name}</strong><small>{formatSize(item.file.size)}</small>{item.error && <em>{item.error}</em>}</div><span className={`summary-file-status ${item.state}`}>{item.state === "failed" ? "Upload failed" : item.state === "uploading" ? `Uploading ${item.progress}%` : "Ready to upload"}</span>{item.state !== "uploading" && <button className="summary-remove-file" type="button" onClick={() => setQueuedFiles((current) => current.filter((queued) => queued.id !== item.id))}>Remove</button>}</div>)}
-                  {!audioUploads.length && !audioQueue.length && <p className="summary-empty-files">No audio added. That is fine.</p>}
+            <div>
+              <header className="summary-panel-header">
+                <div className="summary-panel-title">
+                  <p className="summary-panel-eyebrow eyebrow">STEP 3 · AUDIO & NOTES</p>
+                  <h2>Audio and additional notes</h2>
+                  <p className="summary-panel-subtitle">Both sections are optional. Continue without either when you are ready.</p>
                 </div>
-                {audioQueue.some((item) => item.state !== "uploading") && <button className="secondary-button summary-upload-button" type="button" onClick={() => void uploadQueued("audio")} disabled={busy}>Upload selected audio</button>}
-              </section>
-              <label className="create-field summary-notes-field">Additional notes <span>Optional</span><textarea rows={5} maxLength={100000} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Add context for the clinician reviewing this discharge summary." /><small>Notes are saved to this encounter. Do not add unverified clinical information.</small></label>
-              <div className="create-actions"><button className="secondary-button" type="button" onClick={() => setStep(2)}>Back to documents</button><button className="primary-button" type="button" onClick={() => void saveNotesAndReview()} disabled={busy || audioQueue.length > 0}>{busy ? "Saving…" : "Review intake"} <Icon name="arrow-right" size={16} /></button></div>
-              {audioQueue.length > 0 && <p className="summary-inline-error">Upload or remove selected audio before continuing, or remove it to skip audio.</p>}
+                <span className="summary-panel-patient-tag">{selectedPatient?.name || encounter.patient.name}</span>
+              </header>
+              <div className="summary-panel-body">
+                <section className="summary-optional-section">
+                  <div className="summary-optional-heading">
+                    <div>
+                      <h3>Audio recording or file</h3>
+                      <p>Optional · recordings are stored privately and held for scanning.</p>
+                    </div>
+                    <Icon name="mic" size={20} />
+                  </div>
+                  <div className="summary-audio-actions">
+                    <button className="secondary-button" type="button" onClick={() => void startRecording()} disabled={recording || busy}>
+                      <Icon name="mic" size={16} /> {recording ? "Recording…" : "Start recording"}
+                    </button>
+                    {recording && <button className="secondary-button" type="button" onClick={stopRecording}>Stop recording</button>}
+                    <button className="secondary-button" type="button" onClick={() => audioInputRef.current?.click()} disabled={busy}>Upload audio file</button>
+                    <input ref={audioInputRef} className="visually-hidden" type="file" accept=".mp3,.wav,.m4a,.mp4,.webm,.ogg,audio/mpeg,audio/wav,audio/mp4,audio/webm,audio/ogg" multiple onChange={(event) => { addFiles(event.target.files, "audio"); event.target.value = ""; }} />
+                  </div>
+                  <div className="summary-file-list">
+                    {audioUploads.map((upload) => (
+                      <div className="summary-file-row" key={upload.upload_id}>
+                        <Icon name="mic" size={18} />
+                        <div className="summary-file-main">
+                          <strong>{upload.original_filename}</strong>
+                          <small>{formatSize(upload.expected_bytes)}</small>
+                        </div>
+                        <span className={`summary-file-status ${upload.status}`}>{statusText(upload.status)}</span>
+                      </div>
+                    ))}
+                    {audioQueue.map((item) => (
+                      <div className="summary-file-row" key={item.id}>
+                        <Icon name="mic" size={18} />
+                        <div className="summary-file-main">
+                          <strong>{item.file.name}</strong>
+                          <small>{formatSize(item.file.size)}</small>
+                          {item.error && <em>{item.error}</em>}
+                        </div>
+                        <span className={`summary-file-status ${item.state}`}>
+                          {item.state === "failed" ? "Upload failed" : item.state === "uploading" ? `Uploading ${item.progress}%` : "Ready to upload"}
+                        </span>
+                        {item.state !== "uploading" && (
+                          <button className="summary-remove-file" type="button" onClick={() => setQueuedFiles((current) => current.filter((queued) => queued.id !== item.id))}>Remove</button>
+                        )}
+                      </div>
+                    ))}
+                    {!audioUploads.length && !audioQueue.length && <p className="summary-empty-files">No audio added. That is fine.</p>}
+                  </div>
+                  {audioQueue.some((item) => item.state !== "uploading") && (
+                    <button className="secondary-button summary-upload-button" type="button" onClick={() => void uploadQueued("audio")} disabled={busy}>Upload selected audio</button>
+                  )}
+                </section>
+                <label className="create-field summary-notes-field">
+                  Additional notes <span>Optional</span>
+                  <textarea rows={5} maxLength={100000} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Add context for the clinician reviewing this discharge summary." />
+                  <small>Notes are saved to this encounter. Do not add unverified clinical information.</small>
+                </label>
+                <div className="create-actions">
+                  <button className="secondary-button" type="button" onClick={() => setStep(2)}>Back to documents</button>
+                  <button className="primary-button" type="button" onClick={() => void saveNotesAndReview()} disabled={busy || audioQueue.length > 0}>
+                    {busy ? "Saving…" : "Review intake"} <Icon name="arrow-right" size={16} />
+                  </button>
+                </div>
+                {audioQueue.length > 0 && <p className="summary-inline-error">Upload or remove selected audio before continuing, or remove it to skip audio.</p>}
+              </div>
             </div>
           )}
 
           {step === 4 && encounter && (
-            <div className="summary-step">
-              <p className="eyebrow">STEP 4 · REVIEW</p>
-              <h2>Review your intake</h2>
-              <div className="summary-review-block"><span>Patient</span><strong>{selectedPatient?.name || encounter.patient.name}</strong><small>{selectedPatient?.patient_code || encounter.patient.patient_code} · Encounter {encounter.encounter_number}</small></div>
-              <div className="summary-review-block"><span>Documents</span><strong>{documents.length} file{documents.length === 1 ? "" : "s"}</strong>{documents.map((file) => <small key={file.upload_id}>{file.original_filename} · {statusText(file.status)}</small>)}</div>
-              <div className="summary-review-block"><span>Audio</span><strong>{audioUploads.length ? `${audioUploads.length} file${audioUploads.length === 1 ? "" : "s"}` : "Not added · optional"}</strong>{audioUploads.map((file) => <small key={file.upload_id}>{file.original_filename} · {statusText(file.status)}</small>)}</div>
-              <div className="summary-review-block"><span>Additional notes</span><strong>{notes.trim() ? "Added" : "Not added · optional"}</strong>{notes.trim() && <p>{notes}</p>}</div>
-              <div className="summary-review-actions"><button className="secondary-button" type="button" onClick={() => setStep(2)}>Change documents</button><button className="secondary-button" type="button" onClick={() => setStep(3)}>Change audio or notes</button></div>
-              <div className="create-actions"><button className="secondary-button" type="button" onClick={() => setStep(3)}>Back</button><button className="primary-button" type="button" onClick={() => setStep(5)}>Continue to summary draft <Icon name="arrow-right" size={16} /></button></div>
+            <div>
+              <header className="summary-panel-header">
+                <div className="summary-panel-title">
+                  <p className="summary-panel-eyebrow eyebrow">STEP 4 · REVIEW</p>
+                  <h2>Review your intake</h2>
+                </div>
+                <span className="summary-panel-patient-tag">{selectedPatient?.name || encounter.patient.name}</span>
+              </header>
+              <div className="summary-panel-body">
+                <div className="summary-review-block">
+                  <span>Patient</span>
+                  <strong>{selectedPatient?.name || encounter.patient.name}</strong>
+                  <small>{selectedPatient?.patient_code || encounter.patient.patient_code} · Encounter {encounter.encounter_number}</small>
+                </div>
+                <div className="summary-review-block">
+                  <span>Documents</span>
+                  <strong>{documents.length} file{documents.length === 1 ? "" : "s"}</strong>
+                  {documents.map((file) => (
+                    <small key={file.upload_id}>{file.original_filename} · {statusText(file.status)}</small>
+                  ))}
+                </div>
+                <div className="summary-review-block">
+                  <span>Audio</span>
+                  <strong>{audioUploads.length ? `${audioUploads.length} file${audioUploads.length === 1 ? "" : "s"}` : "Not added · optional"}</strong>
+                  {audioUploads.map((file) => (
+                    <small key={file.upload_id}>{file.original_filename} · {statusText(file.status)}</small>
+                  ))}
+                </div>
+                <div className="summary-review-block">
+                  <span>Additional notes</span>
+                  <strong>{notes.trim() ? "Added" : "Not added · optional"}</strong>
+                  {notes.trim() && <p>{notes}</p>}
+                </div>
+                <div className="summary-review-actions">
+                  <button className="secondary-button" type="button" onClick={() => setStep(2)}>Change documents</button>
+                  <button className="secondary-button" type="button" onClick={() => setStep(3)}>Change audio or notes</button>
+                </div>
+                <div className="create-actions">
+                  <button className="secondary-button" type="button" onClick={() => setStep(3)}>Back</button>
+                  <button className="primary-button" type="button" onClick={() => setStep(5)}>
+                    Create summary draft <Icon name="arrow-right" size={16} />
+                  </button>
+                </div>
+              </div>
             </div>
           )}
 
           {step === 5 && encounter && (
-            <div className="summary-step">
-              <p className="eyebrow">SUMMARY DRAFT · CLINICIAN REVIEW</p>
-              <h2>Intake saved for review</h2>
-              <div className="summary-generation-notice"><Icon name="shield-check" size={20} /><div><strong>No clinical summary has been generated.</strong><p>Automated document extraction, OCR, transcription and AI drafting are not connected yet. The encounter and its source files are saved as a draft; a clinician must review the source material and enter or approve any clinical content.</p></div></div>
-              <div className="summary-review-block"><span>Encounter</span><strong>{encounter.encounter_number}</strong><small>{selectedPatient?.name || encounter.patient.name} · Draft status: {encounter.summary?.status || "draft"}</small></div>
-              <div className="create-actions"><button className="secondary-button" type="button" onClick={() => setStep(4)}>Back to intake review</button><button className="primary-button" type="button" onClick={startAnotherSummary}><Icon name="plus" size={16} /> Start another summary</button></div>
+            <div>
+              <header className="summary-panel-header">
+                <div className="summary-panel-title">
+                  <p className="summary-panel-eyebrow eyebrow">SUMMARY DRAFT · CLINICIAN REVIEW</p>
+                  <h2>Intake saved for review</h2>
+                </div>
+              </header>
+              <div className="summary-panel-body">
+                <div className="summary-generation-notice">
+                  <Icon name="shield-check" size={20} />
+                  <div>
+                    <strong>No clinical summary has been generated.</strong>
+                    <p>Automated document extraction, OCR, transcription and AI drafting are not connected yet. The encounter and its source files are saved as a draft; a clinician must review the source material and enter or approve any clinical content.</p>
+                  </div>
+                </div>
+                <div className="summary-review-block">
+                  <span>Encounter</span>
+                  <strong>{encounter.encounter_number}</strong>
+                  <small>{selectedPatient?.name || encounter.patient.name} · Draft status: {encounter.summary?.status || "draft"}</small>
+                </div>
+                <div className="create-actions">
+                  <button className="secondary-button" type="button" onClick={() => setStep(4)}>Back to intake review</button>
+                  <button className="primary-button" type="button" onClick={startAnotherSummary}>
+                    <Icon name="plus" size={16} /> Start another summary
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </section>
+        </div>
       </section>
     </main>
   );

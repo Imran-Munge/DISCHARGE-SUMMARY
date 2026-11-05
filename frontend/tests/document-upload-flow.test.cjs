@@ -38,7 +38,8 @@ test("empty and selected states render inside the same dropzone without a second
   const end = page.indexOf("{documentQueue.some((item) => item.state !== \"uploaded\")", start);
   const dropzone = page.slice(start, end);
   assert.ok(start >= 0 && end > start, "dropzone and upload action should be present");
-  assert.match(dropzone, /documentQueue\.length === 0 \? <div className="summary-upload-empty-state"/);
+  // Check for the ternary pattern (may be multiline)
+  assert.match(dropzone, /documentQueue\.length === 0\s*\?\s*\(?\s*<div className="summary-upload-empty-state"/);
   assert.match(dropzone, /Drop documents here/);
   assert.match(dropzone, /Browse files/);
   assert.match(dropzone, /summary-selected-document/);
