@@ -37,6 +37,12 @@ class WorkspaceUserDirectoryTests(unittest.TestCase):
             email_verified=True,
             password_hash="must-not-be-returned",
         )
+        self.username_only = User(
+            username="citycare.hospital",
+            status="active",
+            email_verified=True,
+            password_hash="must-not-be-returned",
+        )
         self.invited = User(
             email="invited@example.com",
             username="new.staff",
@@ -45,13 +51,14 @@ class WorkspaceUserDirectoryTests(unittest.TestCase):
         )
         self.hospital_a = Tenant(name="City Hospital", status="active", timezone="Asia/Kolkata")
         self.hospital_b = Tenant(name="Riverside Clinic", status="suspended", timezone="Asia/Kolkata")
-        self.db.add_all([self.admin, self.user, self.invited, self.hospital_a, self.hospital_b])
+        self.db.add_all([self.admin, self.user, self.username_only, self.invited, self.hospital_a, self.hospital_b])
         self.db.flush()
         self.db.add_all([
             PlatformAdmin(user_id=self.admin.id),
             TenantMembership(tenant_id=self.hospital_a.id, user_id=self.user.id, role="doctor", status="active"),
             TenantMembership(tenant_id=self.hospital_b.id, user_id=self.user.id, role="medical_staff", status="suspended"),
             TenantMembership(tenant_id=self.hospital_a.id, user_id=self.invited.id, role="hospital_admin", status="invited"),
+            TenantMembership(tenant_id=self.hospital_a.id, user_id=self.username_only.id, role="hospital_admin", status="active"),
         ])
         self.db.commit()
         self.identity = AuthenticatedUser(
@@ -84,7 +91,7 @@ class WorkspaceUserDirectoryTests(unittest.TestCase):
         response = self.client.get("/v1/admin/users/workspace-directory")
         self.assertEqual(response.status_code, 200)
         body = response.json()
-        self.assertEqual(body["total"], 2)
+        self.assertEqual(body["total"], 3)
         doctor = next(item for item in body["items"] if item["email"] == "doctor@example.com")
         self.assertEqual(len(doctor["memberships"]), 2)
         self.assertEqual(
@@ -96,10 +103,13 @@ class WorkspaceUserDirectoryTests(unittest.TestCase):
         self.assertNotIn("password_hash", doctor)
         self.assertNotIn("phone", doctor)
         self.assertNotIn("token", str(body).lower())
-        self.assertEqual(body["summary"]["total_users"], 2)
+        username_only = next(item for item in body["items"] if item["username"] == "citycare.hospital")
+        self.assertIsNone(username_only["email"])
+        self.assertNotIn("password_hash", username_only)
+        self.assertEqual(body["summary"]["total_users"], 3)
         self.assertEqual(body["summary"]["doctors"], 1)
         self.assertEqual(body["summary"]["medical_staff"], 1)
-        self.assertEqual(body["summary"]["hospital_admins"], 1)
+        self.assertEqual(body["summary"]["hospital_admins"], 2)
         self.assertEqual(response.headers["cache-control"], "no-store")
 
     def test_search_and_filters_operate_on_database_records(self):
@@ -109,7 +119,8 @@ class WorkspaceUserDirectoryTests(unittest.TestCase):
 
         by_role = self.client.get("/v1/admin/users/workspace-directory?role=hospital_admin")
         self.assertEqual(by_role.status_code, 200)
-        self.assertEqual([item["email"] for item in by_role.json()["items"]], ["invited@example.com"])
+        self.assertEqual(by_role.json()["total"], 2)
+        self.assertEqual({item["username"] for item in by_role.json()["items"]}, {"new.staff", "citycare.hospital"})
 
         by_workspace = self.client.get("/v1/admin/users/workspace-directory?workspace_status=suspended")
         self.assertEqual(by_workspace.status_code, 200)
@@ -126,7 +137,7 @@ class WorkspaceUserDirectoryTests(unittest.TestCase):
         second = self.client.get("/v1/admin/users/workspace-directory?page=2&page_size=1")
         self.assertEqual(first.status_code, 200)
         self.assertEqual(second.status_code, 200)
-        self.assertEqual(first.json()["total"], 2)
+        self.assertEqual(first.json()["total"], 3)
         self.assertEqual(len(first.json()["items"]), 1)
         self.assertEqual(len(second.json()["items"]), 1)
         self.assertNotEqual(first.json()["items"][0]["user_id"], second.json()["items"][0]["user_id"])
