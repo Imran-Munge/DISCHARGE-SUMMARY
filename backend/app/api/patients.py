@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session
 from app.core.authz import AuthenticatedUser, get_authenticated_user, require_trusted_origin
 from app.db.dependencies import get_db
 from app.models import Patient, Tenant, TenantMembership
-from app.schemas.auth import PatientCreateRequest, PatientResponse\nfrom app.services.otp import InvalidPhoneNumber, normalize_phone
+from app.schemas.auth import PatientCreateRequest, PatientResponse
+from app.services.otp import InvalidPhoneNumber, normalize_phone
 
 router = APIRouter(prefix="/v1/patients", tags=["patients"])
 
