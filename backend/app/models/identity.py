@@ -71,6 +71,9 @@ class User(UUIDPrimaryKey, Timestamped, Base):
     email: Mapped[str | None] = mapped_column(String(320))
     username: Mapped[str | None] = mapped_column(String(48), unique=True, index=True)
     email_verified: Mapped[bool] = mapped_column(default=False, nullable=False, server_default="false")
+    email_verification_hash: Mapped[str | None] = mapped_column(String(64))
+    email_verification_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    email_verification_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     phone: Mapped[str | None] = mapped_column(String(32), unique=True)
     password_hash: Mapped[str | None] = mapped_column(String(255))
     # Deprecated compatibility field. ExternalIdentity is the supported mapping.
