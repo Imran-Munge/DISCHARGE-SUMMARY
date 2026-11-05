@@ -9,8 +9,8 @@ from sqlalchemy.orm import Session
 from app.core.authz import AuthenticatedUser, get_authenticated_user, require_trusted_origin
 from app.core.config import settings
 from app.db.dependencies import get_db
-from app.models import AuthSession, PlatformAdmin, Tenant, TenantMembership, User
-from app.schemas.auth import AdminUserCreateRequest, AdminUserResponse
+from app.models import AuthSession, Patient, PlatformAdmin, Tenant, TenantMembership, UploadObject, User
+from app.schemas.auth import AdminUserAssignRequest, AdminUserCreateRequest, AdminUserResponse
 from app.services.audit import record_event
 from app.services.otp import InvalidPhoneNumber, normalize_phone
 from app.services.passwords import hash_password
@@ -132,6 +132,82 @@ def create_user(
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
     return _response(user, membership, tenant)
+
+
+@router.post("/{user_id}/assign", response_model=AdminUserResponse)
+def assign_user(
+    user_id: UUID,
+    payload: AdminUserAssignRequest,
+    request: Request,
+    _origin: None = Depends(require_trusted_origin),
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+):
+    _require_owner(identity)
+    user = db.get(User, user_id)
+    tenant = db.get(Tenant, payload.tenant_id)
+    if user is None or user.id == identity.user.id or db.get(PlatformAdmin, user_id) is not None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if tenant is None or tenant.status != "active":
+        raise HTTPException(status_code=404, detail="Active hospital workspace not found")
+    if user.status == "disabled" or not user.username or not user.email or not user.password_hash:
+        raise HTTPException(status_code=409, detail="This account must have an active password before it can be assigned")
+
+    memberships = db.scalars(
+        select(TenantMembership)
+        .where(TenantMembership.user_id == user.id)
+        .with_for_update()
+    ).all()
+    old_memberships = [item for item in memberships if item.tenant_id != tenant.id]
+    if old_memberships:
+        if len(memberships) != 1:
+            raise HTTPException(status_code=409, detail="This user belongs to multiple workspaces. Review the account before moving it.")
+        old_tenant_id = old_memberships[0].tenant_id
+        other_members = db.scalar(
+            select(func.count()).select_from(TenantMembership).where(
+                TenantMembership.tenant_id == old_tenant_id,
+                TenantMembership.user_id != user.id,
+                TenantMembership.status.in_(["active", "invited"]),
+            )
+        )
+        if other_members:
+            raise HTTPException(status_code=409, detail="The old workspace contains other members. Its records cannot be moved automatically.")
+        db.execute(update(Patient).where(Patient.tenant_id == old_tenant_id).values(tenant_id=tenant.id))
+        db.execute(update(UploadObject).where(UploadObject.tenant_id == old_tenant_id).values(tenant_id=tenant.id))
+        old_memberships[0].status = "suspended"
+
+    membership = next((item for item in memberships if item.tenant_id == tenant.id), None)
+    if membership is None:
+        membership = TenantMembership(
+            tenant_id=tenant.id,
+            user_id=user.id,
+            role=payload.role,
+            status="active",
+        )
+        db.add(membership)
+    else:
+        membership.role = payload.role
+        membership.status = "active"
+
+    user.status = "active"
+    user.email_verified = True
+    user.email_verification_hash = None
+    user.email_verification_expires_at = None
+    user.email_verification_attempts = 0
+    record_event(
+        db,
+        action="admin.user.assigned",
+        resource_type="user",
+        outcome="success",
+        actor_user_id=identity.user.id,
+        actor_type="platform_admin",
+        tenant_id=tenant.id,
+        resource_id=user.id,
+        request_id=request.headers.get("x-request-id"),
+    )
+    db.commit()
+    response = _response(user, membership, tenant)
+    return response
 
 
 @router.post("/{user_id}/disable", status_code=204)
