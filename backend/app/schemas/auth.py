@@ -49,7 +49,7 @@ class InvitationAcceptRequest(BaseModel):
 
 
 class PasswordLoginRequest(BaseModel):
-    email: EmailStr
+    username: str = Field(min_length=3, max_length=48)
     password: str = Field(min_length=8, max_length=72)
 
 
@@ -162,3 +162,39 @@ class AuditEventPage(BaseModel):
     limit: int
     offset: int
     has_more: bool
+
+
+class AdminUserCreateRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=48, pattern=r"^[a-zA-Z0-9_.-]+$")
+    password: str = Field(min_length=10, max_length=72)
+    email: EmailStr
+    phone: str = Field(min_length=7, max_length=32)
+
+
+class AdminUserResponse(BaseModel):
+    user_id: UUID
+    username: str
+    email: EmailStr
+    phone: str
+    status: str
+    email_verified: bool
+
+
+class EmailVerifyRequest(BaseModel):
+    email: EmailStr
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class PatientCreateRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=200)
+    phone: str = Field(min_length=7, max_length=32)
+    email: EmailStr | None = None
+
+
+class PatientResponse(BaseModel):
+    id: UUID
+    patient_code: str
+    name: str
+    phone: str
+    email: str | None
+    created_at: datetime
