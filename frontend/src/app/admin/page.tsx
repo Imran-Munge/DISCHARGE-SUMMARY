@@ -8,7 +8,7 @@ const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").re
 type Hospital = { id: string; name: string; status: string; timezone: string };
 type CreatedHospital = { tenant_id: string; name: string; username: string; status: string };
 type WorkspaceMembership = { tenant_id: string; hospital_name: string; role: string; membership_status: string; workspace_status: string };
-type WorkspaceUser = { user_id: string; username: string | null; email: string; account_status: string; created_at: string; memberships: WorkspaceMembership[] };
+type WorkspaceUser = { user_id: string; username: string | null; email: string | null; account_status: string; created_at: string; memberships: WorkspaceMembership[] };
 type WorkspaceUserDirectory = {
   items: WorkspaceUser[];
   total: number;
@@ -265,7 +265,7 @@ export default function AdminUsersPage() {
                     {directory.items.map(user => (
                       <tr key={user.user_id}>
                         <td><strong>{user.username || "User account"}</strong><span className="workspace-user-id">{user.user_id.slice(0, 8)}</span></td>
-                        <td className="workspace-user-email">{user.email}</td>
+                        <td className="workspace-user-email">{user.email || <span className="workspace-no-email">No email linked</span>}</td>
                         <td><div className="workspace-membership-list">{user.memberships.map(membership => (
                           <div className="workspace-membership" key={membership.tenant_id}>
                             <strong>{membership.hospital_name}</strong>
@@ -297,7 +297,7 @@ export default function AdminUsersPage() {
             <button type="button" className="admin-confirm-close" onClick={() => setSelectedWorkspaceUser(null)} aria-label="Close user details"><Icon name="x" size={18}/></button>
             <p className="eyebrow">REGISTERED WORKSPACE ACCOUNT</p>
             <h2 id="workspace-user-detail-title">{selectedWorkspaceUser.username || "User account"}</h2>
-            <p className="workspace-detail-email">{selectedWorkspaceUser.email}</p>
+            <p className="workspace-detail-email">{selectedWorkspaceUser.email || "No email linked to this account"}</p>
             <div className="workspace-detail-meta"><span>Account status</span><strong>{selectedWorkspaceUser.account_status}</strong><span>Joined</span><strong>{new Date(selectedWorkspaceUser.created_at).toLocaleString()}</strong></div>
             <h3>Hospital memberships</h3>
             <div className="workspace-detail-memberships">{selectedWorkspaceUser.memberships.map(membership => (
