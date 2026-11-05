@@ -120,6 +120,25 @@ export default function AdminUsersPage() {
     }
   }
 
+  async function assign(user: AdminUser) {
+    if (!form.tenant_id) return;
+    const moving = user.tenant_id !== form.tenant_id;
+    const message = moving
+      ? `Move ${user.username} and their existing patient records into the selected hospital workspace, then activate the account?`
+      : `Activate ${user.username} in the selected hospital workspace?`;
+    if (!window.confirm(message)) return;
+    try {
+      await request("/v1/admin/users/" + user.user_id + "/assign", {
+        method: "POST",
+        body: JSON.stringify({ tenant_id: form.tenant_id, role: user.role }),
+      });
+      setNotice(`${user.username} is now active in the selected hospital workspace.`);
+      await load();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not assign this account.");
+    }
+  }
+
   async function disable(user: AdminUser) {
     if (!window.confirm(`Disable ${user.username}? They will be signed out and lose hospital access immediately.`)) return;
     try {
@@ -185,7 +204,7 @@ export default function AdminUsersPage() {
               <div className="admin-user-row" key={user.user_id}>
                 <div><strong>{user.username}</strong><span>{user.email} · {user.phone}</span><span>{user.tenant_name} · {user.role.replace("_", " ")}</span></div>
                 <span className={"admin-user-status " + (user.status === "active" ? "verified" : "pending")}>{user.status === "active" ? "Active" : user.status}</span>
-                {user.status !== "disabled" && <button type="button" className="management-secondary" onClick={() => void disable(user)}>Disable</button>}
+                {(user.tenant_id !== form.tenant_id || user.status !== "active") && user.status !== "disabled" && <button type="button" className="management-secondary" disabled={!form.tenant_id} onClick={() => void assign(user)}>{user.status === "active" ? "Move to selected hospital" : "Move & activate"}</button>}{user.status !== "disabled" && <button type="button" className="management-secondary" onClick={() => void disable(user)}>Disable</button>}
               </div>
             ))}
           </div>
