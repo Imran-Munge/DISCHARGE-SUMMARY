@@ -5,6 +5,7 @@ import Link from "next/link";
 import Script from "next/script";
 import { authApi } from "../lib/auth-api";
 import { AuthNotice } from "../lib/AuthNotice";
+import { Icon } from "../lib/Icon";
 
 type GoogleIdentityServices = {
   accounts: { id: {
@@ -86,8 +87,8 @@ export default function LoginPage() {
         <p className="role-auth-copy">{choice === "choose" ? "Choose how you would like to access Discharge Summary." : choice === "admin" ? "Sign in with the authorised platform-owner Google account." : "Sign in with your individual account to access your hospital workspace."}</p>
         {choice === "choose" ? (
           <div className="role-choice-grid">
-            <button className="role-choice-pill role-choice-primary" onClick={() => { setChoice("admin"); setNotice(""); }}><span className="role-choice-icon">✳</span><strong>Admin</strong><small>Manage users and access</small><span className="role-choice-arrow">↗</span></button>
-            <button className="role-choice-pill" onClick={() => { setChoice("user"); setNotice(""); }}><span className="role-choice-icon">＋</span><strong>User</strong><small>Manage your patients</small><span className="role-choice-arrow">↗</span></button>
+            <button className="role-choice-pill role-choice-primary" onClick={() => { setChoice("admin"); setNotice(""); }}><span className="role-choice-icon"><Icon name="hospital" size={22}/></span><strong>Admin</strong><small>Create hospital workspaces</small><span className="role-choice-arrow"><Icon name="arrow-up-right" size={19}/></span></button>
+            <button className="role-choice-pill" onClick={() => { setChoice("user"); setNotice(""); }}><span className="role-choice-icon"><Icon name="user-round" size={22}/></span><strong>User</strong><small>Manage your patients</small><span className="role-choice-arrow">↗</span></button>
           </div>
         ) : choice === "admin" ? (
           <div className="role-auth-panel">
@@ -98,11 +99,11 @@ export default function LoginPage() {
           <form className="auth-form role-user-form" onSubmit={signIn}>
             <label className="auth-field">Username<input required autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)} placeholder="Your username"/></label>
             <label className="auth-field">Password<input required type="password" autoComplete="current-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Your password" autoCapitalize="none" spellCheck={false}/></label>
-            <button className="auth-submit" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"} <span>↗</span></button><div className="auth-form-meta"><Link href="/forgot-password">Forgot password?</Link></div>
+            <button className="auth-submit" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"} <Icon name="arrow-up-right" size={17}/></button><div className="auth-form-meta"><Link href="/forgot-password">Forgot password?</Link></div>
           </form>
         )}
         <AuthNotice message={notice}/>
-        {choice !== "choose" && <button className="role-back" onClick={() => { setChoice("choose"); setNotice(""); }}>← Back to Admin / User</button>}
+        {choice !== "choose" && <button className="role-back" onClick={() => { setChoice("choose"); setNotice(""); }}><Icon name="chevron-left" size={16}/> Back to Admin / User</button>}
         <div className="role-auth-foot"><span>Private by design</span><span>Clinical decisions stay with clinicians.</span></div>
       </section>
       <footer className="auth-footer"><span>© 2026 Discharge Summary</span><a href="mailto:blackmintlabs@gmail.com">Need help? Contact support ↗</a></footer>
