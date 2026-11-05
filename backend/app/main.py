@@ -7,6 +7,8 @@ from app.api.auth import router as auth_router
 from app.api.platform_admins import router as platform_admins_router
 from app.api.tenants import router as tenants_router
 from app.api.uploads import router as uploads_router
+from app.api.users import router as users_router
+from app.api.patients import router as patients_router
 from app.core.config import settings
 from app.db.session import engine
 
@@ -28,6 +30,8 @@ app.include_router(auth_router)
 app.include_router(platform_admins_router)
 app.include_router(tenants_router)
 app.include_router(uploads_router)
+app.include_router(users_router)
+app.include_router(patients_router)
 
 
 @app.get("/")
