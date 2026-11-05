@@ -121,6 +121,9 @@ class TenantResponse(BaseModel):
     status: str
     timezone: str
 
+class TenantStatusUpdateRequest(BaseModel):
+    status: Literal["active", "suspended"]
+
 
 class UploadCreateRequest(BaseModel):
     content_type: Literal[
