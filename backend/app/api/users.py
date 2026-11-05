@@ -14,7 +14,7 @@ from app.core.config import settings
 from app.db.dependencies import get_db
 from app.models import PlatformAdmin, Tenant, TenantMembership, User
 from app.schemas.auth import AdminUserCreateRequest, AdminUserResponse, EmailVerifyRequest
-from app.services.otp import generate_otp, otp_hash, normalize_phone
+from app.services.otp import InvalidPhoneNumber, generate_otp, otp_hash, normalize_phone
 from app.services.passwords import hash_password
 
 router = APIRouter(prefix="/v1/admin/users", tags=["user management"])
@@ -85,7 +85,7 @@ def create_user(
         raise HTTPException(status_code=409, detail="The platform owner email is reserved")
     try:
         phone = normalize_phone(payload.phone)
-    except ValueError as exc:
+    except InvalidPhoneNumber as exc:
         raise HTTPException(status_code=422, detail="Enter a valid mobile number with country code") from exc
     if db.scalar(select(User).where(User.username == username)) or db.scalar(select(User).where(User.email == email)):
         raise HTTPException(status_code=409, detail="Username or email already exists")
