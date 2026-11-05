@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from fastapi import HTTPException, Response
 from starlette.requests import Request
@@ -114,17 +115,18 @@ class HospitalUsernameLoginTests(unittest.TestCase):
 
     def test_unknown_username_is_rejected(self) -> None:
         with Session(self.engine) as db:
-            with self.assertRaises(HTTPException) as caught:
-                password_login(
-                    PasswordLoginRequest(
-                        username="unknown.hospital",
-                        password="Hospital-Login-Test-2026",
-                    ),
-                    make_request("/v1/auth/password/login"),
-                    Response(),
-                    None,
-                    db,
-                )
+            with patch("app.api.auth._audit_failure"):
+                with self.assertRaises(HTTPException) as caught:
+                    password_login(
+                        PasswordLoginRequest(
+                            username="unknown.hospital",
+                            password="Hospital-Login-Test-2026",
+                        ),
+                        make_request("/v1/auth/password/login"),
+                        Response(),
+                        None,
+                        db,
+                    )
 
             self.assertEqual(caught.exception.status_code, 401)
 
