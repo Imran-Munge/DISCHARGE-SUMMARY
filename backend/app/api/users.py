@@ -48,9 +48,15 @@ def list_users(
         .join(TenantMembership, TenantMembership.user_id == User.id)
         .join(Tenant, Tenant.id == TenantMembership.tenant_id)
         .where(User.id != identity.user.id, User.username.is_not(None), User.email.is_not(None))
-        .order_by(User.created_at.desc())
+        .order_by(User.created_at.desc(), TenantMembership.status.asc())
     ).all()
-    return [_response(user, membership, tenant) for user, membership, tenant in rows]
+    seen: set[UUID] = set()
+    result = []
+    for user, membership, tenant in rows:
+        if user.id not in seen:
+            seen.add(user.id)
+            result.append(_response(user, membership, tenant))
+    return result
 
 
 @router.post("", response_model=AdminUserResponse, status_code=status.HTTP_201_CREATED)
@@ -167,7 +173,6 @@ def assign_user(
             select(func.count()).select_from(TenantMembership).where(
                 TenantMembership.tenant_id == old_tenant_id,
                 TenantMembership.user_id != user.id,
-                TenantMembership.status.in_(["active", "invited"]),
             )
         )
         if other_members:
