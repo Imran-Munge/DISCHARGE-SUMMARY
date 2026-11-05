@@ -17,7 +17,7 @@ export default function CreateSummaryPage() {
   const [saved, setSaved] = useState(false);
   const selected = patients.find(p => p.id === patient) || null;
   useEffect(() => {
-    fetch(API + "/v1/patients", { credentials: "include" }).then(async response => { if (!response.ok) throw new Error("Sign in to load your patient list."); return response.json(); }).then((rows: Patient[]) => { setPatients(rows); const requested = new URLSearchParams(window.location.search).get("patient_id"); setPatient(rows.some(row => row.id === requested) ? requested! : rows[0]?.id || ""); }).catch(() => setPatients([])).finally(() => setPatientLoading(false));
+    fetch(API + "/v1/patients", { credentials: "include" }).then(async response => { if (response.status === 401) { window.location.assign("/login"); throw new Error("Sign in to continue."); } if (!response.ok) throw new Error("Unable to load your patient list."); return response.json(); }).then((rows: Patient[]) => { setPatients(rows); const requested = new URLSearchParams(window.location.search).get("patient_id"); setPatient(rows.some(row => row.id === requested) ? requested! : rows[0]?.id || ""); }).catch(() => setPatients([])).finally(() => setPatientLoading(false));
   }, []);
   const addFiles = (list: FileList | null, kind: "reports" | "audio") => {
     if (!list) return;
