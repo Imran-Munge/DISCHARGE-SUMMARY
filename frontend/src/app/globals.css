@@ -1301,7 +1301,6 @@ textarea {
   --green-soft: #eaf3eb;
   --green-mid: #6f9677;
   --green-pale: #f0f6f0;
-  --font-ui: var(--font-ui);
   --font-sans: var(--font-ui);
   --sans: var(--font-ui);
   --serif: var(--font-ui);
@@ -1405,7 +1404,7 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
   .create-layout { grid-template-columns:minmax(0,1fr) 270px; }
   .patient-card-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
-@media (max-width: 760px) {
+@media (max-width: 850px) {
   .workspace-header { min-height:68px; padding:10px 16px; gap:10px; flex-wrap:wrap; }
   .workspace-brand .brand-name { font-size:16px; }
   .workspace-nav { order:3; width:100%; justify-content:center; border-top:1px solid #edf2ed; padding-top:7px; }
