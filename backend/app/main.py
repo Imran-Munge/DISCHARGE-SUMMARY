@@ -42,12 +42,22 @@ async def validation_error_handler(_request, exc: RequestValidationError):
     for error in exc.errors():
         location = error.get("loc", ())
         field = str(location[-1]) if location else "request"
+        error_type = str(error.get("type", "invalid"))
+        context = error.get("ctx") or {}
         message = str(error.get("msg", "Invalid value"))
-        if error.get("type") == "missing":
+        if error_type == "missing":
             message = "This field is required."
-        elif error.get("type") in {"string_too_short", "string_too_long", "string_pattern_mismatch", "value_error"}:
-            message = message.removeprefix("Value error, ")
-        errors.append({"field": field, "message": message, "code": str(error.get("type", "invalid"))})
+        elif error_type == "string_too_short":
+            message = f"Must be at least {context.get('min_length', 'the required')} characters."
+        elif error_type == "string_too_long":
+            message = f"Must be no more than {context.get('max_length', 'the allowed')} characters."
+        elif error_type == "string_pattern_mismatch":
+            message = "Use the required format; unsupported characters are not allowed."
+        elif field == "email" and error_type == "value_error":
+            message = "Enter a valid email address."
+        elif error_type in {"string_type", "value_error"}:
+            message = "Enter a valid value."
+        errors.append({"field": field, "message": message, "code": error_type})
     return JSONResponse(status_code=422, content={"detail": errors})
 
 
