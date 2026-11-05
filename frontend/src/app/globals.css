@@ -1619,3 +1619,5 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
   .workspace-detail-memberships > div { grid-template-columns:1fr; }
   .workspace-detail-memberships strong { grid-column:auto; }
 }
+
+.workspace-no-email { color:#9aa69b; font-size:10px; font-style:italic; font-weight:500; }
