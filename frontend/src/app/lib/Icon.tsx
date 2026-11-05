@@ -2,7 +2,7 @@
 
 import type { ReactNode, SVGProps } from "react";
 
-type IconName = "users" | "file-plus" | "arrow-right" | "log-out" | "plus" | "x" | "file-text" | "mic" | "upload" | "chevron-left" | "check" | "shield-check" | "hospital" | "user-round" | "lock" | "mail" | "arrow-up-right" | "pause-circle" | "rotate-ccw" | "trash-2" | "shield-alert" | "refresh-ccw" | "info" | "camera";
+type IconName = "users" | "file-plus" | "arrow-right" | "log-out" | "plus" | "x" | "file-text" | "mic" | "upload" | "chevron-left" | "check" | "shield-check" | "hospital" | "user-round" | "lock" | "mail" | "arrow-up-right" | "pause-circle" | "rotate-ccw" | "trash-2" | "shield-alert" | "refresh-ccw" | "info" | "camera" | "pause" | "play";
 
 const paths: Record<IconName, ReactNode> = {
   users: <><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></>,
@@ -29,6 +29,8 @@ const paths: Record<IconName, ReactNode> = {
   "refresh-ccw": <><path d="M3 12a9 9 0 0 1 15.4-6.4L21 8"/><path d="M21 3v5h-5M21 12a9 9 0 0 1-15.4 6.4L3 16"/><path d="M3 21v-5h5"/></>,
   info: <><circle cx="12" cy="12" r="10"/><path d="M12 16v-4m0-4h.01"/></>,
   camera: <><path d="M14 5 15.5 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h4.5L10 5z"/><circle cx="12" cy="13" r="3"/></>,
+  pause: <><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></>,
+  play: <><polygon points="5 3 19 12 5 21 5 3"/></>,
 };
 
 export function Icon({ name, size = 18, ...props }: { name: IconName; size?: number } & SVGProps<SVGSVGElement>) {

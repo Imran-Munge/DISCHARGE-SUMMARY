@@ -80,6 +80,13 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatAudioDuration(seconds: number | null): string {
+  if (seconds === null || seconds === undefined) return "";
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return mins > 0 ? `${mins}:${secs.toString().padStart(2, "0")}` : `${secs}s`;
+}
+
 function statusText(status: StoredUpload["status"]): string {
   if (status === "clean") return "Scanned and available";
   if (status === "quarantined") return "Received · scan pending";
@@ -170,6 +177,8 @@ function CreateSummaryPageInner() {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recordingChunks = useRef<Blob[]>([]);
+  const audioElementsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
 
   const showSuccessToast = (message: string) => addToast(message, "success");
   const showErrorToast = (message: string) => addToast(message, "error");
@@ -326,15 +335,36 @@ function CreateSummaryPageInner() {
       } else if (file.size === 0) {
         errors.push(`${file.name}: empty files cannot be uploaded.`);
       } else {
-        setQueuedFiles((current) => [...current, { id: crypto.randomUUID(), file, kind, state: "ready", progress: 0 }]);
+        const id = crypto.randomUUID();
+        const previewUrl = createAudioPreview(file);
+        setQueuedFiles((current) => [...current, { id, file, kind, state: "ready", progress: 0, previewUrl }]);
       }
     });
     setNotice(errors.join(" "));
   }
 
+  function createAudioPreview(file: File): string {
+    return URL.createObjectURL(file);
+  }
+
+  function revokeAudioPreview(item: { previewUrl?: string } | null | undefined) {
+    if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
+  }
+
   function discardQueuedLocally(id: string) {
     const item = queuedFilesRef.current.find((queued) => queued.id === id);
-    revokeDocumentPreview(item || {});
+    if (item?.kind === "audio") {
+      revokeAudioPreview(item);
+      // Clean up audio element if exists
+      const audioEl = audioElementsRef.current.get(id);
+      if (audioEl) {
+        audioEl.pause();
+        audioEl.src = "";
+        audioElementsRef.current.delete(id);
+      }
+    } else {
+      revokeDocumentPreview(item || {});
+    }
     setQueuedFiles((current) => removeDocumentSelection(current, id));
     if (item?.uploadId) setStoredUploads((current) => current.filter((upload) => upload.upload_id !== item.uploadId));
   }
@@ -365,6 +395,12 @@ function CreateSummaryPageInner() {
       if (item.state !== "uploaded") await deleteQueuedReservation(item);
       discardQueuedLocally(item.id);
     }
+    // Clean up any remaining audio elements
+    audioElementsRef.current.forEach((audioEl) => {
+      audioEl.pause();
+      audioEl.src = "";
+    });
+    audioElementsRef.current.clear();
   }
 
   async function selectDocument(file: File) {
@@ -450,6 +486,71 @@ function CreateSummaryPageInner() {
     setBusy(false);
   }
 
+  function getAudioElement(id: string, src: string): HTMLAudioElement {
+    let audioEl = audioElementsRef.current.get(id);
+    if (!audioEl) {
+      audioEl = new Audio(src);
+      audioEl.preload = "metadata";
+      audioElementsRef.current.set(id, audioEl);
+    }
+    return audioEl;
+  }
+
+  function handleAudioPlay(itemId: string, src: string) {
+    const audioEl = getAudioElement(itemId, src);
+    if (audioEl.paused) {
+      // Pause any currently playing audio
+      audioElementsRef.current.forEach((el, id) => {
+        if (id !== itemId && !el.paused) {
+          el.pause();
+        }
+      });
+      // Set up event listeners once
+      if (!audioEl.dataset.listenersAdded) {
+        audioEl.addEventListener("ended", () => handleAudioEnded(itemId));
+        audioEl.addEventListener("error", () => handleAudioError(itemId));
+        audioEl.dataset.listenersAdded = "true";
+      }
+      audioEl.play().catch((error) => {
+        setNotice(`Unable to play audio: ${error.message}`);
+        setPlayingAudioId(null);
+      });
+      setPlayingAudioId(itemId);
+    } else {
+      audioEl.pause();
+      setPlayingAudioId(null);
+    }
+  }
+
+  function handleAudioEnded(itemId: string) {
+    const audioEl = audioElementsRef.current.get(itemId);
+    if (audioEl) {
+      audioEl.currentTime = 0;
+    }
+    setPlayingAudioId(null);
+  }
+
+  function handleAudioError(itemId: string) {
+    const audioEl = audioElementsRef.current.get(itemId);
+    if (audioEl) {
+      audioEl.src = "";
+    }
+    audioElementsRef.current.delete(itemId);
+    setNotice("Audio playback failed. The file may be unavailable.");
+    setPlayingAudioId(null);
+  }
+
+  // Clean up audio elements on unmount
+  useEffect(() => {
+    return () => {
+      audioElementsRef.current.forEach((audioEl) => {
+        audioEl.pause();
+        audioEl.src = "";
+      });
+      audioElementsRef.current.clear();
+    };
+  }, []);
+
   async function startRecording() {
     setNotice("");
     try {
@@ -472,7 +573,8 @@ function CreateSummaryPageInner() {
         const blob = new Blob(recordingChunks.current, { type: mimeType });
         const file = new File([blob], `voice-note-${new Date().toISOString().replaceAll(":", "-")}.${extension}`, { type: mimeType });
         if (file.size) {
-          setQueuedFiles((current) => [...current, { id: crypto.randomUUID(), file, kind: "audio", state: "ready", progress: 0 }]);
+          const previewUrl = createAudioPreview(file);
+          setQueuedFiles((current) => [...current, { id: crypto.randomUUID(), file, kind: "audio", state: "ready", progress: 0, previewUrl }]);
         } else {
           setNotice("The recording was empty and was not added.");
         }
@@ -768,32 +870,95 @@ function CreateSummaryPageInner() {
                     <input ref={audioInputRef} className="visually-hidden" type="file" accept=".mp3,.wav,.m4a,.mp4,.webm,.ogg,audio/mpeg,audio/wav,audio/mp4,audio/webm,audio/ogg" multiple onChange={(event) => { addFiles(event.target.files, "audio"); event.target.value = ""; }} />
                   </div>
                   <div className="summary-file-list">
-                    {audioUploads.map((upload) => (
-                      <div className="summary-file-row" key={upload.upload_id}>
-                        <Icon name="mic" size={18} />
-                        <div className="summary-file-main">
-                          <strong>{upload.original_filename}</strong>
-                          <small>{formatSize(upload.expected_bytes)}</small>
+                    {audioUploads.map((upload) => {
+                      const isPlaying = playingAudioId === upload.upload_id;
+                      const downloadUrl = `${API}/v1/tenants/${encounter.tenant_id}/uploads/${upload.upload_id}/download`;
+                      return (
+                        <div className="summary-audio-row" key={upload.upload_id}>
+                          <div className="summary-audio-player">
+                            <div className="audio-player-controls">
+                              <button
+                                type="button"
+                                className="audio-play-button"
+                                onClick={() => handleAudioPlay(upload.upload_id, downloadUrl)}
+                                aria-label={isPlaying ? `Pause ${upload.original_filename}` : `Play ${upload.original_filename}`}
+                                aria-pressed={isPlaying}
+                                disabled={upload.status !== "clean"}
+                              >
+                                <Icon name={isPlaying ? "pause" : "play"} size={18} />
+                              </button>
+                              <span className="audio-player-info">
+                                <strong>{upload.original_filename}</strong>
+                                <small>{formatSize(upload.expected_bytes)}</small>
+                              </span>
+                            </div>
+                            <span className={`summary-file-status ${upload.status}`}>{statusText(upload.status)}</span>
+                            {upload.status !== "clean" && (
+                              <span className="audio-playback-unavailable" title="Audio available after security scan completes">
+                                <Icon name="shield-alert" size={12} />
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <span className={`summary-file-status ${upload.status}`}>{statusText(upload.status)}</span>
-                      </div>
-                    ))}
-                    {audioQueue.map((item) => (
-                      <div className="summary-file-row" key={item.id}>
-                        <Icon name="mic" size={18} />
-                        <div className="summary-file-main">
-                          <strong>{item.file.name}</strong>
-                          <small>{formatSize(item.file.size)}</small>
-                          {item.error && <em>{item.error}</em>}
-                        </div>
-                        <span className={`summary-file-status ${item.state}`}>
-                          {item.state === "failed" ? "Upload failed" : item.state === "uploading" ? `Uploading ${item.progress}%` : "Ready to upload"}
-                        </span>
-                        {item.state !== "uploading" && (
-                          <button className="summary-remove-file" type="button" onClick={() => setQueuedFiles((current) => current.filter((queued) => queued.id !== item.id))}>Remove</button>
-                        )}
-                      </div>
-                    ))}
+                      );
+                    })}
+                    {audioQueue.map((item) => {
+                        const isPlaying = playingAudioId === item.id;
+                        const audioSrc = item.previewUrl;
+                        // Try to get duration from audio element
+                        const getAudioDuration = (): number | null => {
+                          const audioEl = audioElementsRef.current.get(item.id);
+                          return audioEl?.duration ?? null;
+                        };
+                        const duration = getAudioDuration();
+                        return (
+                          <div className="summary-audio-row" key={item.id}>
+                            <div className="summary-audio-player">
+                              {audioSrc && (
+                                <div className="audio-player-controls">
+                                  <button
+                                    type="button"
+                                    className="audio-play-button"
+                                    onClick={() => handleAudioPlay(item.id, audioSrc)}
+                                    aria-label={isPlaying ? `Pause ${item.file.name}` : `Play ${item.file.name}`}
+                                    aria-pressed={isPlaying}
+                                    disabled={item.state === "uploading"}
+                                  >
+                                    <Icon name={isPlaying ? "pause" : "play"} size={18} />
+                                  </button>
+                                  <span className="audio-player-info">
+                                    <strong className="audio-filename-queued" title="Click to preview before upload">
+                                      {item.file.name}
+                                    </strong>
+                                    <div>
+                                      <small>{formatSize(item.file.size)}</small>
+                                      {duration && <span className="audio-audio-duration"> · {formatAudioDuration(duration)}</span>}
+                                      {item.error && <em>{item.error}</em>}
+                                    </div>
+                                  </span>
+                                </div>
+                              )}
+                              <span className={`summary-file-status ${item.state}`}>
+                                {item.state === "failed" ? "Upload failed" : item.state === "uploading" ? `Uploading ${item.progress}%` : "Ready to upload"}
+                              </span>
+                            </div>
+                            {item.state !== "uploading" && (
+                              <button
+                                className="summary-remove-file"
+                                type="button"
+                                onClick={() => {
+                                  // Stop if this audio is playing
+                                  if (playingAudioId === item.id) setPlayingAudioId(null);
+                                  setQueuedFiles((current) => current.filter((queued) => queued.id !== item.id));
+                                }}
+                                aria-label={`Remove ${item.file.name}`}
+                              >
+                                <Icon name="trash-2" size={14} />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
                     {!audioUploads.length && !audioQueue.length && <p className="summary-empty-files">No audio added. That is fine.</p>}
                   </div>
                   {audioQueue.some((item) => item.state !== "uploading") && (

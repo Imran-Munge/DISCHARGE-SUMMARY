@@ -105,3 +105,57 @@ test("failed upload keeps the reservation so retry does not create a duplicate",
   await uploadDocumentFile({ ...options, item: { ...item, uploadId: uploadedId } });
   assert.equal(reservationCount, 1);
 });
+
+test("queued audio files have preview URLs for local playback", () => {
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+  // Check that addFiles creates previewUrl for audio
+  assert.match(page, /const previewUrl = createAudioPreview\(file\);/);
+  // ES6 shorthand property syntax
+  assert.match(page, /previewUrl\s*[,:]/);
+  assert.match(page, /function createAudioPreview\(file: File\): string/);
+});
+
+test("audio playback uses per-file audio elements with cleanup", () => {
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+  // Check audio element management
+  assert.match(page, /audioElementsRef\.current\.forEach/);
+  assert.match(page, /function getAudioElement/);
+  assert.match(page, /function handleAudioPlay/);
+  assert.match(page, /function handleAudioEnded/);
+  assert.match(page, /function handleAudioError/);
+  // Check cleanup on unmount
+  assert.match(page, /audioElementsRef\.current\.forEach\(\(audioEl\) => \{/);
+  assert.match(page, /audioEl\.pause\(\);/);
+  assert.match(page, /audioEl\.src = "";/);
+  assert.match(page, /audioElementsRef\.current\.clear\(\);/);
+});
+
+test("uploaded audio uses authenticated download endpoint", () => {
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+  // Check that uploaded audio uses the private download endpoint
+  assert.match(page, /\/v1\/tenants\/\$\{encounter\.tenant_id\}\/uploads\/\$\{upload\.upload_id\}\/download/);
+});
+
+test("audio player UI has accessible controls", () => {
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+  // Check for accessible play button
+  assert.match(page, /className="audio-play-button"/);
+  assert.match(page, /aria-label=\{isPlaying \? `Pause/);
+  assert.match(page, /aria-pressed=\{isPlaying\}/);
+  assert.match(page, /name=\{isPlaying \? "pause" : "play"\}/);
+  // Check for status badge for unavailable audio
+  assert.match(page, /audio-playback-unavailable/);
+  assert.match(page, /shield-alert/);
+});
+
+test("recorded audio creates a local preview URL for immediate playback", () => {
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+  // Check that browser recorded audio creates a local previewUrl
+  assert.match(page, /recorder\.onstop = \(\) => \{[\s\S]*?const previewUrl = createAudioPreview\(file\);/);
+});
+
+test("audio removal cleans up playback state", () => {
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+  // Check that removing queued audio stops playback
+  assert.match(page, /if \(playingAudioId === item\.id\) setPlayingAudioId\(null\);/);
+});
