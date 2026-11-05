@@ -61,6 +61,8 @@ export default function LoginPage() {
     event.preventDefault(); setBusy(true); setNotice("");
     try {
       await authApi.passwordLogin(username.trim(), password);
+      setPassword("");
+      setUsername("");
       window.location.assign("/patients");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Username or password is incorrect.");
@@ -81,7 +83,7 @@ export default function LoginPage() {
       <section className="role-auth-card">
         <p className="eyebrow">CLINICAL DOCUMENTATION, REIMAGINED</p>
         <h1>{choice === "choose" ? <>One workspace.<br/><em>Two ways in.</em></> : choice === "admin" ? <>Welcome, <em>Admin.</em></> : <>Welcome <em>back.</em></>}</h1>
-        <p className="role-auth-copy">{choice === "choose" ? "Choose how you would like to access Discharge Summary." : choice === "admin" ? "Sign in with the authorised platform-owner Google account." : "Sign in to your personal patient workspace."}</p>
+        <p className="role-auth-copy">{choice === "choose" ? "Choose how you would like to access Discharge Summary." : choice === "admin" ? "Sign in with the authorised platform-owner Google account." : "Sign in with your individual account to access your hospital workspace."}</p>
         {choice === "choose" ? (
           <div className="role-choice-grid">
             <button className="role-choice-pill role-choice-primary" onClick={() => { setChoice("admin"); setNotice(""); }}><span className="role-choice-icon">✳</span><strong>Admin</strong><small>Manage users and access</small><span className="role-choice-arrow">↗</span></button>
@@ -95,7 +97,7 @@ export default function LoginPage() {
         ) : (
           <form className="auth-form role-user-form" onSubmit={signIn}>
             <label className="auth-field">Username<input required autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)} placeholder="Your username"/></label>
-            <label className="auth-field">Password<input required type="password" autoComplete="current-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Your password"/></label>
+            <label className="auth-field">Password<input required type="password" autoComplete="current-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Your password" autoCapitalize="none" spellCheck={false}/></label>
             <button className="auth-submit" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"} <span>↗</span></button><div className="auth-form-meta"><Link href="/forgot-password">Forgot password?</Link></div>
           </form>
         )}
