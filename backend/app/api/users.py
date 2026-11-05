@@ -160,7 +160,7 @@ def resend_verification(
     if user is None or user.email_verified or user.status == "disabled":
         raise HTTPException(status_code=404, detail="Pending user not found")
     now = datetime.now(timezone.utc)
-    if user.email_verification_expires_at and user.email_verification_expires_at > now - timedelta(seconds=60):
+    if user.email_verification_expires_at and user.email_verification_expires_at > now + timedelta(minutes=9):
         raise HTTPException(status_code=429, detail="Please wait before requesting another verification code")
     code = generate_otp()
     user.email_verification_hash = otp_hash(code)
