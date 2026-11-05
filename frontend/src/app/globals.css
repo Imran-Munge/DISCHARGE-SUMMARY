@@ -1553,3 +1553,69 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
 @media (prefers-reduced-motion:reduce) {
   .admin-confirm-backdrop, .admin-confirm-dialog { animation:none; }
 }
+
+
+/* Platform admin workspace user directory */
+.workspace-directory-card { margin-top:22px; }
+.workspace-directory-heading { align-items:center; }
+.workspace-user-stats { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:10px; margin:22px 0; }
+.workspace-user-stats > div { display:flex; flex-direction:column; gap:8px; min-width:0; padding:14px; border:1px solid #e1ebe1; border-radius:11px; background:#f8fbf7; }
+.workspace-user-stats span { color:#718174; font-size:10px; line-height:1.35; }
+.workspace-user-stats strong { color:#244b30; font-size:23px; letter-spacing:-.04em; }
+.workspace-user-filters { display:grid; grid-template-columns:minmax(220px,1.5fr) repeat(3,minmax(145px,1fr)); gap:9px; margin:20px 0 14px; }
+.workspace-user-filters select, .workspace-user-search { min-width:0; min-height:42px; border:1px solid #dce7dc; border-radius:9px; background:#fff; color:#45634b; font-size:11px; }
+.workspace-user-filters select { padding:0 10px; }
+.workspace-user-search { display:flex; align-items:center; gap:8px; padding:0 11px; color:#78907a; }
+.workspace-user-search input { width:100%; min-width:0; height:38px; border:0!important; outline:0!important; box-shadow:none!important; color:#294b35; font-size:12px; }
+.workspace-user-search input::placeholder { color:#98a69a; }
+.workspace-user-table-wrap { width:100%; overflow-x:auto; border:1px solid #e2ebe2; border-radius:11px; }
+.workspace-user-table { width:100%; min-width:850px; border-collapse:collapse; text-align:left; }
+.workspace-user-table th { padding:12px 13px; background:#f5f9f4; color:#718174; font-size:10px; font-weight:650; white-space:nowrap; }
+.workspace-user-table td { padding:14px 13px; border-top:1px solid #edf2ec; color:#526657; font-size:11px; vertical-align:top; }
+.workspace-user-table td:first-child strong { display:block; color:#294b35; font-size:12px; }
+.workspace-user-id { display:block; margin-top:4px; color:#a0ada1; font-size:9px; font-family:ui-monospace,monospace; }
+.workspace-user-email { color:#315b3d!important; font-weight:600; }
+.workspace-membership-list { display:flex; flex-direction:column; gap:7px; min-width:180px; }
+.workspace-membership { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:3px 8px; padding:7px 8px; border:1px solid #e7eee6; border-radius:8px; background:#fbfdfb; }
+.workspace-membership strong { overflow:hidden; color:#355b3d; font-size:10px; text-overflow:ellipsis; white-space:nowrap; }
+.workspace-membership > span:not(.workspace-status-dot) { grid-column:1; color:#849286; font-size:9px; text-transform:capitalize; }
+.workspace-status-dot { grid-column:2; grid-row:1 / span 2; align-self:center; padding:3px 6px; border-radius:20px; background:#edf4ed; color:#55745a; font-size:8px; text-transform:capitalize; white-space:nowrap; }
+.workspace-status-dot.suspended { background:#f7efec; color:#98645c; }
+.workspace-status-dot.pending { background:#f5f3e9; color:#8a7a45; }
+.workspace-account-badge { display:inline-flex; padding:5px 8px; border-radius:20px; background:#edf4ed; color:#55745a; font-size:9px; text-transform:capitalize; white-space:nowrap; }
+.workspace-account-badge.disabled { background:#f8edeb; color:#9a5a52; }
+.workspace-account-badge.invited { background:#f5f3e9; color:#8a7a45; }
+.workspace-user-view { padding:6px 9px; border:1px solid #dce8dc; border-radius:7px; background:#fff; color:#356544; font-size:10px; font-weight:650; }
+.workspace-user-view:hover { background:#edf5ee; border-color:#b8d1bb; }
+.workspace-directory-footer { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:13px 2px 0; color:#819083; font-size:10px; }
+.workspace-directory-footer > div { display:flex; align-items:center; gap:9px; }
+.workspace-directory-footer button { min-height:32px; padding:0 10px; font-size:10px; }
+.workspace-directory-footer button:disabled { opacity:.45; cursor:not-allowed; }
+.workspace-directory-empty { padding:22px 12px; color:#819083; font-size:12px; text-align:center; }
+.workspace-directory-error { margin:10px 0; }
+.workspace-user-detail { max-height:min(82vh,720px); overflow:auto; }
+.workspace-detail-email { margin:0 0 18px!important; color:#426b4a!important; font-weight:600; }
+.workspace-detail-meta { display:grid; grid-template-columns:130px 1fr; gap:9px 12px; padding:14px; border:1px solid #e5ede4; border-radius:10px; background:#f8fbf7; font-size:11px; }
+.workspace-detail-meta span { color:#819083; }
+.workspace-detail-meta strong { color:#355b3d; font-weight:650; }
+.workspace-user-detail h3 { margin:22px 0 10px; color:#355b3d; font-size:13px; }
+.workspace-detail-memberships { display:flex; flex-direction:column; gap:8px; }
+.workspace-detail-memberships > div { display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; padding:12px; border:1px solid #e5ede4; border-radius:9px; background:#fff; font-size:10px; }
+.workspace-detail-memberships strong { grid-column:1 / -1; color:#294b35; font-size:12px; }
+.workspace-detail-memberships span { color:#718174; text-transform:capitalize; }
+@media (max-width:1050px) {
+  .workspace-user-stats { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .workspace-user-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (max-width:600px) {
+  .workspace-user-stats { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .workspace-user-stats > div { padding:11px; }
+  .workspace-user-stats strong { font-size:20px; }
+  .workspace-user-filters { grid-template-columns:1fr; }
+  .workspace-directory-footer { align-items:flex-start; flex-direction:column; }
+  .workspace-directory-footer > div { width:100%; justify-content:space-between; }
+  .workspace-detail-meta { grid-template-columns:1fr; gap:4px; }
+  .workspace-detail-meta strong { margin-bottom:8px; }
+  .workspace-detail-memberships > div { grid-template-columns:1fr; }
+  .workspace-detail-memberships strong { grid-column:auto; }
+}
