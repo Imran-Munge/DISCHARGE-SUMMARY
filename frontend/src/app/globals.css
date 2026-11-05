@@ -1463,3 +1463,39 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior:auto !important; transition-duration:.01ms !important; animation-duration:.01ms !important; }
 }
+
+/* Keep every status and accent inside the green palette */
+.stat-icon.sand, .stat-icon.peach, .amber-symbol, .blue-symbol, .review-symbol { background:#eaf2eb; color:#426b4a; }
+.count-pill { border-color:#d8e7d9; background:#edf5ee; color:#416c49; }
+.review-tags span { background:#edf4ed; color:#55745a; }
+.status-badge.amber, .status-badge.slate { background:#edf4ed; color:#527257; }
+.status-badge.amber i, .status-badge.slate i { background:#739a78; }
+.role-choice-pill:not(.role-choice-primary) { border-color:#dce9dd; background:#f1f7f1; color:#294b35; }
+.role-choice-pill:not(.role-choice-primary):hover { background:#fff; border-color:#a9c9ad; }
+.role-choice-primary { background:#24533a; border-color:#24533a; }
+.role-choice-primary:hover { background:#173e2a; }
+.role-auth-card, .auth-card { border-color:#dce8dd; box-shadow:0 18px 55px rgba(28,66,39,.09); }
+.role-auth-card h1 em, .management-intro h1 em { color:#5e8967; }
+.role-choice-pill, .role-auth-panel { border-radius:14px; }
+.role-back { align-items:center; gap:7px; min-height:40px; padding:8px 12px; border:1px solid #d6e4d7; border-radius:9px; background:#fff; color:#315d3d; }
+.role-back:hover { background:#edf5ee; }
+.recovery-back-link { display:inline-flex; align-items:center; gap:6px; margin-top:18px; color:#315d3d; font-size:13px; font-weight:650; }
+.recovery-back-link:hover { color:#173e2a; }
+.admin-user-row strong { display:flex; align-items:center; gap:8px; }
+.admin-user-status { display:inline-flex; align-items:center; justify-content:center; gap:5px; }
+.management-header .brand { padding:0; }
+.management-back { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:40px; padding:0 13px; border:1px solid #d7e4d8; border-radius:9px; background:#fff; color:#315b3c; box-shadow:0 2px 0 rgba(36,83,58,.06); }
+.management-back:hover { background:#edf5ee; }
+.management-icon { display:grid; place-items:center; width:42px; height:42px; }
+@media (max-width: 600px) {
+  .role-auth-card { width:calc(100% - 28px); margin:22px auto; padding:24px 18px; }
+  .role-auth-card h1 { font-size:clamp(34px,10vw,48px); }
+  .role-auth-copy { font-size:14px; margin-bottom:24px; }
+  .role-auth-foot { margin-top:24px; }
+  .management-header { padding:14px 16px; }
+  .management-content { width:calc(100% - 28px); padding:28px 0; }
+  .management-intro h1 { font-size:36px; }
+  .management-card { padding:18px; }
+  .admin-user-row { align-items:flex-start; }
+  .admin-user-status { min-width:0; }
+}
