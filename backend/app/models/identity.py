@@ -7,11 +7,13 @@ from uuid import UUID, uuid4
 from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     JSON,
     DateTime,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
     event,
@@ -296,6 +298,7 @@ class Patient(UUIDPrimaryKey, Timestamped, Base):
     __table_args__ = (
         Index("ix_patients_owner_created", "owner_user_id", "created_at"),
         Index("ix_patients_tenant", "tenant_id"),
+        UniqueConstraint("tenant_id", "id", name="uq_patients_tenant_id"),
     )
 
     tenant_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
@@ -304,3 +307,69 @@ class Patient(UUIDPrimaryKey, Timestamped, Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     phone: Mapped[str] = mapped_column(String(32), nullable=False)
     email: Mapped[str | None] = mapped_column(String(320))
+
+
+class Encounter(UUIDPrimaryKey, Timestamped, Base):
+    __tablename__ = "encounters"
+    __table_args__ = (
+        CheckConstraint("status IN ('draft', 'in_progress', 'completed', 'cancelled')", name="ck_encounters_status"),
+        UniqueConstraint("tenant_id", "id", name="uq_encounters_tenant_id"),
+        UniqueConstraint("tenant_id", "encounter_number", name="uq_encounters_tenant_number"),
+        UniqueConstraint("tenant_id", "patient_id", "id", name="uq_encounters_tenant_patient_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "patient_id"],
+            ["patients.tenant_id", "patients.id"],
+            name="fk_encounters_patient_tenant",
+            ondelete="CASCADE",
+        ),
+        Index("ix_encounters_tenant_patient_created", "tenant_id", "patient_id", "created_at"),
+        Index("ix_encounters_created_by", "created_by_user_id"),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    patient_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    encounter_number: Mapped[str] = mapped_column(String(32), nullable=False)
+    admission_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    discharge_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    department: Mapped[str | None] = mapped_column(String(160))
+    ward: Mapped[str | None] = mapped_column(String(160))
+    bed_number: Mapped[str | None] = mapped_column(String(32))
+    attending_doctor_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"))
+    discharge_type: Mapped[str | None] = mapped_column(String(32))
+    discharge_condition: Mapped[str | None] = mapped_column(String(160))
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft", server_default="draft")
+    created_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    summary: Mapped["DischargeSummary | None"] = relationship(back_populates="encounter", cascade="all, delete-orphan", uselist=False)
+
+class DischargeSummary(UUIDPrimaryKey, Timestamped, Base):
+    __tablename__ = "discharge_summaries"
+    __table_args__ = (
+        CheckConstraint("template_type IN ('standard', 'medicine', 'surgical', 'obstetrics')", name="ck_discharge_summaries_template"),
+        CheckConstraint("status IN ('draft', 'in_review', 'approved')", name="ck_discharge_summaries_status"),
+        UniqueConstraint("encounter_id", name="uq_discharge_summaries_encounter"),
+        UniqueConstraint("tenant_id", "id", name="uq_discharge_summaries_tenant_id"),
+        Index("ix_discharge_summaries_tenant_patient", "tenant_id", "patient_id"),
+        Index("ix_discharge_summaries_updated", "tenant_id", "updated_at"),
+        ForeignKeyConstraint(
+            ["tenant_id", "patient_id"],
+            ["patients.tenant_id", "patients.id"],
+            name="fk_discharge_summaries_patient_tenant",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "patient_id", "encounter_id"],
+            ["encounters.tenant_id", "encounters.patient_id", "encounters.id"],
+            name="fk_discharge_summaries_encounter_relationship",
+            ondelete="CASCADE",
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    patient_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    encounter_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    template_type: Mapped[str] = mapped_column(String(32), nullable=False, default="standard", server_default="standard")
+    clinical_notes: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft", server_default="draft")
+    created_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    updated_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    encounter: Mapped[Encounter] = relationship(back_populates="summary")
