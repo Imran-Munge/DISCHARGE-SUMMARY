@@ -4,7 +4,7 @@ import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
-type AdminUser = { user_id: string; username: string; email: string; phone: string; status: string; email_verified: boolean; verification_code?: string };
+type AdminUser = { user_id: string; username: string; email: string; phone: string; status: string; email_verified: boolean; verification_code?: string; email_sent?: boolean };
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(API + path, { ...init, credentials: "include", headers: { "Content-Type": "application/json", ...(init.headers || {}) } });
