@@ -1,10 +1,10 @@
 "use client";
 
-import type { SVGProps } from "react";
+import type { ReactNode, SVGProps } from "react";
 
 type IconName = "users" | "file-plus" | "arrow-right" | "log-out" | "plus" | "x" | "file-text" | "mic" | "upload" | "chevron-left" | "check" | "shield-check" | "hospital" | "user-round" | "lock" | "mail" | "arrow-up-right";
 
-const paths: Record<IconName, React.ReactNode> = {
+const paths: Record<IconName, ReactNode> = {
   users: <><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></>,
   "file-plus": <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M12 18v-6m-3 3h6"/></>,
   "arrow-right": <><path d="M5 12h14M12 5l7 7-7 7"/></>,
