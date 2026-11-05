@@ -69,7 +69,14 @@ class Settings(BaseSettings):
 
     @property
     def frontend_origins(self) -> tuple[str, ...]:
-        return self._csv_values(self.FRONTEND_ORIGINS)
+        origins = list(self._csv_values(self.FRONTEND_ORIGINS))
+        # Local development commonly switches between localhost and 127.0.0.1.
+        # Treat both loopback names as trusted only outside production.
+        if self.APP_ENV.lower() in {"development", "test"}:
+            for origin in ("http://localhost:3000", "http://127.0.0.1:3000"):
+                if origin not in origins:
+                    origins.append(origin)
+        return tuple(origins)
 
 
 
