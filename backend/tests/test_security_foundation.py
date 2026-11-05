@@ -181,14 +181,14 @@ class SecurityFoundationTests(unittest.TestCase):
 
     def test_invitation_pin_sets_staff_password_and_is_single_use(self):
         with Session(self.engine) as session:
-            inviter = User(email="admin@example.invalid", status="active")
+            inviter = User(email="admin@example.com", status="active")
             tenant = Tenant(name="PIN Onboarding Hospital", status="active")
             session.add_all([inviter, tenant])
             session.flush()
             now = datetime.now(timezone.utc)
             invitation = TenantInvitation(
                 tenant_id=tenant.id,
-                email="doctor@example.invalid",
+                email="doctor@example.com",
                 role="doctor",
                 token_hash=token_digest("unused-high-entropy-token"),
                 setup_pin_hash=otp_hash("123456"),
@@ -209,22 +209,22 @@ class SecurityFoundationTests(unittest.TestCase):
             request = Request(scope)
             response = Response()
             result = accept_email_invitation(
-                InvitationAcceptRequest(email="doctor@example.invalid", pin="123456", password="strong-password-123"),
+                InvitationAcceptRequest(email="doctor@example.com", pin="123456", password="strong-password-123"),
                 request,
                 response,
                 None,
                 session,
             )
-            self.assertEqual(result.user.email, "doctor@example.invalid")
+            self.assertEqual(result.user.email, "doctor@example.com")
             self.assertTrue(response.headers.get("set-cookie"))
             self.assertIsNotNone(invitation.accepted_at)
             self.assertIsNotNone(invitation.setup_pin_consumed_at)
             self.assertEqual(session.query(TenantMembership).filter_by(tenant_id=tenant.id, role="doctor").count(), 1)
-            self.assertIsNotNone(session.query(User).filter_by(email="doctor@example.invalid").one().password_hash)
+            self.assertIsNotNone(session.query(User).filter_by(email="doctor@example.com").one().password_hash)
 
             with self.assertRaises(HTTPException) as caught:
                 accept_email_invitation(
-                    InvitationAcceptRequest(email="doctor@example.invalid", pin="123456", password="strong-password-123"),
+                    InvitationAcceptRequest(email="doctor@example.com", pin="123456", password="strong-password-123"),
                     request,
                     Response(),
                     None,
