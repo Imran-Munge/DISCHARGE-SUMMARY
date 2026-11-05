@@ -58,7 +58,7 @@ class AdminManagedAccountTests(unittest.TestCase):
                     tenant_id=tenant.id,
                     username="dr.rahul",
                     password=raw_password,
-                    email="doctor@example.invalid",
+                    email="doctor@example.com",
                     phone="+919876543210",
                     role="doctor",
                 ),
