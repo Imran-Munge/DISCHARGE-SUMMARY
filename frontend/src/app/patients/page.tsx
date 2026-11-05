@@ -33,8 +33,14 @@ export default function PatientsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: form.name.trim(), phone: form.phone.trim(), email: form.email.trim() || null }),
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(await apiErrorMessage(response, "Patient could not be created."));
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        const message = await apiErrorMessage(response, "Patient could not be created.");
+        throw new Error(message);
+      }
+      if (!data || typeof data.id !== "string") {
+        throw new Error("The server returned an unexpected response. Please refresh and try again.");
+      }
       setPatients(current => [data, ...current]);
       setForm({ name: "", phone: "", email: "" }); setAdding(false);
     } catch (error) { setNotice(error instanceof Error ? error.message : "Could not add patient."); }
