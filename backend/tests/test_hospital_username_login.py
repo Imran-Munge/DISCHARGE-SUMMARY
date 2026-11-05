@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.api.auth import password_login
 from app.api.tenants import create_tenant, update_tenant_status
-from app.core.authz import AuthenticatedUser
+from app.core.authz import AuthenticatedUser, require_tenant_membership
 from app.db.base import Base
 from app.models import AuditEvent, AuthSession, PlatformAdmin, Tenant, TenantMembership, User
 from app.schemas.auth import PasswordLoginRequest, TenantCreateRequest, TenantStatusUpdateRequest
@@ -144,6 +144,9 @@ class HospitalUsernameLoginTests(unittest.TestCase):
                 db.query(AuditEvent).filter_by(action="tenant.suspended", resource_id=tenant.id).count(),
                 1,
             )
+            with self.assertRaises(HTTPException) as blocked:
+                require_tenant_membership(db, admin_identity, tenant.id)
+            self.assertEqual(blocked.exception.status_code, 404)
 
             restored = update_tenant_status(
                 tenant.id,
