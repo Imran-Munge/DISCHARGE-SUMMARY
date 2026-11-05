@@ -1,23 +1,24 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 
-const demoPatients = [
-  { id: "SH-2026-0241", name: "Rohan Mehta", detail: "54 years · Male · Bed 12 · General Medicine" },
-  { id: "SH-2026-0238", name: "Ananya Rao", detail: "61 years · Female · Bed 07 · Endocrinology" },
-  { id: "SH-2026-0244", name: "Karan Shah", detail: "46 years · Male · Bed 21 · Cardiology" },
-  { id: "SH-2026-0246", name: "Meera Iyer", detail: "32 years · Female · Bed 09 · Obstetrics" },
-];
+type Patient = { id: string; patient_code: string; name: string; phone: string; email: string | null; created_at: string };
+const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
 export default function CreateSummaryPage() {
-  const [patient, setPatient] = useState(demoPatients[0].id);
+  const [patients, setPatients] = useState<Patient[]>([]);
+  const [patient, setPatient] = useState("");
+  const [patientLoading, setPatientLoading] = useState(true);
   const [template, setTemplate] = useState("Standard hospital discharge");
   const [notes, setNotes] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [audio, setAudio] = useState<File[]>([]);
   const [saved, setSaved] = useState(false);
-  const selected = demoPatients.find(p => p.id === patient) || demoPatients[0];
+  const selected = patients.find(p => p.id === patient) || null;
+  useEffect(() => {
+    fetch(API + "/v1/patients", { credentials: "include" }).then(async response => { if (!response.ok) throw new Error("Sign in to load your patient list."); return response.json(); }).then((rows: Patient[]) => { setPatients(rows); const requested = new URLSearchParams(window.location.search).get("patient_id"); setPatient(rows.some(row => row.id === requested) ? requested! : rows[0]?.id || ""); }).catch(() => setPatients([])).finally(() => setPatientLoading(false));
+  }, []);
   const addFiles = (list: FileList | null, kind: "reports" | "audio") => {
     if (!list) return;
     const items = Array.from(list);
@@ -39,8 +40,7 @@ export default function CreateSummaryPage() {
         <div className="create-layout">
           <section className="panel create-main-panel">
             <div className="create-section-heading"><div><p className="eyebrow">STEP 01</p><h2>Patient & documentation</h2></div><span className="required-note">* Required</span></div>
-            <label className="create-field">Select patient <span>*</span><select value={patient} onChange={e => setPatient(e.target.value)}>{demoPatients.map(p => <option key={p.id} value={p.id}>{p.name} — {p.id}</option>)}</select></label>
-            <div className="selected-patient-card"><div className="patient-initials">{selected.name.split(" ").map(x => x[0]).slice(0,2).join("")}</div><div><strong>{selected.name}</strong><p>{selected.detail}</p><small>{selected.id}</small></div><span className="selected-check">✓</span></div>
+            {patientLoading ? <p>Loading your patients…</p> : patients.length ? <><label className="create-field">Select patient <span>*</span><select value={patient} onChange={e => setPatient(e.target.value)}>{patients.map(p => <option key={p.id} value={p.id}>{p.name} — {p.patient_code}</option>)}</select></label>{selected && <div className="selected-patient-card"><div className="patient-initials">{selected.name.split(" ").map(x => x[0]).slice(0,2).join("")}</div><div><strong>{selected?.name || "No patient selected"}</strong><p>{selected.phone}{selected.email ? " · " + selected.email : ""}</p><small>{selected.patient_code}</small></div><span className="selected-check">✓</span></div>}</> : <div className="intake-feedback">You have no patients yet. <Link href="/patients">Create a patient first ↗</Link></div>}
             <label className="create-field">Discharge summary template <span>*</span><select value={template} onChange={e => setTemplate(e.target.value)}><option>Standard hospital discharge</option><option>Medicine department discharge</option><option>Surgical discharge</option><option>Obstetrics discharge</option></select><small>Hospital templates and custom branding will be managed in Template Settings.</small></label>
             <div className="create-divider"/>
             <div className="upload-section"><div><p className="eyebrow">SOURCE DOCUMENTS</p><h3>Upload reports & records</h3><p>Add investigation reports, prescriptions, progress notes or scanned documents.</p></div><label className="upload-drop"><input type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" onChange={e => addFiles(e.target.files, "reports")}/><span className="upload-symbol">↑</span><strong>Choose files or drag them here</strong><small>PDF, DOCX, JPG or PNG · multiple files supported</small></label>{files.length > 0 && <div className="selected-files">{files.map((f, i) => <div key={f.name + i}><span>▤</span><span>{f.name}<small>{(f.size / 1024 / 1024).toFixed(2)} MB</small></span><button type="button" onClick={() => setFiles(current => current.filter((_, index) => index !== i))}>×</button></div>)}</div>}</div>
@@ -48,10 +48,10 @@ export default function CreateSummaryPage() {
             <div className="upload-section"><div><p className="eyebrow">VOICE NOTES</p><h3>Add an audio recording</h3><p>Attach a clinician&apos;s recorded handover or case notes for later transcription.</p></div><label className="audio-upload"><input type="file" multiple accept="audio/*" onChange={e => addFiles(e.target.files, "audio")}/><span>＋</span><strong>Upload audio recording</strong><small>MP3, WAV, M4A and other audio formats</small></label>{audio.length > 0 && <div className="selected-files">{audio.map((f, i) => <div key={f.name + i}><span>♫</span><span>{f.name}<small>{(f.size / 1024 / 1024).toFixed(2)} MB</small></span><button type="button" onClick={() => setAudio(current => current.filter((_, index) => index !== i))}>×</button></div>)}</div>}</div>
             <div className="create-divider"/>
             <label className="create-field">Additional clinical notes<textarea rows={5} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Add relevant handover notes, clinical course, pending investigations or other context..."/><small>Do not include information that is not verified in the patient&apos;s clinical record.</small></label>
-            <div className="create-actions"><Link href="/patients" className="secondary-button">Cancel</Link><button className="primary-button" onClick={() => setSaved(true)}>Save intake details →</button></div>
+            <div className="create-actions"><Link href="/patients" className="secondary-button">Cancel</Link><button className="primary-button" onClick={() => setSaved(true)} disabled={!selected}>Save intake details →</button></div>
             {saved && <div className="intake-feedback" role="status">Intake details are staged in this browser session. Secure upload, transcription and AI extraction are not connected yet.</div>}
           </section>
-          <aside className="create-aside"><div className="panel safety-panel"><span className="safety-mark">✓</span><h3>Clinical review stays in control</h3><p>Uploaded material will be treated as source evidence. AI-generated content must be checked and approved by an authorized clinician before it becomes a final discharge summary.</p></div><div className="panel intake-overview"><p className="eyebrow">YOUR INTAKE</p><h3>At a glance</h3><div><span>Patient</span><strong>{selected.name}</strong></div><div><span>Template</span><strong>{template}</strong></div><div><span>Report files</span><strong>{files.length}</strong></div><div><span>Audio files</span><strong>{audio.length}</strong></div><div><span>Clinical notes</span><strong>{notes.trim() ? "Added" : "Not added"}</strong></div></div><p className="demo-warning">Demo workflow only. Files and notes are not uploaded to a server or saved to a patient record.</p></aside>
+          <aside className="create-aside"><div className="panel safety-panel"><span className="safety-mark">✓</span><h3>Clinical review stays in control</h3><p>Uploaded material will be treated as source evidence. AI-generated content must be checked and approved by an authorized clinician before it becomes a final discharge summary.</p></div><div className="panel intake-overview"><p className="eyebrow">YOUR INTAKE</p><h3>At a glance</h3><div><span>Patient</span><strong>{selected.name}</strong></div><div><span>Template</span><strong>{template}</strong></div><div><span>Report files</span><strong>{files.length}</strong></div><div><span>Audio files</span><strong>{audio.length}</strong></div><div><span>Clinical notes</span><strong>{notes.trim() ? "Added" : "Not added"}</strong></div></div><p className="demo-warning">Intake is still a staging step. Secure file upload, transcription and summary generation are not yet connected.</p></aside>
         </div>
       </div>
     </main>
