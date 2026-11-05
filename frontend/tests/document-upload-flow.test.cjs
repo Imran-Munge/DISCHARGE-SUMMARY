@@ -136,7 +136,7 @@ test("uploaded audio uses authenticated download endpoint", () => {
   assert.match(page, /\/v1\/tenants\/\$\{encounter\.tenant_id\}\/uploads\/\$\{upload\.upload_id\}\/download/);
 });
 
-test("audio player UI has accessible controls", () => {
+test("audio player UI has accessible controls and red remove action", () => {
   const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
   // Check for accessible play button
   assert.match(page, /className="audio-play-button"/);
@@ -146,6 +146,9 @@ test("audio player UI has accessible controls", () => {
   // Check for status badge for unavailable audio
   assert.match(page, /audio-playback-unavailable/);
   assert.match(page, /shield-alert/);
+  // Check for accessible red remove button
+  assert.match(page, /className="summary-remove-audio"/);
+  assert.match(page, /aria-label=\{`Remove audio: \$\{/);
 });
 
 test("recorded audio creates a local preview URL for immediate playback", () => {
@@ -154,8 +157,47 @@ test("recorded audio creates a local preview URL for immediate playback", () => 
   assert.match(page, /recorder\.onstop = \(\) => \{[\s\S]*?const previewUrl = createAudioPreview\(file\);/);
 });
 
-test("audio removal cleans up playback state", () => {
+test("audio removal presents confirmation dialog before deleting and handles failure safely", () => {
   const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
-  // Check that removing queued audio stops playback
-  assert.match(page, /if \(playingAudioId === item\.id\) setPlayingAudioId\(null\);/);
+  // Check confirmation dialog state & triggers
+  assert.match(page, /openConfirmRemoveAudio/);
+  assert.match(page, /closeConfirmRemoveAudio/);
+  assert.match(page, /confirmRemoveAudio/);
+  // Dialog content assertions
+  assert.match(page, /Remove this audio recording\?/);
+  assert.match(page, /This audio file will be removed from this encounter/);
+  assert.match(page, /Remove audio/);
+  // Error handling assertion
+  assert.match(page, /showErrorToast\(error instanceof Error \? error\.message : "Audio could not be removed\."\)/);
+  // Clean up playback state on confirm deletion
+  assert.match(page, /if \(playingAudioId === confirmAudioId\) setPlayingAudioId\(null\);/);
+});
+
+test("trash button opens confirmation dialog and confirm removes item for both queued and uploaded audio", () => {
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+  // Check trash button wired to openConfirmRemoveAudio for uploaded audio
+  assert.match(page, /audioUploads\.map\(\(upload\) => \{[\s\S]*?onClick=\{\(\) => openConfirmRemoveAudio\(upload\.upload_id, "uploaded"\)\}/);
+  // Check trash button wired for queued audio
+  assert.match(page, /audioQueue\.map\(\(item\) => \{[\s\S]*?onClick=\{\(\) => openConfirmRemoveAudio\(item\.id, "queued"\)\}/);
+  // Dialog shows filename for both types (ternary: queued ? queuedFiles.find : audioUploads.find)
+  assert.match(page, /confirmAudioType === "queued"[\s\S]*?queuedFiles\.find\(\(q\) => q\.id === confirmAudioId\)\?\.file\.name/);
+  assert.match(page, /audioUploads\.find\(\(u\) => u\.upload_id === confirmAudioId\)\?\.original_filename/);
+  // Confirmation removes queued via deleteQueuedReservation + discardQueuedLocally
+  assert.match(page, /confirmAudioType === "queued"[\s\S]*?await deleteQueuedReservation\(item\)[\s\S]*?discardQueuedLocally\(confirmAudioId\)/);
+  // Confirmation removes uploaded via requestNoContent + storedUploads filter + audioElements cleanup
+  assert.match(page, /requestNoContent\(`\/v1\/tenants\/\$\{encounter\.tenant_id\}\/uploads\/\$\{confirmAudioId\}`/);
+  assert.match(page, /audioElementsRef\.current\.delete\(confirmAudioId\)/);
+  assert.match(page, /setStoredUploads\(\(current\) => current\.filter\(\(upload\) => upload\.upload_id !== confirmAudioId\)\)/);
+});
+
+test("audio row CSS defines readable typography, increased padding, and 44px touch targets", () => {
+  const css = fs.readFileSync(path.join(__dirname, "../src/app/globals.css"), "utf8");
+  assert.match(css, /\.summary-audio-row\s*\{[^}]*padding:\s*16px 18px;/);
+  assert.match(css, /\.audio-play-button\s*\{[^}]*width:\s*44px;\s*height:\s*44px;/);
+  assert.match(css, /\.summary-remove-audio\s*\{[^}]*width:\s*44px;\s*height:\s*44px;/);
+  assert.match(css, /\.summary-remove-audio\s*\{[^}]*background:\s*#fff5f3;/);
+  assert.match(css, /\.summary-remove-audio\s*\{[^}]*color:\s*#b53a2e;/);
+  assert.match(css, /\.audio-player-info strong\s*\{[^}]*font-size:\s*15px;/);
+  assert.match(css, /\.audio-player-meta small\s*\{[^}]*font-size:\s*13px;/);
+  assert.match(css, /\.summary-file-status\s*\{[^}]*font-size:\s*13px;/);
 });

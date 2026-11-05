@@ -183,6 +183,54 @@ function CreateSummaryPageInner() {
   const showSuccessToast = (message: string) => addToast(message, "success");
   const showErrorToast = (message: string) => addToast(message, "error");
 
+  // Audio deletion confirmation state
+  const [confirmAudioId, setConfirmAudioId] = useState<string | null>(null);
+  const [confirmAudioType, setConfirmAudioType] = useState<"queued" | "uploaded" | null>(null);
+  const [deletingAudioId, setDeletingAudioId] = useState<string | null>(null);
+
+  function openConfirmRemoveAudio(id: string, type: "queued" | "uploaded") {
+    if (busy) return;
+    setConfirmAudioId(id);
+    setConfirmAudioType(type);
+  }
+
+  function closeConfirmRemoveAudio() {
+    if (deletingAudioId) return;
+    setConfirmAudioId(null);
+    setConfirmAudioType(null);
+  }
+
+  async function confirmRemoveAudio() {
+    if (!confirmAudioId || !confirmAudioType || deletingAudioId || !encounter) return;
+    setDeletingAudioId(confirmAudioId);
+    try {
+      if (confirmAudioType === "queued") {
+        const item = queuedFilesRef.current.find((queued) => queued.id === confirmAudioId);
+        if (item) {
+          await deleteQueuedReservation(item);
+          discardQueuedLocally(confirmAudioId);
+          showSuccessToast("Audio recording removed successfully");
+        }
+      } else {
+        await requestNoContent(`/v1/tenants/${encounter.tenant_id}/uploads/${confirmAudioId}`, { method: "DELETE" });
+        if (playingAudioId === confirmAudioId) setPlayingAudioId(null);
+        const audioEl = audioElementsRef.current.get(confirmAudioId);
+        if (audioEl) {
+          audioEl.pause();
+          audioEl.src = "";
+          audioElementsRef.current.delete(confirmAudioId);
+        }
+        setStoredUploads((current) => current.filter((upload) => upload.upload_id !== confirmAudioId));
+        showSuccessToast("Audio recording removed successfully");
+      }
+      closeConfirmRemoveAudio();
+    } catch (error) {
+      showErrorToast(error instanceof Error ? error.message : "Audio could not be removed.");
+    } finally {
+      setDeletingAudioId(null);
+    }
+  }
+
   const selectedPatient = patients.find((patient) => patient.id === patientId) || null;
   const documents = storedUploads.filter((upload) => !upload.content_type.startsWith("audio/"));
   const audioUploads = storedUploads.filter((upload) => upload.content_type.startsWith("audio/"));
@@ -885,80 +933,84 @@ function CreateSummaryPageInner() {
                                 aria-pressed={isPlaying}
                                 disabled={upload.status !== "clean"}
                               >
-                                <Icon name={isPlaying ? "pause" : "play"} size={18} />
+                                <Icon name={isPlaying ? "pause" : "play"} size={20} />
                               </button>
                               <span className="audio-player-info">
                                 <strong>{upload.original_filename}</strong>
-                                <small>{formatSize(upload.expected_bytes)}</small>
+                                <span className="audio-player-meta">
+                                  <small>{formatSize(upload.expected_bytes)}</small>
+                                </span>
                               </span>
                             </div>
                             <span className={`summary-file-status ${upload.status}`}>{statusText(upload.status)}</span>
                             {upload.status !== "clean" && (
                               <span className="audio-playback-unavailable" title="Audio available after security scan completes">
-                                <Icon name="shield-alert" size={12} />
+                                <Icon name="shield-alert" size={16} />
                               </span>
                             )}
+                            <button
+                              type="button"
+                              className="summary-remove-audio"
+                              onClick={() => openConfirmRemoveAudio(upload.upload_id, "uploaded")}
+                              aria-label={`Remove audio: ${upload.original_filename}`}
+                              disabled={busy || deletingAudioId !== null}
+                            >
+                              <Icon name="trash-2" size={18} />
+                            </button>
                           </div>
                         </div>
                       );
                     })}
                     {audioQueue.map((item) => {
-                        const isPlaying = playingAudioId === item.id;
-                        const audioSrc = item.previewUrl;
-                        // Try to get duration from audio element
-                        const getAudioDuration = (): number | null => {
-                          const audioEl = audioElementsRef.current.get(item.id);
-                          return audioEl?.duration ?? null;
-                        };
-                        const duration = getAudioDuration();
-                        return (
-                          <div className="summary-audio-row" key={item.id}>
-                            <div className="summary-audio-player">
-                              {audioSrc && (
-                                <div className="audio-player-controls">
-                                  <button
-                                    type="button"
-                                    className="audio-play-button"
-                                    onClick={() => handleAudioPlay(item.id, audioSrc)}
-                                    aria-label={isPlaying ? `Pause ${item.file.name}` : `Play ${item.file.name}`}
-                                    aria-pressed={isPlaying}
-                                    disabled={item.state === "uploading"}
-                                  >
-                                    <Icon name={isPlaying ? "pause" : "play"} size={18} />
-                                  </button>
-                                  <span className="audio-player-info">
-                                    <strong className="audio-filename-queued" title="Click to preview before upload">
-                                      {item.file.name}
-                                    </strong>
-                                    <div>
-                                      <small>{formatSize(item.file.size)}</small>
-                                      {duration && <span className="audio-audio-duration"> · {formatAudioDuration(duration)}</span>}
-                                      {item.error && <em>{item.error}</em>}
-                                    </div>
+                      const isPlaying = playingAudioId === item.id;
+                      const audioSrc = item.previewUrl;
+                      const audioEl = audioElementsRef.current.get(item.id);
+                      const duration = audioEl?.duration ?? null;
+                      return (
+                        <div className="summary-audio-row" key={item.id}>
+                          <div className="summary-audio-player">
+                            {audioSrc && (
+                              <div className="audio-player-controls">
+                                <button
+                                  type="button"
+                                  className="audio-play-button"
+                                  onClick={() => handleAudioPlay(item.id, audioSrc)}
+                                  aria-label={isPlaying ? `Pause ${item.file.name}` : `Play ${item.file.name}`}
+                                  aria-pressed={isPlaying}
+                                  disabled={item.state === "uploading"}
+                                >
+                                  <Icon name={isPlaying ? "pause" : "play"} size={20} />
+                                </button>
+                                <span className="audio-player-info">
+                                  <strong className="audio-filename-queued" title="Click to preview before upload">
+                                    {item.file.name}
+                                  </strong>
+                                  <span className="audio-player-meta">
+                                    <small>{formatSize(item.file.size)}</small>
+                                    {duration && <span className="audio-audio-duration"> · {formatAudioDuration(duration)}</span>}
+                                    {item.error && <em>{item.error}</em>}
                                   </span>
-                                </div>
-                              )}
-                              <span className={`summary-file-status ${item.state}`}>
-                                {item.state === "failed" ? "Upload failed" : item.state === "uploading" ? `Uploading ${item.progress}%` : "Ready to upload"}
-                              </span>
-                            </div>
-                            {item.state !== "uploading" && (
-                              <button
-                                className="summary-remove-file"
-                                type="button"
-                                onClick={() => {
-                                  // Stop if this audio is playing
-                                  if (playingAudioId === item.id) setPlayingAudioId(null);
-                                  setQueuedFiles((current) => current.filter((queued) => queued.id !== item.id));
-                                }}
-                                aria-label={`Remove ${item.file.name}`}
-                              >
-                                <Icon name="trash-2" size={14} />
-                              </button>
+                                </span>
+                              </div>
                             )}
+                            <span className={`summary-file-status ${item.state}`}>
+                              {item.state === "failed" ? "Upload failed" : item.state === "uploading" ? `Uploading ${item.progress}%` : "Ready to upload"}
+                            </span>
                           </div>
-                        );
-                      })}
+                          {item.state !== "uploading" && (
+                            <button
+                              type="button"
+                              className="summary-remove-audio"
+                              onClick={() => openConfirmRemoveAudio(item.id, "queued")}
+                              aria-label={`Remove audio: ${item.file.name}`}
+                              disabled={busy || deletingAudioId !== null}
+                            >
+                              <Icon name="trash-2" size={18} />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
                     {!audioUploads.length && !audioQueue.length && <p className="summary-empty-files">No audio added. That is fine.</p>}
                   </div>
                   {audioQueue.some((item) => item.state !== "uploading") && (
@@ -978,6 +1030,38 @@ function CreateSummaryPageInner() {
                 </div>
                 {audioQueue.length > 0 && <p className="summary-inline-error">Upload or remove selected audio before continuing, or remove it to skip audio.</p>}
               </div>
+              {/* Confirmation dialog for audio deletion */}
+              {confirmAudioId && (
+                <div className="confirm-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeConfirmRemoveAudio(); }}>
+                  <section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-audio-title" aria-describedby="confirm-audio-desc">
+                    <div className="confirm-icon danger"><Icon name="shield-alert" size={22} /></div>
+                    <button type="button" className="confirm-close" onClick={closeConfirmRemoveAudio} disabled={deletingAudioId !== null} aria-label="Close confirmation">
+                      <Icon name="x" size={18} />
+                    </button>
+                    <p className="eyebrow">REMOVE AUDIO RECORDING</p>
+                    <h2 id="confirm-audio-title">Remove this audio recording?</h2>
+                    <p id="confirm-audio-desc">
+                      <strong>
+                        {confirmAudioType === "queued"
+                          ? queuedFiles.find((q) => q.id === confirmAudioId)?.file.name
+                          : audioUploads.find((u) => u.upload_id === confirmAudioId)?.original_filename}
+                      </strong>
+                    </p>
+                    <p className="confirm-warning">
+                      <Icon name="info" size={16} />
+                      {confirmAudioType === "queued"
+                        ? "This audio file will be removed from this encounter before upload. This cannot be undone."
+                        : "This stored audio attachment will be permanently removed from this encounter. This cannot be undone."}
+                    </p>
+                    <div className="confirm-actions">
+                      <button type="button" className="secondary-button" onClick={closeConfirmRemoveAudio} disabled={deletingAudioId !== null}>Cancel</button>
+                      <button type="button" className="confirm-danger" onClick={() => void confirmRemoveAudio()} disabled={deletingAudioId !== null}>
+                        {deletingAudioId !== null ? "Removing…" : <><Icon name="trash-2" size={16} /> Remove audio</>}
+                      </button>
+                    </div>
+                  </section>
+                </div>
+              )}
             </div>
           )}
 
