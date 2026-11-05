@@ -195,6 +195,40 @@ class AdminUserResponse(BaseModel):
     email_verified: bool
 
 
+class WorkspaceMembershipResponse(BaseModel):
+    tenant_id: UUID
+    hospital_name: str
+    role: str
+    membership_status: str
+    workspace_status: str
+
+
+class WorkspaceUserResponse(BaseModel):
+    user_id: UUID
+    username: str | None
+    email: str
+    account_status: str
+    created_at: datetime
+    memberships: list[WorkspaceMembershipResponse]
+
+
+class WorkspaceUserSummary(BaseModel):
+    total_users: int
+    active_users: int
+    inactive_users: int
+    hospital_admins: int
+    doctors: int
+    medical_staff: int
+
+
+class WorkspaceUserPage(BaseModel):
+    items: list[WorkspaceUserResponse]
+    total: int
+    page: int
+    page_size: int
+    summary: WorkspaceUserSummary
+
+
 class PatientCreateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=200)
     phone: str = Field(min_length=7, max_length=32)
