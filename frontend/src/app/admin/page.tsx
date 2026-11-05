@@ -51,6 +51,7 @@ export default function AdminUsersPage() {
   const [directory, setDirectory] = useState<WorkspaceUserDirectory | null>(null);
   const [directorySearch, setDirectorySearch] = useState("");
   const [directoryRole, setDirectoryRole] = useState("");
+  const [directoryTenantId, setDirectoryTenantId] = useState("");
   const [directoryAccountStatus, setDirectoryAccountStatus] = useState("");
   const [directoryWorkspaceStatus, setDirectoryWorkspaceStatus] = useState("");
   const [directoryPage, setDirectoryPage] = useState(1);
@@ -83,6 +84,7 @@ export default function AdminUsersPage() {
     const params = new URLSearchParams({ page: String(directoryPage), page_size: "20" });
     if (directorySearch.trim()) params.set("search", directorySearch.trim());
     if (directoryRole) params.set("role", directoryRole);
+    if (directoryTenantId) params.set("tenant_id", directoryTenantId);
     if (directoryAccountStatus) params.set("account_status", directoryAccountStatus);
     if (directoryWorkspaceStatus) params.set("workspace_status", directoryWorkspaceStatus);
     setDirectoryLoading(true);
@@ -92,7 +94,7 @@ export default function AdminUsersPage() {
       .catch(error => { if (!cancelled) setDirectoryError(error instanceof Error ? error.message : "Could not load workspace users."); })
       .finally(() => { if (!cancelled) setDirectoryLoading(false); });
     return () => { cancelled = true; };
-  }, [allowed, directorySearch, directoryRole, directoryAccountStatus, directoryWorkspaceStatus, directoryPage, directoryRefresh]);
+  }, [allowed, directorySearch, directoryRole, directoryTenantId, directoryAccountStatus, directoryWorkspaceStatus, directoryPage, directoryRefresh]);
 
   async function createHospital(event: FormEvent) {
     event.preventDefault();
@@ -241,6 +243,7 @@ export default function AdminUsersPage() {
 
           <div className="workspace-user-filters">
             <label className="workspace-user-search"><Icon name="mail" size={16}/><input aria-label="Search by email or username" value={directorySearch} onChange={event => { setDirectorySearch(event.target.value); setDirectoryPage(1); }} placeholder="Search email or username"/></label>
+            <select aria-label="Filter by hospital" value={directoryTenantId} onChange={event => { setDirectoryTenantId(event.target.value); setDirectoryPage(1); }}><option value="">All hospitals</option>{hospitals.map(hospital => <option key={hospital.id} value={hospital.id}>{hospital.name}</option>)}</select>
             <select aria-label="Filter by role" value={directoryRole} onChange={event => { setDirectoryRole(event.target.value); setDirectoryPage(1); }}>
               <option value="">All roles</option><option value="hospital_admin">Hospital admin</option><option value="doctor">Doctor</option><option value="medical_staff">Medical staff</option>
             </select>
@@ -253,7 +256,7 @@ export default function AdminUsersPage() {
           </div>
 
           {directoryError && <p className="management-notice workspace-directory-error" role="alert">{directoryError}</p>}
-          {directoryLoading && !directory ? <p className="workspace-directory-empty">Loading registered accounts…</p> : directory && directory.items.length > 0 ? (
+          {directoryLoading && !directory ? <p className="workspace-directory-empty">Loading registered accounts…</p> : directoryError && !directory ? null : directory && directory.items.length > 0 ? (
             <>
               <div className="workspace-user-table-wrap">
                 <table className="workspace-user-table">
