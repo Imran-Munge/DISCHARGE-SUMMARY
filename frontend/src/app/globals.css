@@ -2632,3 +2632,68 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
     width: 100%;
   }
 }
+
+
+/* ===== Discharge Summary login: reference-matched split layout ===== */
+.ds-login-page{min-height:100vh;background:#f5f7f2;color:#1d3428;position:relative;overflow:hidden;padding:0 5.5vw 24px}
+.ds-login-header{height:82px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e5ebe3;position:relative;z-index:2}
+.ds-login-header .brand{padding:0;gap:12px}
+.ds-login-header .brand-mark{width:31px;height:31px;gap:4px}
+.ds-login-header .brand-name{font-size:24px;font-weight:750;letter-spacing:-1px;color:#17251e}
+.ds-login-header .brand-name span{color:#66816d}
+.ds-header-note{font-size:14px;color:#7b897d;letter-spacing:.01em}
+.ds-login-layout{width:min(1500px,100%);min-height:calc(100vh - 138px);margin:0 auto;padding:30px 0 22px;display:grid;grid-template-columns:minmax(0,1.55fr) minmax(430px,.95fr);gap:30px;align-items:stretch}
+.ds-login-hero{min-height:700px;position:relative;overflow:hidden;border-radius:0 34px 34px 0;background:linear-gradient(125deg,#1b4b43 0%,#173e39 55%,#102d2a 100%);color:#fff;isolation:isolate}
+.ds-hero-image{position:absolute;inset:0;background-image:linear-gradient(90deg,rgba(17,57,50,.98) 0%,rgba(17,57,50,.91) 40%,rgba(17,57,50,.2) 100%),url('/hospital-login-hero.svg');background-size:cover;background-position:center;z-index:-1;opacity:.98}
+.ds-login-hero:after{content:"";position:absolute;inset:auto auto -210px -150px;width:520px;height:360px;border:1px solid rgba(223,242,226,.17);border-radius:50%;box-shadow:0 0 0 42px rgba(223,242,226,.025),0 0 0 85px rgba(223,242,226,.02);z-index:-1}
+.ds-hero-content{position:relative;z-index:1;max-width:760px;padding:clamp(48px,6vw,92px) clamp(38px,6vw,100px) 150px}
+.ds-hero-kicker{display:inline-flex;align-items:center;gap:11px;padding:11px 18px;border:1px solid rgba(221,241,227,.2);border-radius:40px;background:rgba(218,239,225,.1);font-size:12px;font-weight:700;letter-spacing:.06em;color:#e9f4eb}
+.ds-pulse-mark{font-size:24px;line-height:15px;color:#c7e5d0}
+.ds-hero-content h1{margin:30px 0 22px;color:#fff;font-size:clamp(43px,4.2vw,68px);font-weight:750;line-height:.99;letter-spacing:-2.8px}
+.ds-hero-content h1 em{font-style:italic;color:#a8d2b4}
+.ds-hero-description{max-width:560px;margin:0;color:#e1eee5;font-size:clamp(16px,1.3vw,20px);line-height:1.55}
+.ds-benefits{display:flex;gap:clamp(25px,4vw,70px);margin-top:48px;flex-wrap:wrap}
+.ds-benefits>div{display:flex;flex-direction:column;align-items:flex-start;gap:5px;min-width:110px}
+.ds-benefit-icon{width:54px;height:54px;display:grid;place-items:center;margin-bottom:7px;border:1px solid rgba(221,241,227,.17);border-radius:17px;background:rgba(224,242,230,.12);color:#f1faf2;font-size:29px}
+.ds-benefits strong{font-size:16px;color:#fff;font-weight:700}
+.ds-benefits small{font-size:13px;color:#d1e2d5}
+.ds-hero-caption{position:absolute;bottom:30px;left:clamp(38px,6vw,100px);color:rgba(229,241,231,.58);font-size:11px;letter-spacing:.04em}
+.ds-login-card{align-self:center;width:100%;max-width:600px;margin:0 auto;padding:clamp(34px,4vw,58px);border:1px solid #e2eae1;border-radius:30px;background:rgba(255,255,253,.94);box-shadow:0 24px 70px rgba(31,66,43,.09)}
+.ds-card-mark{width:39px;height:39px;display:grid;grid-template-columns:1fr 1fr;gap:4px;transform:rotate(-8deg);margin-bottom:23px}
+.ds-card-mark span{border-radius:5px;background:#145438}
+.ds-card-mark span:nth-child(2),.ds-card-mark span:nth-child(3){opacity:.48}
+.ds-card-eyebrow{margin:0 0 8px;color:#66806c;font-size:10px;font-weight:750;letter-spacing:.13em}
+.ds-login-card h2{margin:0;color:#1e2b27;font-size:clamp(29px,2.5vw,38px);font-weight:750;line-height:1.08;letter-spacing:-1.1px}
+.ds-login-card h2 span{color:#145438}
+.ds-card-subtitle{margin:13px 0 30px;color:#75817b;font-size:15px}
+.ds-role-tabs{display:grid;grid-template-columns:1fr 1fr;gap:5px;padding:5px;margin-bottom:28px;border-radius:15px;background:#eff4ee}
+.ds-role-tabs button{height:51px;display:flex;align-items:center;justify-content:center;gap:10px;border:0;border-radius:11px;background:transparent;color:#325d43;font-size:15px;font-weight:650;transition:background .18s,box-shadow .18s}
+.ds-role-tabs button.active{background:#125538;color:#fff;box-shadow:0 3px 9px rgba(15,75,45,.18)}
+.ds-auth-content{min-height:255px}
+.ds-admin-intro{display:flex;flex-direction:column;gap:6px;margin:0 0 22px}
+.ds-admin-intro strong{font-size:15px;color:#283b30}
+.ds-admin-intro span,.ds-auth-hint{font-size:12px;color:#849087;line-height:1.55}
+.ds-google-button{width:100%;min-height:52px;display:flex;align-items:center;justify-content:center;border:1px solid #dce5dc;border-radius:11px;background:#fff}
+.ds-google-button>div{width:100%}
+.ds-google-button iframe{max-width:100%}
+.ds-auth-hint{display:block;margin-top:14px;text-align:center}
+.ds-user-form{display:flex;flex-direction:column;gap:18px}
+.ds-field{display:flex;flex-direction:column;gap:8px;color:#34483a;font-size:13px;font-weight:650}
+.ds-field input{width:100%;height:54px;padding:0 16px;border:1px solid #dce4dc;border-radius:11px;background:#fff;color:#263a2d;font-size:14px;outline:none;transition:border-color .15s,box-shadow .15s}
+.ds-field input::placeholder{color:#9ba59c}
+.ds-field input:focus{border-color:#5e9671;box-shadow:0 0 0 4px rgba(77,135,94,.12)}
+.ds-forgot-row{display:flex;justify-content:flex-end;margin-top:-9px}
+.ds-forgot-row a{color:#15583b;font-size:12px;font-weight:650}
+.ds-forgot-row a:hover{text-decoration:underline}
+.ds-submit{width:100%;height:54px;display:flex;align-items:center;justify-content:center;gap:12px;border:0;border-radius:11px;background:#105538;color:#fff;font-size:15px;font-weight:700;box-shadow:0 4px 12px rgba(16,85,56,.15)}
+.ds-submit:hover:not(:disabled){background:#0c472f}
+.ds-submit:disabled{opacity:.65;cursor:wait}
+.ds-login-card .auth-notice{margin-top:15px}
+.ds-security-note{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;margin-top:34px;padding-top:23px;border-top:1px solid #e9eee8;color:#7e8980;font-size:11px}
+.ds-security-note i{width:3px;height:3px;border-radius:50%;background:#aab6aa}
+.ds-login-footer{width:min(1500px,100%);margin:0 auto;display:flex;justify-content:space-between;gap:15px;color:#9aa49a;font-size:11px}
+.ds-login-footer a{color:#6d8370}
+.ds-login-footer a:hover{text-decoration:underline}
+@media(max-width:1050px){.ds-login-page{padding:0 24px 20px}.ds-login-layout{grid-template-columns:minmax(0,1.1fr) minmax(360px,.9fr);gap:18px}.ds-login-hero{min-height:640px}.ds-hero-content{padding:55px 35px 130px}.ds-hero-content h1{font-size:clamp(40px,5vw,56px)}.ds-benefits{gap:20px}.ds-login-card{padding:34px 28px}}
+@media(max-width:760px){.ds-login-page{padding:0 14px 18px}.ds-login-header{height:70px}.ds-login-header .brand-name{font-size:20px}.ds-header-note{max-width:145px;text-align:right;font-size:11px}.ds-login-layout{min-height:0;padding:18px 0;grid-template-columns:1fr;gap:16px}.ds-login-hero{min-height:520px;border-radius:22px}.ds-hero-content{padding:38px 28px 115px}.ds-hero-content h1{font-size:clamp(39px,9vw,56px);letter-spacing:-1.8px}.ds-hero-description{font-size:15px;max-width:480px}.ds-benefits{gap:18px;margin-top:32px}.ds-benefits>div{min-width:calc(33.333% - 15px)}.ds-benefit-icon{width:43px;height:43px;border-radius:13px;font-size:23px}.ds-benefits strong{font-size:13px}.ds-benefits small{font-size:10px}.ds-hero-caption{left:28px;bottom:22px}.ds-login-card{max-width:none;padding:30px 25px;border-radius:22px}.ds-login-footer{font-size:10px}}
+@media(max-width:430px){.ds-header-note{display:none}.ds-login-hero{min-height:490px}.ds-hero-content{padding:32px 22px 110px}.ds-hero-content h1{font-size:39px}.ds-benefits{gap:12px}.ds-benefits>div{min-width:calc(33.333% - 8px)}.ds-benefits strong{font-size:12px}.ds-benefits small{font-size:9px}.ds-login-card{padding:26px 19px}.ds-security-note{font-size:9px;gap:7px}}
