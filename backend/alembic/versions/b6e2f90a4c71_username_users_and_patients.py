@@ -21,6 +21,7 @@ def upgrade() -> None:
     op.add_column("users", sa.Column("email_verification_hash", sa.String(length=64), nullable=True))
     op.add_column("users", sa.Column("email_verification_expires_at", sa.DateTime(timezone=True), nullable=True))
     op.add_column("users", sa.Column("email_verification_attempts", sa.Integer(), server_default="0", nullable=False))
+    op.execute("UPDATE users SET email_verified = true WHERE status = 'active' AND email IS NOT NULL")
     op.create_index("ix_users_username", "users", ["username"], unique=True)
     op.create_table(
         "patients",
