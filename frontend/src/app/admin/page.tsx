@@ -4,7 +4,7 @@ import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { Icon } from "../lib/Icon";
 
-const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
 type Hospital = { id: string; name: string; status: string; timezone: string };
 type CreatedHospital = { tenant_id: string; name: string; username: string; status: string };
 
