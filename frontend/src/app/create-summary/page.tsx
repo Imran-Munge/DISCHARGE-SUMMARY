@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Icon } from "../lib/Icon";
+import { apiErrorMessage } from "../lib/api-error.js";
 
 type Patient = { id: string; patient_code: string; name: string; phone: string; email: string | null; created_at: string };
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
@@ -11,6 +12,7 @@ export default function CreateSummaryPage() {
   const [patients, setPatients] = useState<Patient[]>([]);
   const [patient, setPatient] = useState("");
   const [patientLoading, setPatientLoading] = useState(true);
+  const [patientLoadError, setPatientLoadError] = useState("");
   const [template, setTemplate] = useState("Standard hospital discharge");
   const [notes, setNotes] = useState("");
   const [files, setFiles] = useState<File[]>([]);
@@ -18,7 +20,45 @@ export default function CreateSummaryPage() {
   const [saved, setSaved] = useState(false);
   const selected = patients.find(p => p.id === patient) || null;
   useEffect(() => {
-    fetch(API + "/v1/patients", { credentials: "include" }).then(async response => { if (response.status === 401) { window.location.assign("/login"); throw new Error("Sign in to continue."); } if (!response.ok) throw new Error("Unable to load your patient list."); return response.json(); }).then((rows: Patient[]) => { setPatients(rows); const requested = new URLSearchParams(window.location.search).get("patient_id"); setPatient(rows.some(row => row.id === requested) ? requested! : rows[0]?.id || ""); }).catch(() => setPatients([])).finally(() => setPatientLoading(false));
+    let cancelled = false;
+
+    async function loadPatients() {
+      try {
+        const response = await fetch(API + "/v1/patients", {
+          credentials: "include",
+          cache: "no-store",
+        });
+
+        if (response.status === 401) {
+          window.location.assign("/login");
+          return;
+        }
+        if (!response.ok) {
+          throw new Error(await apiErrorMessage(response, "Unable to load your patient list."));
+        }
+
+        const rows = (await response.json()) as Patient[];
+        if (!cancelled) {
+          setPatients(rows);
+          const requested = new URLSearchParams(window.location.search).get("patient_id");
+          const requestedPatient = rows.find((row) => row.id === requested);
+          setPatient(requestedPatient?.id || rows[0]?.id || "");
+          setPatientLoadError("");
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setPatients([]);
+          setPatientLoadError(error instanceof Error ? error.message : "Unable to load your patient list.");
+        }
+      } finally {
+        if (!cancelled) setPatientLoading(false);
+      }
+    }
+
+    void loadPatients();
+    return () => {
+      cancelled = true;
+    };
   }, []);
   const addFiles = (list: FileList | null, kind: "reports" | "audio") => {
     if (!list) return;
@@ -48,7 +88,7 @@ export default function CreateSummaryPage() {
         <div className="create-layout">
           <section className="panel create-main-panel">
             <div className="create-section-heading"><div><p className="eyebrow">STEP 01</p><h2>Patient & documentation</h2></div><span className="required-note">* Required</span></div>
-            {patientLoading ? <p>Loading your patients…</p> : patients.length ? <><label className="create-field">Select patient <span>*</span><select value={patient} onChange={e => setPatient(e.target.value)}>{patients.map(p => <option key={p.id} value={p.id}>{p.name} — {p.patient_code}</option>)}</select></label>{selected && <div className="selected-patient-card"><div className="patient-initials">{selected.name.split(" ").map(x => x[0]).slice(0,2).join("")}</div><div><strong>{selected?.name || "No patient selected"}</strong><p>{selected.phone}{selected.email ? " · " + selected.email : ""}</p><small>{selected.patient_code}</small></div><span className="selected-check">✓</span></div>}</> : <div className="intake-feedback">You have no patients yet. <Link href="/patients">Create a patient first ↗</Link></div>}
+            {patientLoading ? <p>Loading your patients…</p> : patientLoadError ? <div className="intake-feedback" role="alert">{patientLoadError} <button type="button" onClick={() => window.location.reload()}>Retry</button></div> : patients.length ? <><label className="create-field">Select patient <span>*</span><select value={patient} onChange={e => setPatient(e.target.value)}>{patients.map(p => <option key={p.id} value={p.id}>{p.name} — {p.patient_code}</option>)}</select></label>{selected && <div className="selected-patient-card"><div className="patient-initials">{selected.name.split(" ").map(x => x[0]).slice(0,2).join("")}</div><div><strong>{selected?.name || "No patient selected"}</strong><p>{selected.phone}{selected.email ? " · " + selected.email : ""}</p><small>{selected.patient_code}</small></div><span className="selected-check">✓</span></div>}</> : <div className="intake-feedback">You have no patients yet. <Link href="/patients">Create a patient first ↗</Link></div>}
             <label className="create-field">Discharge summary template <span>*</span><select value={template} onChange={e => setTemplate(e.target.value)}><option>Standard hospital discharge</option><option>Medicine department discharge</option><option>Surgical discharge</option><option>Obstetrics discharge</option></select><small>Hospital templates and custom branding will be managed in Template Settings.</small></label>
             <div className="create-divider"/>
             <div className="upload-section"><div><p className="eyebrow">SOURCE DOCUMENTS</p><h3>Upload reports & records</h3><p>Add investigation reports, prescriptions, progress notes or scanned documents.</p></div><label className="upload-drop"><input type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" onChange={e => addFiles(e.target.files, "reports")}/><span className="upload-symbol"><Icon name="upload" size={20}/></span><strong>Choose files or drag them here</strong><small>PDF, DOCX, JPG or PNG · multiple files supported</small></label>{files.length > 0 && <div className="selected-files">{files.map((f, i) => <div key={f.name + i}><Icon name="file-text" size={17}/><span>{f.name}<small>{(f.size / 1024 / 1024).toFixed(2)} MB</small></span><button type="button" onClick={() => setFiles(current => current.filter((_, index) => index !== i))}>×</button></div>)}</div>}</div>
