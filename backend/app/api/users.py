@@ -86,7 +86,7 @@ def create_user(
     try:
         phone = normalize_phone(payload.phone)
     except InvalidPhoneNumber as exc:
-        raise HTTPException(status_code=422, detail="Enter a valid mobile number with country code") from exc
+        raise HTTPException(status_code=422, detail={"field": "phone", "message": "Enter a valid mobile number, including the country code (for example, +91 98765 43210)."}) from exc
     if db.scalar(select(User).where(User.username == username)) or db.scalar(select(User).where(User.email == email)):
         raise HTTPException(status_code=409, detail="Username or email already exists")
     if db.scalar(select(User).where(User.phone == phone)):
