@@ -88,17 +88,14 @@ class LoginResponse(BaseModel):
 
 
 class TenantCreateRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=200)
+    name: str = Field(min_length=2, max_length=200)
     timezone: str = Field(default="Asia/Kolkata", min_length=1, max_length=64)
-    initial_admin_email: EmailStr
 
 
 class TenantCreateResponse(BaseModel):
     tenant_id: UUID
-    invitation_pin: str | None = None
-    invitation_email_sent: bool = False
-    invitation_pin_expires_at: datetime | None = None
-    invitation_expires_at: datetime
+    name: str
+    status: str
 
 
 class InvitationCreateRequest(BaseModel):
@@ -165,26 +162,24 @@ class AuditEventPage(BaseModel):
 
 
 class AdminUserCreateRequest(BaseModel):
+    tenant_id: UUID
     username: str = Field(min_length=3, max_length=48, pattern=r"^[a-zA-Z0-9_.-]+$")
     password: str = Field(min_length=10, max_length=72)
     email: EmailStr
     phone: str = Field(min_length=7, max_length=32)
+    role: Literal["hospital_admin", "medical_staff", "doctor"] = "medical_staff"
 
 
 class AdminUserResponse(BaseModel):
     user_id: UUID
+    tenant_id: UUID
+    tenant_name: str
     username: str
     email: EmailStr
     phone: str
+    role: str
     status: str
     email_verified: bool
-    verification_code: str | None = None
-    email_sent: bool = False
-
-
-class EmailVerifyRequest(BaseModel):
-    email: EmailStr
-    code: str = Field(pattern=r"^[0-9]{6}$")
 
 
 class PatientCreateRequest(BaseModel):
