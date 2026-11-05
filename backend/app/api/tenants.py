@@ -105,47 +105,31 @@ def list_tenants(
 def create_tenant(
     payload: TenantCreateRequest,
     request: Request,
-    response: Response,
     _origin: None = Depends(require_trusted_origin),
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_db),
 ) -> TenantCreateResponse:
     if not identity.is_platform_admin or db.get(PlatformAdmin, identity.user.id) is None:
-        raise HTTPException(status_code=403, detail="Platform onboarding access required")
+        raise HTTPException(status_code=403, detail="Platform administration access required")
 
-    now = datetime.now(timezone.utc)
     tenant = Tenant(name=payload.name.strip(), status="active", timezone=payload.timezone)
     tenant.hospital_profile = HospitalProfile()
     db.add(tenant)
     db.flush()
-    invitation_code = secrets.token_urlsafe(32)
-    invitation_pin = generate_otp()
-    invitation = TenantInvitation(
+    record_event(
+        db,
+        action="tenant.created",
+        resource_type="tenant",
+        outcome="success",
+        actor_user_id=identity.user.id,
+        actor_type="platform_admin",
         tenant_id=tenant.id,
-        email=str(payload.initial_admin_email).strip().lower(),
-        role="hospital_admin",
-        token_hash=token_digest(invitation_code),
-        setup_pin_hash=otp_hash(invitation_pin),
-        setup_pin_expires_at=now + timedelta(seconds=settings.INVITATION_PIN_TTL_SECONDS),
-        invited_by_user_id=identity.user.id,
-        expires_at=now + INVITATION_TTL,
-    )
-    db.add(invitation)
-    db.flush()
-    record_event(
-        db, action="tenant.created", resource_type="tenant", outcome="success",
-        actor_user_id=identity.user.id, actor_type="platform_admin", tenant_id=tenant.id,
-        resource_id=tenant.id, request_id=request.headers.get("x-request-id"),
-    )
-    record_event(
-        db, action="membership.invitation.created", resource_type="tenant_invitation", outcome="success",
-        actor_user_id=identity.user.id, actor_type="platform_admin", tenant_id=tenant.id,
-        resource_id=invitation.id, request_id=request.headers.get("x-request-id"),
+        resource_id=tenant.id,
+        request_id=request.headers.get("x-request-id"),
     )
     db.commit()
-    email_sent = _send_invitation_email(str(payload.initial_admin_email).strip().lower(), tenant.name, invitation_pin, invitation.setup_pin_expires_at)
-    response.headers["Cache-Control"] = "no-store"
-    return TenantCreateResponse(tenant_id=tenant.id, invitation_pin=invitation_pin if settings.APP_ENV.lower() in {"development", "test"} else None, invitation_email_sent=email_sent, invitation_pin_expires_at=invitation.setup_pin_expires_at, invitation_expires_at=invitation.expires_at)
+    response = TenantCreateResponse(tenant_id=tenant.id, name=tenant.name, status=tenant.status)
+    return response
 
 
 @router.get("/tenants/{tenant_id}", response_model=TenantResponse)
