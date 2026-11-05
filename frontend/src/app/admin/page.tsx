@@ -80,7 +80,7 @@ export default function AdminUsersPage() {
     <main className="management-page admin-users-page">
       <header className="management-header">
         <Link className="brand" href="/admin"><span className="brand-mark"><span/><span/><span/><span/></span><span className="brand-name">discharge<span>summary</span></span></Link>
-        <button type="button" className="management-back" onClick={async () => { await request<void>("/v1/auth/logout", { method: "POST" }); window.location.assign("/login"); }}><Icon name="log-out" size={16}/> Sign out</button>
+        <button type="button" className="management-back" onClick={async () => { try { await request<void>("/v1/auth/logout", { method: "POST" }); } catch { /* Continue to sign-in if the network is unavailable. */ } window.location.assign("/login"); }}><Icon name="log-out" size={16}/> Sign out</button>
       </header>
 
       <div className="management-content">
