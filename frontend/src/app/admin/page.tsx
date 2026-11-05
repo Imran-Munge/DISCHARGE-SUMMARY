@@ -33,7 +33,7 @@ export default function AdminUsersPage() {
     try {
       const user = await request<AdminUser>("/v1/admin/users", { method: "POST", body: JSON.stringify(form) });
       setCreated(user); setCode(user.verification_code || ""); setForm({ username: "", password: "", email: "", phone: "" });
-      setNotice(user.verification_code ? "User created. Use the local verification code below to verify their email." : "User created. A verification code has been emailed to the user.");
+      setNotice(user.verification_code ? "User created. Use the local verification code below to verify their email." : user.email_sent ? "User created. A verification code has been emailed to the user." : "User created, but email delivery failed. Check Resend configuration before trying again.");
       await load();
     } catch (e) { setNotice(e instanceof Error ? e.message : "Could not create user."); }
     finally { setBusy(false); }
