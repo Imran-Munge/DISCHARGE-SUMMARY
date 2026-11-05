@@ -33,7 +33,7 @@ The backend has a PostgreSQL tenant-core schema and initial security foundation.
 
 See [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) for the step-by-step build sequence and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the initial system boundaries.
 
-For first-time platform administrator provisioning, hospital registration, and team invitations, follow [backend/docs/LOCAL_ONBOARDING.md](backend/docs/LOCAL_ONBOARDING.md). The product UI provides `/admin` for platform administrators and `/team` for hospital administrators; invitations can be delivered through Amazon SES when configured.
+For the simplified Admin/User onboarding, email verification and patient workspace flow, follow [backend/docs/LOCAL_ONBOARDING.md](backend/docs/LOCAL_ONBOARDING.md). The root page opens the Admin/User selector; `/admin` manages users and `/patients` manages each user's private patient records. See [backend/docs/SIMPLE_SYSTEM_DESIGN.md](backend/docs/SIMPLE_SYSTEM_DESIGN.md) for the current architecture.
 
 ## Local development
 
@@ -68,6 +68,7 @@ The frontend runs on http://localhost:3000 and the API on http://localhost:8000.
 
 ## Authentication and onboarding
 
-- Platform owner: verified Google account configured by `PLATFORM_ADMIN_EMAIL` (currently `blackmintlabs@gmail.com`). No bootstrap key is used.
-- Hospital administrators, doctors and medical staff: invitation PIN emailed to the invited address, followed by personal password setup and email/password sign-in.
+- Platform owner: verified Google account configured by `PLATFORM_ADMIN_EMAIL` (currently `blackmintlabs@gmail.com`).
+- Users: provisioned by the platform owner with username, initial password, email and mobile number; email OTP verification is required before login.
+- Each user receives an isolated workspace and can create and manage their own patient records.
 - Production email setup and local testing instructions: [backend/docs/LOCAL_ONBOARDING.md](backend/docs/LOCAL_ONBOARDING.md).
