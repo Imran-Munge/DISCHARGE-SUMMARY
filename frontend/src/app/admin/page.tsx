@@ -58,7 +58,7 @@ export default function AdminUsersPage() {
   if (!allowed) return <main className="management-page"><section className="management-card"><h1>Admin access required</h1><p>Sign in with blackmintlabs@gmail.com to manage users.</p><Link className="management-primary" href="/login">Return to login</Link></section></main>;
 
   return <main className="management-page admin-users-page">
-    <header className="management-header"><Link className="brand" href="/"><span className="brand-mark"><span/><span/><span/><span/></span><span className="brand-name">discharge<span>summary</span></span></Link><Link href="/login" className="management-back">Sign out</Link></header>
+    <header className="management-header"><Link className="brand" href="/"><span className="brand-mark"><span/><span/><span/><span/></span><span className="brand-name">discharge<span>summary</span></span></Link><button type="button" className="management-back" onClick={async()=>{await fetch(API+"/v1/auth/logout",{method:"POST",credentials:"include"});window.location.assign("/login");}}>Sign out</button></header>
     <div className="management-content">
       <div className="management-intro"><p className="eyebrow">PLATFORM ADMINISTRATION</p><h1>Manage <em>users.</em></h1><p>Create a private workspace for each user and verify their email before access is enabled.</p></div>
       <div className="management-grid admin-user-grid">
