@@ -817,6 +817,7 @@ def accept_email_invitation(
             raise HTTPException(status_code=422, detail="New passwords must contain at least 10 characters")
         user.password_hash = hash_password(payload.password)
     user.status = "active"
+    user.email_verified = True
 
     membership = db.scalar(
         select(TenantMembership).where(
@@ -856,7 +857,7 @@ def password_login(
     db: Session = Depends(get_db),
 ) -> LoginResponse:
     username = payload.username.strip().lower()
-    user = db.scalar(select(User).where(func.lower(User.username) == username))
+    user = db.scalar(select(User).where((func.lower(User.username) == username) | (func.lower(User.email) == username)))
     if user is None or user.email is None or user.email.strip().lower() == settings.PLATFORM_ADMIN_EMAIL.strip().lower() or user.status != "active" or not user.email_verified or not verify_password(payload.password, user.password_hash) or not _has_access(db, user):
         db.rollback()
         raise HTTPException(status_code=401, detail="Username or password is incorrect")
