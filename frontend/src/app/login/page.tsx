@@ -94,7 +94,7 @@ export default function LoginPage() {
           <form className="auth-form role-user-form" onSubmit={signIn}>
             <label className="auth-field">Username<input required autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)} placeholder="Your username"/></label>
             <label className="auth-field">Password<input required type="password" autoComplete="current-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Your password"/></label>
-            <button className="auth-submit" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"} <span>↗</span></button>
+            <button className="auth-submit" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"} <span>↗</span></button><div className="auth-form-meta"><Link href="/forgot-password">Forgot password?</Link></div>
           </form>
         )}
         <AuthNotice message={notice}/>
