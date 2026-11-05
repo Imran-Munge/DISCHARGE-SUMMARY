@@ -6,7 +6,7 @@ import { Icon } from "../lib/Icon";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 type Hospital = { id: string; name: string; status: string; timezone: string };
-type CreatedHospital = { tenant_id: string; name: string; status: string };
+type CreatedHospital = { tenant_id: string; name: string; username: string; status: string };
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
@@ -31,6 +31,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 export default function AdminUsersPage() {
   const [hospitals, setHospitals] = useState<Hospital[]>([]);
   const [hospitalName, setHospitalName] = useState("");
+  const [hospitalUsername, setHospitalUsername] = useState("");
+  const [hospitalPassword, setHospitalPassword] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [allowed, setAllowed] = useState<boolean | null>(null);
@@ -61,11 +63,13 @@ export default function AdminUsersPage() {
     try {
       const created = await request<CreatedHospital>("/v1/tenants", {
         method: "POST",
-        body: JSON.stringify({ name: hospitalName.trim(), timezone: "Asia/Kolkata" }),
+        body: JSON.stringify({ name: hospitalName.trim(), username: hospitalUsername.trim().toLowerCase(), password: hospitalPassword, timezone: "Asia/Kolkata" }),
       });
       setHospitalName("");
+      setHospitalUsername("");
+      setHospitalPassword("");
       await loadHospitals();
-      setNotice(`${created.name} hospital workspace created successfully.`);
+      setNotice(`${created.name} created. Hospital login username: ${created.username}. Save the password you set securely.`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Could not create hospital workspace.");
     } finally {
@@ -99,7 +103,13 @@ export default function AdminUsersPage() {
             <label>Hospital name
               <input required minLength={2} maxLength={200} value={hospitalName} onChange={event => setHospitalName(event.target.value)} placeholder="e.g. City Care Hospital" />
             </label>
-            <button className="management-primary" disabled={busy || hospitalName.trim().length < 2}>
+            <label>Hospital login username
+              <input required minLength={3} maxLength={48} pattern="[A-Za-z0-9_.-]+" autoComplete="off" value={hospitalUsername} onChange={event => setHospitalUsername(event.target.value)} placeholder="e.g. citycare.hospital" />
+            </label>
+            <label>Hospital login password
+              <input required type="password" minLength={10} maxLength={72} autoComplete="new-password" value={hospitalPassword} onChange={event => setHospitalPassword(event.target.value)} placeholder="At least 10 characters" />
+            </label>
+            <button className="management-primary" disabled={busy || hospitalName.trim().length < 2 || hospitalUsername.trim().length < 3 || hospitalPassword.length < 10}>
               {busy ? "Creating…" : <><Icon name="plus" size={17}/> Create hospital workspace</>}
             </button>
             {notice && <p className="management-notice" role="status" aria-live="polite">{notice}</p>}
