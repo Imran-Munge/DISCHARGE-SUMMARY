@@ -2784,3 +2784,9 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
 .ds-benefits small{font-size:clamp(10px,.78vw,12px)}
 @media(max-width:760px){.ds-benefits{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;max-width:100%}.ds-benefits strong,.ds-benefits small{white-space:normal}}
 @media(max-width:430px){.ds-benefits{gap:8px}}
+
+
+.ds-auth-divider{display:flex;align-items:center;gap:12px;margin:17px 0 13px;color:#87938a;font-size:11px}
+.ds-auth-divider:before,.ds-auth-divider:after{content:"";height:1px;flex:1;background:#e5ebe4}
+.ds-auth-content .ds-user-form{gap:15px}
+.ds-auth-content .ds-google-button{min-height:48px}
