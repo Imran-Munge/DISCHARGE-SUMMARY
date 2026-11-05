@@ -89,12 +89,15 @@ class LoginResponse(BaseModel):
 
 class TenantCreateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=200)
+    username: str = Field(min_length=3, max_length=48, pattern=r"^[a-zA-Z0-9_.-]+$")
+    password: str = Field(min_length=10, max_length=72)
     timezone: str = Field(default="Asia/Kolkata", min_length=1, max_length=64)
 
 
 class TenantCreateResponse(BaseModel):
     tenant_id: UUID
     name: str
+    username: str
     status: str
 
 
