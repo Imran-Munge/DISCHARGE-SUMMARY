@@ -48,6 +48,14 @@ export default function AdminUsersPage() {
     finally { setBusy(false); }
   }
 
+  async function resend(user: AdminUser) {
+    try {
+      const result = await request<AdminUser>("/v1/admin/users/" + user.user_id + "/resend-verification", { method: "POST" });
+      setCreated(result); setCode(result.verification_code || "");
+      setNotice(result.verification_code ? "New local verification code generated." : result.email_sent ? "A new verification code has been emailed." : "Email delivery failed. Check Resend configuration.");
+    } catch (e) { setNotice(e instanceof Error ? e.message : "Could not resend verification code."); }
+  }
+
   async function disable(user: AdminUser) {
     if (!window.confirm("Disable this user account?")) return;
     try { await request("/v1/admin/users/" + user.user_id + "/disable", { method: "POST" }); await load(); }
@@ -77,7 +85,7 @@ export default function AdminUsersPage() {
         <aside className="management-side"><div className="management-side-mark">✳</div><h2>One user, one workspace.</h2><ul><li>Users can access only their own patient records.</li><li>Email must be verified before login is enabled.</li><li>Disable access immediately when needed.</li></ul></aside>
       </div>
       <section className="management-card admin-users-list"><div className="management-card-head"><div><h2>Users</h2><p>{users.length} accounts created</p></div></div>
-        <div className="admin-user-rows">{users.map(user=><div className="admin-user-row" key={user.user_id}><div><strong>{user.username}</strong><span>{user.email} · {user.phone}</span></div><span className={"admin-user-status " + (user.email_verified && user.status === "active" ? "verified" : "pending")}>{user.email_verified && user.status === "active" ? "Active" : user.status}</span>{user.status !== "disabled" && <button type="button" className="management-secondary" onClick={()=>void disable(user)}>Disable</button>}</div>)}</div>
+        <div className="admin-user-rows">{users.map(user=><div className="admin-user-row" key={user.user_id}><div><strong>{user.username}</strong><span>{user.email} · {user.phone}</span></div><span className={"admin-user-status " + (user.email_verified && user.status === "active" ? "verified" : "pending")}>{user.email_verified && user.status === "active" ? "Active" : user.status}</span>{!user.email_verified && user.status !== "disabled" && <button type="button" className="management-secondary" onClick={()=>void resend(user)}>Resend OTP</button>}{user.status !== "disabled" && <button type="button" className="management-secondary" onClick={()=>void disable(user)}>Disable</button>}</div>)}</div>
       </section>
     </div>
   </main>;
