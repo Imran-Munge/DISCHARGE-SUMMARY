@@ -198,6 +198,8 @@ def _resolve_user(db: Session, identity: VerifiedIdentity) -> User:
     admin_record = db.get(PlatformAdmin, user.id)
     if admin_record is None:
         db.add(PlatformAdmin(user_id=user.id))
+        # Make the new admin row visible to the membership bypass check in _login.
+        db.flush()
         record_event(
             db, action="platform_admin.owner_login", resource_type="platform_admin", outcome="success",
             actor_user_id=user.id, actor_type="platform_admin", resource_id=user.id,
