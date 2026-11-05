@@ -69,6 +69,8 @@ class User(UUIDPrimaryKey, Timestamped, Base):
     )
 
     email: Mapped[str | None] = mapped_column(String(320))
+    username: Mapped[str | None] = mapped_column(String(48), unique=True, index=True)
+    email_verified: Mapped[bool] = mapped_column(default=False, nullable=False, server_default="false")
     phone: Mapped[str | None] = mapped_column(String(32), unique=True)
     password_hash: Mapped[str | None] = mapped_column(String(255))
     # Deprecated compatibility field. ExternalIdentity is the supported mapping.
@@ -282,3 +284,18 @@ def _prevent_audit_event_update(_mapper: Any, _connection: Any, _target: AuditEv
 @event.listens_for(AuditEvent, "before_delete")
 def _prevent_audit_event_delete(_mapper: Any, _connection: Any, _target: AuditEvent) -> None:
     raise ValueError("Audit events are append-only")
+
+
+class Patient(UUIDPrimaryKey, Timestamped, Base):
+    __tablename__ = "patients"
+    __table_args__ = (
+        Index("ix_patients_owner_created", "owner_user_id", "created_at"),
+        Index("ix_patients_tenant", "tenant_id"),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    owner_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    patient_code: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    phone: Mapped[str] = mapped_column(String(32), nullable=False)
+    email: Mapped[str | None] = mapped_column(String(320))
