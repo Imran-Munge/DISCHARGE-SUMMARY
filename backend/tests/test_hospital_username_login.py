@@ -7,11 +7,11 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
 from app.api.auth import password_login
-from app.api.tenants import create_tenant
+from app.api.tenants import create_tenant, update_tenant_status
 from app.core.authz import AuthenticatedUser
 from app.db.base import Base
-from app.models import AuthSession, PlatformAdmin, TenantMembership, User
-from app.schemas.auth import PasswordLoginRequest, TenantCreateRequest
+from app.models import AuditEvent, AuthSession, PlatformAdmin, Tenant, TenantMembership, User
+from app.schemas.auth import PasswordLoginRequest, TenantCreateRequest, TenantStatusUpdateRequest
 from app.services.passwords import verify_password
 
 
@@ -112,6 +112,76 @@ class HospitalUsernameLoginTests(unittest.TestCase):
             self.assertEqual(result.user.memberships[0].role, "hospital_admin")
             self.assertIn("discharge_session=", response.headers.get("set-cookie", ""))
             self.assertEqual(db.query(AuthSession).filter_by(user_id=hospital_user.id).count(), 1)
+
+    def test_platform_admin_can_suspend_and_restore_hospital_without_deleting_data(self) -> None:
+        with Session(self.engine) as db:
+            platform_owner = User(email="platform-owner@example.invalid", status="active", email_verified=True)
+            hospital_user = User(username="safe.hospital", password_hash="not-a-real-hash", status="active", email_verified=True)
+            tenant = Tenant(name="Safe Hospital", status="active", timezone="Asia/Kolkata")
+            db.add_all([platform_owner, hospital_user, tenant])
+            db.flush()
+            membership = TenantMembership(tenant_id=tenant.id, user_id=hospital_user.id, role="hospital_admin", status="active")
+            db.add_all([PlatformAdmin(user_id=platform_owner.id), membership])
+            db.commit()
+
+            admin_identity = AuthenticatedUser(
+                user=platform_owner,
+                session=AuthSession(user_id=platform_owner.id, token_hash="a" * 64),
+                is_platform_admin=True,
+            )
+            suspended = update_tenant_status(
+                tenant.id,
+                TenantStatusUpdateRequest(status="suspended"),
+                make_request("/v1/tenants/status"),
+                None,
+                admin_identity,
+                db,
+            )
+            self.assertEqual(suspended.status, "suspended")
+            self.assertEqual(db.get(TenantMembership, membership.id).status, "active")
+            self.assertIsNotNone(db.get(Tenant, tenant.id))
+            self.assertEqual(
+                db.query(AuditEvent).filter_by(action="tenant.suspended", resource_id=tenant.id).count(),
+                1,
+            )
+
+            restored = update_tenant_status(
+                tenant.id,
+                TenantStatusUpdateRequest(status="active"),
+                make_request("/v1/tenants/status"),
+                None,
+                admin_identity,
+                db,
+            )
+            self.assertEqual(restored.status, "active")
+            self.assertEqual(db.get(TenantMembership, membership.id).status, "active")
+            self.assertEqual(
+                db.query(AuditEvent).filter_by(action="tenant.reactivated", resource_id=tenant.id).count(),
+                1,
+            )
+
+    def test_non_platform_admin_cannot_change_hospital_status(self) -> None:
+        with Session(self.engine) as db:
+            user = User(username="hospital.user", status="active", email_verified=True)
+            tenant = Tenant(name="Protected Hospital", status="active", timezone="Asia/Kolkata")
+            db.add_all([user, tenant])
+            db.flush()
+            identity = AuthenticatedUser(
+                user=user,
+                session=AuthSession(user_id=user.id, token_hash="b" * 64),
+                is_platform_admin=False,
+            )
+            with self.assertRaises(HTTPException) as caught:
+                update_tenant_status(
+                    tenant.id,
+                    TenantStatusUpdateRequest(status="suspended"),
+                    make_request("/v1/tenants/status"),
+                    None,
+                    identity,
+                    db,
+                )
+            self.assertEqual(caught.exception.status_code, 403)
+            self.assertEqual(db.get(Tenant, tenant.id).status, "active")
 
     def test_unknown_username_is_rejected(self) -> None:
         with Session(self.engine) as db:
