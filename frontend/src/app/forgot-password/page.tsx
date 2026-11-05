@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { authApi } from "../lib/auth-api";
 import { AuthNotice } from "../lib/AuthNotice";
+import { Icon } from "../lib/Icon";
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
@@ -30,10 +31,10 @@ export default function ForgotPasswordPage() {
         <div className="auth-card-heading"><p className="eyebrow">ACCOUNT RECOVERY</p><h2>Reset your password.</h2><p>Enter your work email and we will send a secure reset link when the account is eligible.</p></div>
         <form className="auth-form" onSubmit={submit}>
           <label className="auth-field">Work email<input required type="email" autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="you@hospital.com" /></label>
-          <button className="auth-submit" disabled={busy}>{busy ? "Sending…" : "Send reset link"} <span>↗</span></button>
+          <button className="auth-submit" disabled={busy}>{busy ? "Sending…" : "Send reset link"} <Icon name="arrow-up-right" size={17}/></button>
         </form>
         <AuthNotice message={notice} />
-        <Link href="/login">Return to sign in</Link>
+        <Link className="recovery-back-link" href="/login"><Icon name="chevron-left" size={15}/> Return to sign in</Link>
       </section>
     </main>
   );
