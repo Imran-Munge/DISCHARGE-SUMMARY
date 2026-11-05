@@ -114,14 +114,20 @@ export default function LoginPage() {
 
           {choice === "admin" ? (
             <div className="ds-auth-content">
-              <div className="ds-admin-intro">
-                <strong>Platform administration</strong>
-                <span>Continue with the authorised platform-owner Google account.</span>
-              </div>
+              <form className="auth-form ds-user-form" onSubmit={signIn}>
+                <label className="auth-field ds-field">Email address
+                  <input required type="email" autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)} placeholder="Enter your email address" autoCapitalize="none" spellCheck={false}/>
+                </label>
+                <label className="auth-field ds-field">Password
+                  <input required type="password" autoComplete="current-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Enter your password" autoCapitalize="none" spellCheck={false}/>
+                </label>
+                <div className="ds-forgot-row"><Link href="/forgot-password">Forgot password?</Link></div>
+                <button className="auth-submit ds-submit" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign In"} <Icon name="arrow-up-right" size={18}/></button>
+              </form>
+              <div className="ds-auth-divider"><span>or continue with</span></div>
               <div ref={googleButtonRef} className="auth-google auth-google-button ds-google-button" aria-label="Continue with Google">
                 {!googleClientId && <span>Google sign-in is not configured</span>}
               </div>
-              <small className="ds-auth-hint">Only the configured platform owner can access hospital administration.</small>
             </div>
           ) : (
             <form className="auth-form ds-user-form" onSubmit={signIn}>
