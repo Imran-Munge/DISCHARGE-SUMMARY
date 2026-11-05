@@ -1,0 +1,133 @@
+import unittest
+
+from fastapi import HTTPException, Response
+from starlette.requests import Request
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import Session
+
+from app.api.auth import password_login
+from app.api.tenants import create_tenant
+from app.core.authz import AuthenticatedUser
+from app.db.base import Base
+from app.models import AuthSession, PlatformAdmin, TenantMembership, User
+from app.schemas.auth import PasswordLoginRequest, TenantCreateRequest
+from app.services.passwords import verify_password
+
+
+def make_request(path: str) -> Request:
+    return Request({
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"origin", b"http://localhost:3000"),
+            (b"x-request-id", b"hospital-login-regression"),
+        ],
+        "client": ("testclient", 50000),
+        "server": ("testserver", 80),
+    })
+
+
+class HospitalUsernameLoginTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.engine = create_engine("sqlite:///:memory:")
+
+        @event.listens_for(self.engine, "connect")
+        def enable_foreign_keys(connection, _record) -> None:
+            cursor = connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+        Base.metadata.create_all(self.engine)
+
+    def tearDown(self) -> None:
+        Base.metadata.drop_all(self.engine)
+        self.engine.dispose()
+
+    def test_new_hospital_credentials_can_log_in_immediately(self) -> None:
+        with Session(self.engine) as db:
+            platform_owner = User(
+                email="platform-owner@example.invalid",
+                status="active",
+                email_verified=True,
+            )
+            db.add(platform_owner)
+            db.flush()
+            db.add(PlatformAdmin(user_id=platform_owner.id))
+            db.commit()
+
+            admin_identity = AuthenticatedUser(
+                user=platform_owner,
+                session=AuthSession(user_id=platform_owner.id, token_hash="x" * 64),
+                is_platform_admin=True,
+            )
+            raw_password = "Hospital-Login-Test-2026"
+
+            created = create_tenant(
+                TenantCreateRequest(
+                    name="Regression Test Hospital",
+                    username="Test.Hospital",
+                    password=raw_password,
+                    timezone="Asia/Kolkata",
+                ),
+                make_request("/v1/tenants"),
+                None,
+                admin_identity,
+                db,
+            )
+
+            self.assertEqual(created.username, "test.hospital")
+            hospital_user = db.query(User).filter_by(username="test.hospital").one()
+            membership = db.query(TenantMembership).filter_by(
+                tenant_id=created.tenant_id,
+                user_id=hospital_user.id,
+            ).one()
+
+            self.assertEqual(hospital_user.status, "active")
+            self.assertTrue(hospital_user.email_verified)
+            self.assertTrue(verify_password(raw_password, hospital_user.password_hash))
+            self.assertNotEqual(hospital_user.password_hash, raw_password)
+            self.assertEqual(membership.role, "hospital_admin")
+            self.assertEqual(membership.status, "active")
+
+            response = Response()
+            result = password_login(
+                PasswordLoginRequest(username=" TEST.HOSPITAL ", password=raw_password),
+                make_request("/v1/auth/password/login"),
+                response,
+                None,
+                db,
+            )
+
+            self.assertEqual(result.status, "authenticated")
+            self.assertEqual(len(result.user.memberships), 1)
+            self.assertEqual(result.user.memberships[0].tenant_id, created.tenant_id)
+            self.assertEqual(result.user.memberships[0].role, "hospital_admin")
+            self.assertIn("discharge_session=", response.headers.get("set-cookie", ""))
+            self.assertEqual(db.query(AuthSession).filter_by(user_id=hospital_user.id).count(), 1)
+
+    def test_unknown_username_is_rejected(self) -> None:
+        with Session(self.engine) as db:
+            with self.assertRaises(HTTPException) as caught:
+                password_login(
+                    PasswordLoginRequest(
+                        username="unknown.hospital",
+                        password="Hospital-Login-Test-2026",
+                    ),
+                    make_request("/v1/auth/password/login"),
+                    Response(),
+                    None,
+                    db,
+                )
+
+            self.assertEqual(caught.exception.status_code, 401)
+
+
+if __name__ == "__main__":
+    unittest.main()
