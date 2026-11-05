@@ -1,5 +1,7 @@
 "use client";
 
+/* eslint-disable react-hooks/set-state-in-effect */
+
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Script from "next/script";
@@ -20,6 +22,7 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
   const googleButtonRef = useRef<HTMLDivElement>(null);
   const googleInitialized = useRef(false);
@@ -78,7 +81,10 @@ export default function LoginPage() {
           <span className="brand-mark"><span/><span/><span/><span/></span>
           <span className="brand-name">discharge<span>summary</span></span>
         </Link>
-        <span className="ds-header-note">A calmer way to close the care journey</span>
+        <div className="ds-login-header-actions">
+          <span className="ds-header-note">A calmer way to close the care journey</span>
+          <button type="button" className="ds-theme-toggle" aria-label="Toggle theme" onClick={() => document.documentElement.classList.toggle("login-dark")}>☾</button>
+        </div>
       </header>
 
       <section className="ds-login-layout">
@@ -114,24 +120,36 @@ export default function LoginPage() {
 
           {choice === "admin" ? (
             <div className="ds-auth-content">
-              <div className="ds-admin-intro">
-                <strong>Platform administration</strong>
-                <span>Continue with the authorised platform-owner Google account.</span>
-              </div>
+              <form className="auth-form ds-user-form" onSubmit={signIn}>
+                <label className="auth-field ds-field">Email address
+                  <input required type="email" autoComplete="email" value={username} onChange={e=>setUsername(e.target.value)} placeholder="Enter your email address" autoCapitalize="none" spellCheck={false}/>
+                </label>
+                <label className="auth-field ds-field">
+                  <span className="ds-password-label"><span>Password</span><Link href="/forgot-password">Forgot password?</Link></span>
+                  <span className="ds-password-input">
+                    <input required type={showPassword ? "text" : "password"} autoComplete="current-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Enter your password"/>
+                    <button type="button" onClick={() => setShowPassword(value => !value)} aria-label={showPassword ? "Hide password" : "Show password"}>{showPassword ? "◉" : "○"}</button>
+                  </span>
+                </label>
+                <button className="auth-submit ds-submit" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign In"} <Icon name="arrow-up-right" size={18}/></button>
+              </form>
+              <div className="ds-auth-divider"><span>or continue with</span></div>
               <div ref={googleButtonRef} className="auth-google auth-google-button ds-google-button" aria-label="Continue with Google">
                 {!googleClientId && <span>Google sign-in is not configured</span>}
               </div>
-              <small className="ds-auth-hint">Only the configured platform owner can access hospital administration.</small>
             </div>
           ) : (
             <form className="auth-form ds-user-form" onSubmit={signIn}>
               <label className="auth-field ds-field">Username
                 <input required autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)} placeholder="Enter your username"/>
               </label>
-              <label className="auth-field ds-field">Password
-                <input required type="password" autoComplete="current-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Enter your password" autoCapitalize="none" spellCheck={false}/>
+              <label className="auth-field ds-field">
+                <span className="ds-password-label"><span>Password</span><Link href="/forgot-password">Forgot password?</Link></span>
+                <span className="ds-password-input">
+                  <input required type={showPassword ? "text" : "password"} autoComplete="current-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Enter your password"/>
+                  <button type="button" onClick={() => setShowPassword(value => !value)} aria-label={showPassword ? "Hide password" : "Show password"}>{showPassword ? "◉" : "○"}</button>
+                </span>
               </label>
-              <div className="ds-forgot-row"><Link href="/forgot-password">Forgot password?</Link></div>
               <button className="auth-submit ds-submit" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign In"} <Icon name="arrow-up-right" size={18}/></button>
             </form>
           )}
