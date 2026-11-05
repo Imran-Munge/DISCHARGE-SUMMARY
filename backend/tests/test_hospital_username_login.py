@@ -4,6 +4,7 @@ from unittest.mock import patch
 from fastapi import HTTPException, Response
 from starlette.requests import Request
 from sqlalchemy import create_engine, event
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.api.auth import password_login
@@ -129,6 +130,11 @@ class HospitalUsernameLoginTests(unittest.TestCase):
                 session=AuthSession(user_id=platform_owner.id, token_hash="a" * 64),
                 is_platform_admin=True,
             )
+            hospital_identity = AuthenticatedUser(
+                user=hospital_user,
+                session=AuthSession(user_id=hospital_user.id, token_hash="h" * 64),
+                is_platform_admin=False,
+            )
             suspended = update_tenant_status(
                 tenant.id,
                 TenantStatusUpdateRequest(status="suspended"),
@@ -138,14 +144,19 @@ class HospitalUsernameLoginTests(unittest.TestCase):
                 db,
             )
             self.assertEqual(suspended.status, "suspended")
-            self.assertEqual(db.get(TenantMembership, membership.id).status, "active")
-            self.assertIsNotNone(db.get(Tenant, tenant.id))
-            self.assertEqual(
-                db.query(AuditEvent).filter_by(action="tenant.suspended", resource_id=tenant.id).count(),
-                1,
-            )
+            with Session(self.engine) as fresh_db:
+                persisted = fresh_db.get(Tenant, tenant.id)
+                self.assertEqual(persisted.status, "suspended")
+                self.assertEqual(fresh_db.get(TenantMembership, membership.id).status, "active")
+                self.assertIsNotNone(fresh_db.get(User, hospital_user.id))
+                suspended_event = fresh_db.query(AuditEvent).filter_by(
+                    action="tenant.suspended", resource_id=tenant.id,
+                ).one()
+                self.assertEqual(suspended_event.actor_user_id, platform_owner.id)
+                self.assertEqual(suspended_event.previous_status, "active")
+                self.assertEqual(suspended_event.new_status, "suspended")
             with self.assertRaises(HTTPException) as blocked:
-                require_tenant_membership(db, admin_identity, tenant.id)
+                require_tenant_membership(db, hospital_identity, tenant.id)
             self.assertEqual(blocked.exception.status_code, 404)
 
             restored = update_tenant_status(
@@ -158,10 +169,59 @@ class HospitalUsernameLoginTests(unittest.TestCase):
             )
             self.assertEqual(restored.status, "active")
             self.assertEqual(db.get(TenantMembership, membership.id).status, "active")
-            self.assertEqual(
-                db.query(AuditEvent).filter_by(action="tenant.reactivated", resource_id=tenant.id).count(),
-                1,
-            )
+            with Session(self.engine) as fresh_db:
+                self.assertEqual(fresh_db.get(Tenant, tenant.id).status, "active")
+                self.assertIsNotNone(fresh_db.get(TenantMembership, membership.id))
+                restored_event = fresh_db.query(AuditEvent).filter_by(
+                    action="tenant.reactivated", resource_id=tenant.id,
+                ).one()
+                self.assertEqual(restored_event.previous_status, "suspended")
+                self.assertEqual(restored_event.new_status, "active")
+            require_tenant_membership(db, hospital_identity, tenant.id)
+
+    def test_repeated_status_updates_are_idempotent(self) -> None:
+        with Session(self.engine) as db:
+            admin = User(email="owner@example.invalid", status="active", email_verified=True)
+            tenant = Tenant(name="Idempotent Hospital", status="suspended", timezone="Asia/Kolkata")
+            db.add_all([admin, tenant])
+            db.flush()
+            db.add(PlatformAdmin(user_id=admin.id))
+            db.commit()
+            identity = AuthenticatedUser(admin, AuthSession(user_id=admin.id, token_hash="c" * 64), True)
+            payload = TenantStatusUpdateRequest(status="suspended")
+
+            first = update_tenant_status(tenant.id, payload, make_request("/status"), None, identity, db)
+            second = update_tenant_status(tenant.id, payload, make_request("/status"), None, identity, db)
+
+            self.assertEqual(first.status, "suspended")
+            self.assertEqual(second.status, "suspended")
+            self.assertEqual(db.query(AuditEvent).filter_by(action="tenant.suspended", resource_id=tenant.id).count(), 0)
+
+    def test_status_commit_failure_rolls_back_and_does_not_return_success(self) -> None:
+        with Session(self.engine) as db:
+            admin = User(email="owner@example.invalid", status="active", email_verified=True)
+            tenant = Tenant(name="Failed Update Hospital", status="active", timezone="Asia/Kolkata")
+            db.add_all([admin, tenant])
+            db.flush()
+            db.add(PlatformAdmin(user_id=admin.id))
+            db.commit()
+            identity = AuthenticatedUser(admin, AuthSession(user_id=admin.id, token_hash="d" * 64), True)
+
+            with patch.object(db, "commit", side_effect=OperationalError("commit", {}, Exception("database unavailable"))):
+                with self.assertRaises(HTTPException) as caught:
+                    update_tenant_status(
+                        tenant.id,
+                        TenantStatusUpdateRequest(status="suspended"),
+                        make_request("/status"),
+                        None,
+                        identity,
+                        db,
+                    )
+
+            self.assertEqual(caught.exception.status_code, 503)
+            db.expire_all()
+            self.assertEqual(db.get(Tenant, tenant.id).status, "active")
+            self.assertEqual(db.query(AuditEvent).filter_by(resource_id=tenant.id).count(), 0)
 
     def test_non_platform_admin_cannot_change_hospital_status(self) -> None:
         with Session(self.engine) as db:

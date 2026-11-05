@@ -17,6 +17,8 @@ def record_event(
     tenant_id: UUID | None = None,
     resource_id: UUID | None = None,
     reason_code: str | None = None,
+    previous_status: str | None = None,
+    new_status: str | None = None,
     request_id: str | None = None,
 ) -> AuditEvent:
     if request_id is not None and (len(request_id) > 64 or re.fullmatch(r"[A-Za-z0-9._:-]+", request_id) is None):
@@ -31,6 +33,8 @@ def record_event(
         resource_id=resource_id,
         outcome=outcome,
         reason_code=reason_code,
+        previous_status=previous_status,
+        new_status=new_status,
         request_id=request_id,
     )
     db.add(event)

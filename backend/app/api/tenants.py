@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
@@ -192,10 +192,20 @@ def update_tenant_status(
             tenant_id=tenant.id,
             resource_id=tenant.id,
             reason_code="admin_requested",
+            previous_status=previous_status,
+            new_status=payload.status,
             request_id=request.headers.get("x-request-id"),
         )
-        db.commit()
-        db.refresh(tenant)
+        try:
+            db.commit()
+            db.refresh(tenant)
+        except SQLAlchemyError as exc:
+            db.rollback()
+            logger.error(
+                "Tenant status transaction failed reason_code=DATABASE_OR_SESSION_ERROR tenant_id=%s",
+                tenant_id,
+            )
+            raise HTTPException(status_code=503, detail="Hospital status could not be updated") from exc
 
     return TenantResponse(id=tenant.id, name=tenant.name, status=tenant.status, timezone=tenant.timezone)
 
@@ -308,6 +318,8 @@ def get_audit_events(
                 resource_id=event.resource_id,
                 outcome=event.outcome,
                 reason_code=event.reason_code,
+                previous_status=event.previous_status,
+                new_status=event.new_status,
                 request_id=event.request_id,
                 created_at=event.created_at,
             )

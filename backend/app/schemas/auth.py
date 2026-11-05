@@ -156,6 +156,8 @@ class AuditEventResponse(BaseModel):
     resource_id: UUID | None
     outcome: str
     reason_code: str | None
+    previous_status: str | None = None
+    new_status: str | None = None
     request_id: str | None
     created_at: datetime
 

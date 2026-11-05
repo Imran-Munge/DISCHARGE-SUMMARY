@@ -92,11 +92,11 @@ export default function AdminUsersPage() {
     setStatusBusy(true);
     setNotice("");
     try {
-      await request<Hospital>(`/v1/tenants/${selectedHospital.id}/status`, {
+      const updated = await request<Hospital>(`/v1/tenants/${selectedHospital.id}/status`, {
         method: "PATCH",
         body: JSON.stringify({ status: nextStatus }),
       });
-      await loadHospitals();
+      setHospitals((current) => current.map((hospital) => hospital.id === updated.id ? updated : hospital));
       setNotice(nextStatus === "suspended"
         ? `${selectedHospital.name} has been deactivated. Its records have been retained.`
         : `${selectedHospital.name} has been reactivated.`);
