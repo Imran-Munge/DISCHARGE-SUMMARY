@@ -1,4 +1,5 @@
 import unittest
+from uuid import uuid4
 
 from pydantic import ValidationError
 
@@ -8,15 +9,18 @@ from app.schemas.auth import AdminUserCreateRequest
 class AdminUserCreateValidationTests(unittest.TestCase):
     def valid_payload(self):
         return {
+            "tenant_id": str(uuid4()),
             "username": "dr.rahul",
             "password": "safe-temporary-password",
             "email": "doctor@example.com",
             "phone": "+919876543210",
+            "role": "doctor",
         }
 
     def test_accepts_valid_admin_user_payload(self):
         payload = AdminUserCreateRequest(**self.valid_payload())
         self.assertEqual(payload.username, "dr.rahul")
+        self.assertEqual(payload.role, "doctor")
         self.assertEqual(str(payload.email), "doctor@example.com")
 
     def test_rejects_each_invalid_or_missing_required_field(self):
