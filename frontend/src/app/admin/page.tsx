@@ -131,6 +131,8 @@ export default function AdminUsersPage() {
     }
   }
 
+  const activeTenants = tenants.filter(tenant => tenant.status === "active");
+
   if (allowed === null) return <main className="management-page"><section className="management-card">Loading admin workspace…</section></main>;
   if (!allowed) return <main className="management-page"><section className="management-card"><h1>Admin access required</h1><p>Sign in with the authorised platform-owner Google account to manage hospital workspaces.</p><Link className="management-primary" href="/login">Return to login</Link></section></main>;
 
@@ -145,9 +147,9 @@ export default function AdminUsersPage() {
 
         <section className="management-card">
           <div className="management-card-head"><span className="management-icon">＋</span><div><h2>Hospital workspace</h2><p>All authorised staff in this hospital work with the same hospital patient records.</p></div></div>
-          {tenants.length > 0 ? (
+          {activeTenants.length > 0 ? (
             <div className="management-form">
-              <label>Active hospital<select value={form.tenant_id} onChange={event => setForm(current => ({ ...current, tenant_id: event.target.value }))}>{tenants.filter(tenant => tenant.status === "active").map(tenant => <option key={tenant.id} value={tenant.id}>{tenant.name}</option>)}</select></label>
+              <label>Active hospital<select value={form.tenant_id} onChange={event => setForm(current => ({ ...current, tenant_id: event.target.value }))}>{activeTenants.map(tenant => <option key={tenant.id} value={tenant.id}>{tenant.name}</option>)}</select></label>
               <p className="management-notice">Workspace ready. New accounts will be added to the selected hospital.</p>
             </div>
           ) : (
@@ -158,7 +160,7 @@ export default function AdminUsersPage() {
           )}
         </section>
 
-        {tenants.some(tenant => tenant.status === "active") && (
+        {activeTenants.length > 0 && (
           <div className="management-grid admin-user-grid">
             <section className="management-card">
               <div className="management-card-head"><span className="management-icon">＋</span><div><h2>Create a staff account</h2><p>Each doctor and staff member gets their own username and password. No invitation PIN or email activation is needed.</p></div></div>
