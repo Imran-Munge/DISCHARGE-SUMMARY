@@ -31,6 +31,7 @@ class AdminUserCreateValidationTests(unittest.TestCase):
             ("password", {"password": "p" * 73}),
             ("email", {"email": "not-an-email"}),
             ("phone", {"phone": "123"}),
+            ("role", {"role": "superuser"}),
         ]
         for field, replacement in invalid_cases:
             with self.subTest(field=field, value=repr(replacement)):
@@ -41,7 +42,7 @@ class AdminUserCreateValidationTests(unittest.TestCase):
                 self.assertIn(field, {str(error["loc"][0]) for error in caught.exception.errors()})
 
     def test_rejects_missing_required_fields(self):
-        for field in self.valid_payload():
+        for field in ("tenant_id", "username", "password", "email", "phone"):
             with self.subTest(field=field):
                 payload = self.valid_payload()
                 payload.pop(field)
