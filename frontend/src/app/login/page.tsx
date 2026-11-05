@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Script from "next/script";
 import { authApi } from "../lib/auth-api";
@@ -49,7 +49,7 @@ export default function LoginPage() {
     } catch (error) { setNotice(error instanceof Error ? error.message : "Google sign-in is unavailable."); }
   }
 
-  async function signIn(event: React.FormEvent<HTMLFormElement>) {
+  useEffect(() => {\n    if (choice === "admin") void initializeGoogleSignIn();\n    // Google Identity Services is loaded by next/script; re-run when the Admin panel mounts.\n    // eslint-disable-next-line react-hooks/exhaustive-deps\n  }, [choice]);\n\n  async function signIn(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setNotice("");
     try {
       await authApi.passwordLogin(username.trim(), password);
