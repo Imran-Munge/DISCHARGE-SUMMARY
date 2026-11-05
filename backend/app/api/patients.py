@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.authz import AuthenticatedUser, get_authenticated_user, require_trusted_origin
 from app.db.dependencies import get_db
 from app.models import Patient, Tenant, TenantMembership
-from app.schemas.auth import PatientCreateRequest, PatientResponse
+from app.schemas.auth import PatientCreateRequest, PatientResponse\nfrom app.services.otp import InvalidPhoneNumber, normalize_phone
 
 router = APIRouter(prefix="/v1/patients", tags=["patients"])
 
@@ -62,7 +62,7 @@ def create_patient(
         owner_user_id=identity.user.id,
         patient_code=f"PT-{uuid4().hex[:10].upper()}",
         name=payload.name.strip(),
-        phone=payload.phone.strip(),
+        phone=phone,
         email=str(payload.email).strip().lower() if payload.email else None,
     )
     db.add(patient)
