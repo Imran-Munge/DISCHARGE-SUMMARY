@@ -1,4 +1,5 @@
 from fastapi import FastAPI, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from fastapi.responses import JSONResponse
@@ -32,6 +33,22 @@ app.include_router(tenants_router)
 app.include_router(uploads_router)
 app.include_router(users_router)
 app.include_router(patients_router)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(_request, exc: RequestValidationError):
+    # Never echo submitted values: validation errors can contain passwords or patient data.
+    errors = []
+    for error in exc.errors():
+        location = error.get("loc", ())
+        field = str(location[-1]) if location else "request"
+        message = str(error.get("msg", "Invalid value"))
+        if error.get("type") == "missing":
+            message = "This field is required."
+        elif error.get("type") in {"string_too_short", "string_too_long", "string_pattern_mismatch", "value_error"}:
+            message = message.removeprefix("Value error, ")
+        errors.append({"field": field, "message": message, "code": str(error.get("type", "invalid"))})
+    return JSONResponse(status_code=422, content={"detail": errors})
 
 
 @app.get("/")
