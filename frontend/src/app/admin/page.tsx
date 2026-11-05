@@ -7,6 +7,15 @@ import { Icon } from "../lib/Icon";
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 type Hospital = { id: string; name: string; status: string; timezone: string };
 type CreatedHospital = { tenant_id: string; name: string; username: string; status: string };
+type WorkspaceMembership = { tenant_id: string; hospital_name: string; role: string; membership_status: string; workspace_status: string };
+type WorkspaceUser = { user_id: string; username: string | null; email: string; account_status: string; created_at: string; memberships: WorkspaceMembership[] };
+type WorkspaceUserDirectory = {
+  items: WorkspaceUser[];
+  total: number;
+  page: number;
+  page_size: number;
+  summary: { total_users: number; active_users: number; inactive_users: number; hospital_admins: number; doctors: number; medical_staff: number };
+};
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
@@ -39,6 +48,16 @@ export default function AdminUsersPage() {
   const [selectedHospital, setSelectedHospital] = useState<Hospital | null>(null);
   const [confirmationName, setConfirmationName] = useState("");
   const [statusBusy, setStatusBusy] = useState(false);
+  const [directory, setDirectory] = useState<WorkspaceUserDirectory | null>(null);
+  const [directorySearch, setDirectorySearch] = useState("");
+  const [directoryRole, setDirectoryRole] = useState("");
+  const [directoryAccountStatus, setDirectoryAccountStatus] = useState("");
+  const [directoryWorkspaceStatus, setDirectoryWorkspaceStatus] = useState("");
+  const [directoryPage, setDirectoryPage] = useState(1);
+  const [directoryLoading, setDirectoryLoading] = useState(false);
+  const [directoryError, setDirectoryError] = useState("");
+  const [directoryRefresh, setDirectoryRefresh] = useState(0);
+  const [selectedWorkspaceUser, setSelectedWorkspaceUser] = useState<WorkspaceUser | null>(null);
 
   async function loadHospitals() {
     const list = await request<Hospital[]>("/v1/tenants");
@@ -57,6 +76,23 @@ export default function AdminUsersPage() {
     }
     void load();
   }, []);
+
+  useEffect(() => {
+    if (allowed !== true) return;
+    let cancelled = false;
+    const params = new URLSearchParams({ page: String(directoryPage), page_size: "20" });
+    if (directorySearch.trim()) params.set("search", directorySearch.trim());
+    if (directoryRole) params.set("role", directoryRole);
+    if (directoryAccountStatus) params.set("account_status", directoryAccountStatus);
+    if (directoryWorkspaceStatus) params.set("workspace_status", directoryWorkspaceStatus);
+    setDirectoryLoading(true);
+    setDirectoryError("");
+    request<WorkspaceUserDirectory>(`/v1/admin/users/workspace-directory?${params.toString()}`)
+      .then(data => { if (!cancelled) setDirectory(data); })
+      .catch(error => { if (!cancelled) setDirectoryError(error instanceof Error ? error.message : "Could not load workspace users."); })
+      .finally(() => { if (!cancelled) setDirectoryLoading(false); });
+    return () => { cancelled = true; };
+  }, [allowed, directorySearch, directoryRole, directoryAccountStatus, directoryWorkspaceStatus, directoryPage, directoryRefresh]);
 
   async function createHospital(event: FormEvent) {
     event.preventDefault();
@@ -97,6 +133,7 @@ export default function AdminUsersPage() {
         body: JSON.stringify({ status: nextStatus }),
       });
       setHospitals((current) => current.map((hospital) => hospital.id === updated.id ? updated : hospital));
+      setDirectoryRefresh(value => value + 1);
       setNotice(nextStatus === "suspended"
         ? `${selectedHospital.name} has been deactivated. Its records have been retained.`
         : `${selectedHospital.name} has been reactivated.`);
@@ -184,7 +221,89 @@ export default function AdminUsersPage() {
           )}
           <p className="admin-retention-note"><Icon name="shield-check" size={15}/> Deactivation blocks hospital access. Patient records and audit history are retained.</p>
         </section>
+
+        <section className="management-card workspace-directory-card">
+          <div className="management-card-head workspace-directory-heading">
+            <span className="management-icon"><Icon name="users" size={20}/></span>
+            <div><h2>Workspace users</h2><p>Registered email accounts and the hospital workspaces they can access.</p></div>
+          </div>
+
+          {directory?.summary && (
+            <div className="workspace-user-stats">
+              <div><span>Total accounts</span><strong>{directory.summary.total_users}</strong></div>
+              <div><span>Active accounts</span><strong>{directory.summary.active_users}</strong></div>
+              <div><span>Inactive accounts</span><strong>{directory.summary.inactive_users}</strong></div>
+              <div><span>Hospital admins</span><strong>{directory.summary.hospital_admins}</strong></div>
+              <div><span>Doctors</span><strong>{directory.summary.doctors}</strong></div>
+              <div><span>Medical staff</span><strong>{directory.summary.medical_staff}</strong></div>
+            </div>
+          )}
+
+          <div className="workspace-user-filters">
+            <label className="workspace-user-search"><Icon name="mail" size={16}/><input aria-label="Search by email or username" value={directorySearch} onChange={event => { setDirectorySearch(event.target.value); setDirectoryPage(1); }} placeholder="Search email or username"/></label>
+            <select aria-label="Filter by role" value={directoryRole} onChange={event => { setDirectoryRole(event.target.value); setDirectoryPage(1); }}>
+              <option value="">All roles</option><option value="hospital_admin">Hospital admin</option><option value="doctor">Doctor</option><option value="medical_staff">Medical staff</option>
+            </select>
+            <select aria-label="Filter by account status" value={directoryAccountStatus} onChange={event => { setDirectoryAccountStatus(event.target.value); setDirectoryPage(1); }}>
+              <option value="">All account statuses</option><option value="active">Active</option><option value="invited">Invited</option><option value="disabled">Disabled</option>
+            </select>
+            <select aria-label="Filter by workspace status" value={directoryWorkspaceStatus} onChange={event => { setDirectoryWorkspaceStatus(event.target.value); setDirectoryPage(1); }}>
+              <option value="">All workspace statuses</option><option value="active">Active workspace</option><option value="suspended">Suspended workspace</option><option value="pending">Pending workspace</option>
+            </select>
+          </div>
+
+          {directoryError && <p className="management-notice workspace-directory-error" role="alert">{directoryError}</p>}
+          {directoryLoading && !directory ? <p className="workspace-directory-empty">Loading registered accounts…</p> : directory && directory.items.length > 0 ? (
+            <>
+              <div className="workspace-user-table-wrap">
+                <table className="workspace-user-table">
+                  <thead><tr><th>Account</th><th>Registered email</th><th>Hospital workspaces & roles</th><th>Account status</th><th>Joined</th><th></th></tr></thead>
+                  <tbody>
+                    {directory.items.map(user => (
+                      <tr key={user.user_id}>
+                        <td><strong>{user.username || "User account"}</strong><span className="workspace-user-id">{user.user_id.slice(0, 8)}</span></td>
+                        <td className="workspace-user-email">{user.email}</td>
+                        <td><div className="workspace-membership-list">{user.memberships.map(membership => (
+                          <div className="workspace-membership" key={membership.tenant_id}>
+                            <strong>{membership.hospital_name}</strong>
+                            <span>{membership.role.replaceAll("_", " ")} · {membership.membership_status}</span>
+                            <span className={"workspace-status-dot " + membership.workspace_status}>{membership.workspace_status}</span>
+                          </div>
+                        ))}</div></td>
+                        <td><span className={"workspace-account-badge " + user.account_status}>{user.account_status}</span></td>
+                        <td>{new Date(user.created_at).toLocaleDateString()}</td>
+                        <td><button type="button" className="workspace-user-view" onClick={() => setSelectedWorkspaceUser(user)}>View</button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="workspace-directory-footer">
+                <span>Showing {(directory.page - 1) * directory.page_size + 1}–{Math.min(directory.page * directory.page_size, directory.total)} of {directory.total} accounts</span>
+                <div><button type="button" className="management-secondary" disabled={directoryPage <= 1 || directoryLoading} onClick={() => setDirectoryPage(page => Math.max(1, page - 1))}>Previous</button><span>Page {directory.page}</span><button type="button" className="management-secondary" disabled={directoryPage * directory.page_size >= directory.total || directoryLoading} onClick={() => setDirectoryPage(page => page + 1)}>Next</button></div>
+              </div>
+            </>
+          ) : !directoryLoading ? <p className="workspace-directory-empty">No registered workspace accounts match these filters.</p> : <p className="workspace-directory-empty">Updating account list…</p>}
+          <p className="admin-retention-note"><Icon name="shield-check" size={15}/> Email addresses and workspace memberships are read from the database. Passwords, session tokens, and patient information are never displayed.</p>
+        </section>
       </div>
+
+      {selectedWorkspaceUser && (
+        <div className="admin-confirm-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSelectedWorkspaceUser(null); }}>
+          <section className="admin-confirm-dialog workspace-user-detail" role="dialog" aria-modal="true" aria-labelledby="workspace-user-detail-title">
+            <button type="button" className="admin-confirm-close" onClick={() => setSelectedWorkspaceUser(null)} aria-label="Close user details"><Icon name="x" size={18}/></button>
+            <p className="eyebrow">REGISTERED WORKSPACE ACCOUNT</p>
+            <h2 id="workspace-user-detail-title">{selectedWorkspaceUser.username || "User account"}</h2>
+            <p className="workspace-detail-email">{selectedWorkspaceUser.email}</p>
+            <div className="workspace-detail-meta"><span>Account status</span><strong>{selectedWorkspaceUser.account_status}</strong><span>Joined</span><strong>{new Date(selectedWorkspaceUser.created_at).toLocaleString()}</strong></div>
+            <h3>Hospital memberships</h3>
+            <div className="workspace-detail-memberships">{selectedWorkspaceUser.memberships.map(membership => (
+              <div key={membership.tenant_id}><strong>{membership.hospital_name}</strong><span>{membership.role.replaceAll("_", " ")}</span><span>Membership: {membership.membership_status}</span><span>Workspace: {membership.workspace_status}</span></div>
+            ))}</div>
+            <div className="admin-confirm-actions"><button type="button" className="management-secondary" onClick={() => setSelectedWorkspaceUser(null)}>Close</button></div>
+          </section>
+        </div>
+      )}
 
       {selectedHospital && (
         <div className="admin-confirm-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeStatusDialog(); }}>
