@@ -1556,6 +1556,88 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
 
 .patient-workspace-content > .patient-workspace-toolbar h1 { margin:0 0 8px; }
 .patient-workspace-content .directory-panel + .directory-panel { margin-top:20px; }
+.create-summary-heading { align-items:center; margin-top:22px; }
+.create-summary-heading .patient-workspace-lead { max-width:700px; margin-top:3px; font-size:15px; }
+.summary-drafts { padding:20px; }
+.summary-drafts h2 { margin:0; font-size:18px; }
+.summary-workflow-panel { padding:24px clamp(18px,4vw,40px); }
+.summary-workflow-panel .workflow-step { flex:1; }
+.summary-workflow-panel .workflow-step.complete > span { background:#e7f1e7; color:#356344; }
+.summary-workflow-panel .workflow-step.current strong { color:#24533a; }
+.summary-step { max-width:880px; margin:0 auto; padding:15px 0 6px; }
+.summary-step h2 { margin:7px 0 9px; color:#244431; font-size:25px; }
+.summary-step > .eyebrow { margin-bottom:7px; }
+.summary-step-title { display:flex; justify-content:space-between; align-items:flex-start; gap:18px; margin-bottom:20px; }
+.summary-step-title p, .summary-intro { margin:5px 0 0; color:#718074; font-size:13px; line-height:1.6; }
+.summary-patient-tag { flex:0 0 auto; padding:7px 10px; border:1px solid #e1eae1; border-radius:20px; background:#f3f8f3; color:#42684a; font-size:11px; }
+.summary-add-patient { margin:0 0 10px; }
+.summary-new-patient { display:grid; grid-template-columns:1fr 1fr; gap:0 16px; margin:15px 0; padding:18px; border:1px solid #e5ebe2; border-radius:12px; background:#fafcf9; }
+.summary-new-patient .create-field:last-of-type { grid-column:1/-1; }
+.summary-new-patient input { min-height:42px; padding:0 11px; border:1px solid #e1e7df; border-radius:8px; background:white; font:inherit; }
+.summary-new-patient .primary-button { justify-self:start; padding:0 16px; }
+.summary-upload-zone { position:relative; display:flex; flex-direction:column; align-items:center; gap:9px; min-height:230px; padding:30px 18px; border:1px dashed #b9cfbc; border-radius:14px; background:#f7faf6; color:#67786a; text-align:center; transition:border-color .16s ease, background .16s ease; }
+.summary-upload-zone:hover, .summary-upload-zone:focus-within { border-color:#6f9677; background:#f1f7f1; }
+.summary-upload-zone input { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; clip-path:inset(50%); }
+.summary-upload-icon { display:grid; place-items:center; width:44px; height:44px; margin-bottom:4px; border-radius:13px; background:#e8f1e8; color:#356344; }
+.summary-upload-zone strong { color:#2d4835; font-size:15px; }
+.summary-upload-zone > span:not(.summary-upload-icon) { font-size:12px; }
+.summary-upload-zone > small { color:#89958a; font-size:11px; }
+.summary-upload-zone .secondary-button { min-height:36px; padding:0 14px; }
+.summary-file-list { display:flex; flex-direction:column; gap:7px; margin-top:15px; }
+.summary-file-row { display:flex; align-items:center; gap:12px; min-width:0; padding:12px 13px; border:1px solid #e5ebe4; border-radius:10px; background:#fff; color:#4d6a53; }
+.summary-file-main { display:flex; flex:1; flex-direction:column; gap:4px; min-width:0; }
+.summary-file-main strong { overflow:hidden; color:#34473a; font-size:12px; font-weight:620; text-overflow:ellipsis; white-space:nowrap; }
+.summary-file-main small { color:#89958a; font-size:10px; }
+.summary-file-main em { color:#a6423b; font-size:11px; font-style:normal; }
+.summary-file-main progress { width:100%; height:5px; accent-color:#39764a; }
+.summary-file-status { flex:0 0 auto; color:#748075; font-size:10px; text-align:right; }
+.summary-file-status.quarantined, .summary-file-status.clean { color:#47734f; }
+.summary-file-status.rejected, .summary-file-status.failed { color:#a6423b; }
+.summary-file-status.uploading { color:#607d63; }
+.summary-remove-file { flex:0 0 auto; padding:6px 8px; border:0; border-radius:7px; background:transparent; color:#6d796f; font-size:10px; cursor:pointer; }
+.summary-remove-file:hover { background:#f2f6f1; color:#315d3b; }
+.summary-empty-files { margin:0; padding:17px; border:1px solid #edf0eb; border-radius:10px; color:#859086; font-size:12px; text-align:center; }
+.summary-upload-button { display:flex; gap:8px; margin-top:12px; padding:0 15px; }
+.summary-help { margin:12px 0 0; color:#78867a; font-size:11px; line-height:1.55; }
+.summary-inline-error { margin:10px 0 0; color:#a6423b; font-size:12px; }
+.intake-feedback-error { display:flex; justify-content:space-between; align-items:center; gap:15px; border-color:#f0d5d1; background:#fff6f4; color:#9d403a; }
+.summary-optional-section { margin:22px 0 24px; padding:17px; border:1px solid #e6ece4; border-radius:12px; background:#fcfdfb; }
+.summary-optional-heading { display:flex; justify-content:space-between; gap:12px; color:#55715a; }
+.summary-optional-heading h3 { margin:0; color:#344d39; font-size:15px; }
+.summary-optional-heading p { margin:5px 0 0; color:#819083; font-size:11px; }
+.summary-audio-actions { display:flex; flex-wrap:wrap; gap:9px; margin:16px 0 0; }
+.summary-audio-actions .secondary-button { min-height:38px; padding:0 12px; }
+.summary-notes-field { margin-top:22px; }
+.summary-notes-field > span { color:#718074; font-weight:500; }
+.summary-notes-field textarea { min-height:130px; padding:12px; border:1px solid #e1e7df; border-radius:9px; font:inherit; }
+.summary-review-block { display:flex; flex-direction:column; gap:5px; margin-top:11px; padding:14px 15px; border:1px solid #e8ede6; border-radius:10px; background:#fff; }
+.summary-review-block > span { color:#859186; font-size:10px; text-transform:uppercase; letter-spacing:.06em; }
+.summary-review-block > strong { color:#344a38; font-size:13px; }
+.summary-review-block > small { color:#768578; font-size:11px; line-height:1.5; }
+.summary-review-block > p { margin:3px 0 0; color:#526354; font-size:12px; line-height:1.6; white-space:pre-wrap; }
+.summary-review-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:15px; }
+.summary-generation-notice { display:flex; gap:12px; margin:18px 0; padding:15px; border:1px solid #dfe9dd; border-radius:11px; background:#f3f8f2; color:#45684c; }
+.summary-generation-notice svg { flex:0 0 auto; }
+.summary-generation-notice strong { color:#2e5638; font-size:13px; }
+.summary-generation-notice p { margin:6px 0 0; color:#617765; font-size:12px; line-height:1.65; }
+.create-actions button:disabled { cursor:not-allowed; opacity:.55; box-shadow:none; }
+@media (max-width:700px) {
+  .summary-workflow-panel { padding:14px; }
+  .summary-workflow-panel .workflow-steps { align-items:stretch; flex-direction:row; overflow-x:auto; padding:12px 8px; }
+  .summary-workflow-panel .workflow-step { flex:0 0 auto; }
+  .summary-workflow-panel .workflow-step strong { white-space:normal; }
+  .summary-step-title { flex-direction:column; }
+  .summary-file-row { align-items:flex-start; flex-wrap:wrap; }
+  .summary-file-status { margin-left:30px; text-align:left; }
+  .summary-review-actions > button { flex:1; }
+  .summary-new-patient { grid-template-columns:1fr; }
+  .summary-new-patient .create-field:last-of-type { grid-column:auto; }
+}
+.create-summary-page .patient-workspace-content { padding-top:clamp(28px,4vw,48px); }
+.create-summary-page .create-summary-heading h1 { margin:0 0 7px; font-size:clamp(32px,4vw,48px); }
+.create-summary-page .create-summary-heading { padding:19px 23px; }
+.create-summary-page .summary-workflow-panel { max-width:100%; }
+@media (prefers-reduced-motion:reduce) { .summary-upload-zone { transition:none; } }
 .draft-list { border-top:1px solid #e8ede7; }
 .draft-row { display:grid; grid-template-columns:minmax(180px, 1fr) minmax(220px, 1.4fr) auto auto; align-items:center; gap:18px; padding:16px 0; border-bottom:1px solid #edf1ec; }
 .draft-row div { display:flex; flex-direction:column; gap:5px; min-width:0; }

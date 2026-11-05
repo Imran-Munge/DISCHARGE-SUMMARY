@@ -130,9 +130,16 @@ class UploadCreateRequest(BaseModel):
         "application/pdf",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "audio/mpeg",
+        "audio/wav",
+        "audio/mp4",
+        "audio/webm",
+        "audio/ogg",
     ]
     size_bytes: int = Field(gt=0)
     checksum_sha256: str = Field(pattern=r"^[A-Za-z0-9+/]{43}=$")
+    encounter_id: UUID
+    original_filename: str = Field(min_length=1, max_length=255)
 
 
 class UploadCreateResponse(BaseModel):
@@ -145,6 +152,16 @@ class UploadCreateResponse(BaseModel):
 class UploadResponse(BaseModel):
     upload_id: UUID
     status: str
+
+
+class EncounterUploadResponse(BaseModel):
+    upload_id: UUID
+    encounter_id: UUID
+    original_filename: str
+    content_type: str
+    expected_bytes: int
+    status: str
+    created_at: datetime
 
 
 class AuditEventResponse(BaseModel):

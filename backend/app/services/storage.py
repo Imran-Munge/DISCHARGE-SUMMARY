@@ -15,6 +15,8 @@ from app.core.config import settings
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 ALLOWED_CONTENT_TYPES = {"application/pdf", DOCX, XLSX}
+AUDIO_CONTENT_TYPES = {"audio/mpeg", "audio/wav", "audio/mp4", "audio/webm", "audio/ogg"}
+ALLOWED_CONTENT_TYPES |= AUDIO_CONTENT_TYPES
 
 
 class StorageUnavailable(Exception):
@@ -116,6 +118,29 @@ class PrivateS3Storage:
         if content_type == "application/pdf":
             if not body.startswith(b"%PDF-"):
                 raise InvalidUpload("File content does not match PDF type")
+            return
+        if content_type == "audio/mpeg":
+            valid = body.startswith(b"ID3") or (
+                len(body) >= 2 and body[0] == 0xFF and body[1] & 0xE0 == 0xE0
+            )
+            if not valid:
+                raise InvalidUpload("File content does not match MPEG audio type")
+            return
+        if content_type == "audio/wav":
+            if len(body) < 12 or body[:4] != b"RIFF" or body[8:12] != b"WAVE":
+                raise InvalidUpload("File content does not match WAV audio type")
+            return
+        if content_type == "audio/mp4":
+            if len(body) < 8 or body[4:8] != b"ftyp":
+                raise InvalidUpload("File content does not match MP4 audio type")
+            return
+        if content_type == "audio/webm":
+            if not body.startswith(b"\x1a\x45\xdf\xa3"):
+                raise InvalidUpload("File content does not match WebM audio type")
+            return
+        if content_type == "audio/ogg":
+            if not body.startswith(b"OggS"):
+                raise InvalidUpload("File content does not match Ogg audio type")
             return
         if content_type not in {DOCX, XLSX}:
             raise InvalidUpload("Unsupported file type")

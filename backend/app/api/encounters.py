@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.authz import AuthenticatedUser, get_authenticated_user
 from app.db.dependencies import get_db
-from app.models import DischargeSummary, Encounter, Patient, TenantMembership
+from app.models import DischargeSummary, Encounter, Patient, Tenant, TenantMembership
 from app.schemas.encounters import EncounterCreate, EncounterResponse, EncounterUpdate, SummaryResponse
 from app.services.audit import record_event
 
@@ -17,7 +17,9 @@ router = APIRouter(prefix="/v1", tags=["encounters"])
 def _tenant_id(db: Session, identity: AuthenticatedUser) -> UUID:
     membership = db.scalar(
         select(TenantMembership)
+        .join(Tenant, Tenant.id == TenantMembership.tenant_id)
         .where(TenantMembership.user_id == identity.user.id, TenantMembership.status == "active")
+        .where(Tenant.status == "active")
         .order_by(TenantMembership.created_at.asc())
     )
     if membership is None:

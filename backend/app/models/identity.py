@@ -245,11 +245,14 @@ class UploadObject(UUIDPrimaryKey, Timestamped, Base):
         CheckConstraint("status IN ('pending_upload', 'quarantined', 'clean', 'rejected')", name="ck_upload_objects_status"),
         CheckConstraint("expected_bytes > 0", name="ck_upload_objects_expected_bytes"),
         Index("ix_upload_objects_tenant_created", "tenant_id", "created_at"),
+        Index("ix_upload_objects_encounter", "encounter_id"),
         Index("ix_upload_objects_status", "status"),
     )
 
     tenant_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    encounter_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("encounters.id", ondelete="SET NULL"))
     uploaded_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    original_filename: Mapped[str | None] = mapped_column(String(255))
     storage_key: Mapped[str] = mapped_column(String(1024), nullable=False, unique=True)
     content_type: Mapped[str] = mapped_column(String(128), nullable=False)
     expected_bytes: Mapped[int] = mapped_column(Integer, nullable=False)

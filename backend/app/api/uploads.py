@@ -1,14 +1,14 @@
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.authz import AuthenticatedUser, get_authenticated_user, require_tenant_membership, require_trusted_origin
 from app.core.config import settings
 from app.db.dependencies import get_db
-from app.models import UploadObject
-from app.schemas.auth import UploadCreateRequest, UploadCreateResponse, UploadResponse
+from app.models import Encounter, UploadObject
+from app.schemas.auth import EncounterUploadResponse, UploadCreateRequest, UploadCreateResponse, UploadResponse
 from app.services.audit import record_event
 from app.services.storage import InvalidUpload, PrivateS3Storage, StorageUnavailable
 
@@ -26,8 +26,18 @@ def create_upload(
     db: Session = Depends(get_db),
 ) -> UploadCreateResponse:
     require_tenant_membership(db, identity, tenant_id)
+    encounter = db.scalar(select(Encounter).where(
+        Encounter.id == payload.encounter_id,
+        Encounter.tenant_id == tenant_id,
+    ))
+    if encounter is None:
+        raise HTTPException(status_code=404, detail="Encounter not found")
     if payload.size_bytes > settings.UPLOAD_MAX_BYTES:
         raise HTTPException(status_code=413, detail="Upload exceeds the configured size limit")
+    original_filename = payload.original_filename.replace("\\", "/").split("/")[-1]
+    original_filename = "".join(character for character in original_filename if character.isprintable()).strip()
+    if not original_filename:
+        raise HTTPException(status_code=422, detail="A valid filename is required")
     try:
         storage = PrivateS3Storage()
         upload_id = uuid4()
@@ -40,7 +50,9 @@ def create_upload(
     upload = UploadObject(
         id=upload_id,
         tenant_id=tenant_id,
+        encounter_id=encounter.id,
         uploaded_by_user_id=identity.user.id,
+        original_filename=original_filename[:255],
         storage_key=grant.storage_key,
         content_type=payload.content_type,
         expected_bytes=payload.size_bytes,
@@ -61,6 +73,38 @@ def create_upload(
         upload_headers=grant.headers,
         expires_in_seconds=settings.UPLOAD_URL_TTL_SECONDS,
     )
+
+
+@router.get("", response_model=list[EncounterUploadResponse])
+def list_encounter_uploads(
+    tenant_id: UUID,
+    encounter_id: UUID = Query(),
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+) -> list[EncounterUploadResponse]:
+    require_tenant_membership(db, identity, tenant_id)
+    encounter = db.scalar(select(Encounter).where(
+        Encounter.id == encounter_id,
+        Encounter.tenant_id == tenant_id,
+    ))
+    if encounter is None:
+        raise HTTPException(status_code=404, detail="Encounter not found")
+    uploads = db.scalars(select(UploadObject).where(
+        UploadObject.tenant_id == tenant_id,
+        UploadObject.encounter_id == encounter_id,
+    ).order_by(UploadObject.created_at.asc())).all()
+    return [
+        EncounterUploadResponse(
+            upload_id=upload.id,
+            encounter_id=encounter_id,
+            original_filename=upload.original_filename or "Uploaded document",
+            content_type=upload.content_type,
+            expected_bytes=upload.expected_bytes,
+            status=upload.status,
+            created_at=upload.created_at,
+        )
+        for upload in uploads
+    ]
 
 
 @router.post("/{upload_id}/complete", response_model=UploadResponse)

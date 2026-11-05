@@ -1,14 +1,12 @@
-
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { DragEvent, FormEvent, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Icon } from "../lib/Icon";
 import { WorkspaceHeader } from "../lib/WorkspaceHeader";
 
-const API = (
-  process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000"
-).replace(/\/$/, "");
+const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
 type Patient = {
   id: string;
@@ -19,881 +17,566 @@ type Patient = {
   created_at: string;
 };
 
-type Summary = {
-  id: string;
-  template_type: string;
-  clinical_notes: string | null;
-  status: string;
-  updated_at: string;
-};
-
 type Encounter = {
   id: string;
+  tenant_id: string;
   encounter_number: string;
-  patient: {
-    id: string;
-    patient_code: string;
-    name: string;
-  };
-  admission_date: string | null;
-  discharge_date: string | null;
-  department: string | null;
-  ward: string | null;
-  bed_number: string | null;
-  attending_doctor_id: string | null;
-  discharge_type: string | null;
-  discharge_condition: string | null;
+  patient: Pick<Patient, "id" | "patient_code" | "name">;
   status: string;
+  summary: { id: string; status: string; clinical_notes: string | null } | null;
   updated_at: string;
-  summary: Summary | null;
 };
 
-const templates = [
-  ["standard", "Standard Hospital Discharge"],
-  ["medicine", "Medicine"],
-  ["surgical", "Surgical"],
-  ["obstetrics", "Obstetrics"],
-] as const;
-
-const emptyForm = {
-  patient_id: "",
-  admission_date: "",
-  discharge_date: "",
-  department: "",
-  ward: "",
-  bed_number: "",
-  attending_doctor_id: "",
-  discharge_type: "",
-  discharge_condition: "",
-  template_type: "standard",
-  clinical_notes: "",
+type StoredUpload = {
+  upload_id: string;
+  encounter_id: string;
+  original_filename: string;
+  content_type: string;
+  expected_bytes: number;
+  status: "pending_upload" | "quarantined" | "clean" | "rejected";
+  created_at: string;
 };
 
-function displayDate(value: string | null) {
-  return value
-    ? new Date(value).toLocaleString([], {
-        dateStyle: "medium",
-        timeStyle: "short",
-      })
-    : "Not recorded";
+type FileKind = "document" | "audio";
+type QueuedFile = {
+  id: string;
+  file: File;
+  kind: FileKind;
+  state: "ready" | "uploading" | "failed";
+  progress: number;
+  error?: string;
+};
+
+const DOCUMENT_TYPES: Record<string, string> = {
+  pdf: "application/pdf",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+};
+const AUDIO_TYPES: Record<string, string> = {
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  m4a: "audio/mp4",
+  mp4: "audio/mp4",
+  webm: "audio/webm",
+  ogg: "audio/ogg",
+};
+
+function fileContentType(file: File, kind: FileKind): string | null {
+  const allowed = kind === "document" ? DOCUMENT_TYPES : AUDIO_TYPES;
+  const extension = file.name.split(".").pop()?.toLowerCase() || "";
+  const inferred = allowed[extension];
+  if (file.type && Object.values(allowed).includes(file.type)) return file.type;
+  if (inferred) return inferred;
+  return null;
 }
 
-function errorDetail(data: unknown, fallback: string): string {
-  if (!data || typeof data !== "object") return fallback;
+function formatSize(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
-  const detail = (data as { detail?: unknown }).detail;
+function statusText(status: StoredUpload["status"]): string {
+  if (status === "clean") return "Scanned and available";
+  if (status === "quarantined") return "Received · scan pending";
+  if (status === "rejected") return "Rejected by file validation";
+  return "Upload not confirmed";
+}
 
+async function errorMessage(response: Response, fallback: string): Promise<string> {
+  const data = await response.json().catch(() => null);
+  const detail = data?.detail;
   if (typeof detail === "string") return detail;
-
   if (Array.isArray(detail)) {
-    const messages = detail
-      .map((item: unknown) => {
-        if (!item || typeof item !== "object") return "";
-        const entry = item as { message?: string; msg?: string };
-        return entry.message || entry.msg || "";
-      })
-      .filter(Boolean);
-
-    return messages.join(" ") || fallback;
+    const messages = detail.map((entry) => entry?.message || entry?.msg).filter(Boolean);
+    if (messages.length) return messages.join(" ");
   }
-
-  if (
-    detail &&
-    typeof detail === "object" &&
-    "message" in detail &&
-    typeof detail.message === "string"
-  ) {
-    return detail.message;
-  }
-
   return fallback;
 }
 
-async function responseError(
-  response: Response,
-  fallback: string
-): Promise<string> {
-  const data = await response.json().catch(() => null);
-  return errorDetail(data, fallback);
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${API}${path}`, {
+      ...init,
+      credentials: "include",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    });
+  } catch {
+    throw new Error("Unable to reach the server. Check your connection and try again.");
+  }
+  if (response.status === 401) {
+    window.dispatchEvent(new Event("summary-auth-required"));
+    throw new Error("Your session has expired. Sign in again to continue.");
+  }
+  if (!response.ok) throw new Error(await errorMessage(response, "The request could not be completed."));
+  return response.json() as Promise<T>;
+}
+
+function checksumBase64(file: File): Promise<string> {
+  return file.arrayBuffer().then(async (buffer) => {
+    const digest = await crypto.subtle.digest("SHA-256", buffer);
+    return btoa(String.fromCharCode(...new Uint8Array(digest)));
+  });
+}
+
+function putFile(url: string, headers: Record<string, string>, file: File, onProgress: (progress: number) => void): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url);
+    Object.entries(headers).forEach(([name, value]) => xhr.setRequestHeader(name, value));
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
+    };
+    xhr.onerror = () => reject(new Error("The private file upload failed. Check your connection and retry."));
+    xhr.onabort = () => reject(new Error("The private file upload was cancelled."));
+    xhr.onload = () => xhr.status >= 200 && xhr.status < 300
+      ? resolve()
+      : reject(new Error(`The private file store rejected the upload (HTTP ${xhr.status}).`));
+    xhr.send(file);
+  });
 }
 
 export default function CreateSummaryPage() {
+  const router = useRouter();
   const [patients, setPatients] = useState<Patient[]>([]);
   const [drafts, setDrafts] = useState<Encounter[]>([]);
-  const [form, setForm] = useState(emptyForm);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [patientId, setPatientId] = useState("");
+  const [encounter, setEncounter] = useState<Encounter | null>(null);
+  const [storedUploads, setStoredUploads] = useState<StoredUpload[]>([]);
+  const [queuedFiles, setQueuedFiles] = useState<QueuedFile[]>([]);
+  const [notes, setNotes] = useState("");
+  const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [patientError, setPatientError] = useState("");
   const [notice, setNotice] = useState("");
-  const [patientLoadError, setPatientLoadError] = useState("");
-  const [step, setStep] = useState(1);
+  const [newPatientOpen, setNewPatientOpen] = useState(false);
+  const [newPatientName, setNewPatientName] = useState("");
+  const [newPatientPhone, setNewPatientPhone] = useState("");
+  const [newPatientEmail, setNewPatientEmail] = useState("");
+  const [recording, setRecording] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const audioInputRef = useRef<HTMLInputElement>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const recordingChunks = useRef<Blob[]>([]);
 
-  const selected = patients.find(
-    (patient) => patient.id === form.patient_id
-  );
+  const selectedPatient = patients.find((patient) => patient.id === patientId) || null;
+  const documents = storedUploads.filter((upload) => !upload.content_type.startsWith("audio/"));
+  const audioUploads = storedUploads.filter((upload) => upload.content_type.startsWith("audio/"));
+  const acceptedDocumentCount = documents.filter((upload) => upload.status === "quarantined" || upload.status === "clean").length;
+  const documentQueue = queuedFiles.filter((item) => item.kind === "document");
+  const audioQueue = queuedFiles.filter((item) => item.kind === "audio");
 
-  async function load() {
-    setLoading(true);
-    setPatientLoadError("");
-    setNotice("");
-
-    try {
-      const [patientResponse, draftResponse] = await Promise.all([
-        fetch(`${API}/v1/patients`, {
-          credentials: "include",
-          cache: "no-store",
-        }),
-        fetch(`${API}/v1/encounters/drafts`, {
-          credentials: "include",
-          cache: "no-store",
-        }),
-      ]);
-
-      if (
-        patientResponse.status === 401 ||
-        draftResponse.status === 401
-      ) {
-        window.location.assign("/login");
-        return;
-      }
-
-      if (!patientResponse.ok) {
-        throw new Error(
-          await responseError(
-            patientResponse,
-            "Unable to load patients."
-          )
-        );
-      }
-
-      if (!draftResponse.ok) {
-        throw new Error(
-          await responseError(
-            draftResponse,
-            "Unable to load existing drafts."
-          )
-        );
-      }
-
-      const patientRows = (await patientResponse.json()) as Patient[];
-      const draftRows = (await draftResponse.json()) as Encounter[];
-
-      setPatients(patientRows);
-      setDrafts(draftRows);
-
-      const requestedPatientId = new URLSearchParams(
-        window.location.search
-      ).get("patient_id");
-
-      setForm((current) => ({
-        ...current,
-        patient_id: patientRows.some(
-          (patient) => patient.id === requestedPatientId
-        )
-          ? requestedPatientId!
-          : current.patient_id,
-      }));
-    } catch (error) {
-      setPatientLoadError(
-        error instanceof Error
-          ? error.message
-          : "Unable to load the summary workspace."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }
+  useEffect(() => {
+    const redirectToLogin = () => router.push("/login");
+    window.addEventListener("summary-auth-required", redirectToLogin);
+    return () => window.removeEventListener("summary-auth-required", redirectToLogin);
+  }, [router]);
 
   useEffect(() => {
     let cancelled = false;
-
-    async function loadPatients() {
+    async function loadInitialData() {
       setLoading(true);
-      setPatientLoadError("");
-
+      setPatientError("");
       try {
-        const [patientResponse, draftResponse] = await Promise.all([
-          fetch(`${API}/v1/patients`, {
-            credentials: "include",
-            cache: "no-store",
-          }),
-          fetch(`${API}/v1/encounters/drafts`, {
-            credentials: "include",
-            cache: "no-store",
-          }),
+        const [patientRows, draftRows] = await Promise.all([
+          requestJson<Patient[]>("/v1/patients"),
+          requestJson<Encounter[]>("/v1/encounters/drafts"),
         ]);
-
-        if (
-          patientResponse.status === 401 ||
-          draftResponse.status === 401
-        ) {
-          window.location.assign("/login");
-          return;
-        }
-
-        if (!patientResponse.ok) {
-          throw new Error(
-            await responseError(
-              patientResponse,
-              "Unable to load patients."
-            )
-          );
-        }
-
-        if (!draftResponse.ok) {
-          throw new Error(
-            await responseError(
-              draftResponse,
-              "Unable to load existing drafts."
-            )
-          );
-        }
-
-        const patientRows = (await patientResponse.json()) as Patient[];
-        const draftRows = (await draftResponse.json()) as Encounter[];
-
         if (cancelled) return;
-
         setPatients(patientRows);
         setDrafts(draftRows);
-
-        const requestedPatientId = new URLSearchParams(
-          window.location.search
-        ).get("patient_id");
-
-        setForm((current) => ({
-          ...current,
-          patient_id: patientRows.some(
-            (patient) => patient.id === requestedPatientId
-          )
-            ? requestedPatientId!
-            : current.patient_id,
-        }));
+        const requestedId = new URLSearchParams(window.location.search).get("patient_id");
+        setPatientId(patientRows.some((patient) => patient.id === requestedId)
+          ? requestedId!
+          : patientRows[0]?.id || "");
       } catch (error) {
-        if (cancelled) return;
-
-        setPatientLoadError(
-          error instanceof Error
-            ? error.message
-            : "Unable to load the summary workspace."
-        );
+        if (!cancelled) setPatientError(error instanceof Error ? error.message : "Unable to load the summary workspace.");
       } finally {
         if (!cancelled) setLoading(false);
       }
     }
-
-    void loadPatients();
-
-    return () => {
-      cancelled = true;
-    };
+    void loadInitialData();
+    return () => { cancelled = true; };
   }, []);
 
-  async function openDraft(encounter: Encounter) {
+  async function loadEncounterUploads(current: Encounter): Promise<StoredUpload[]> {
+    const rows = await requestJson<StoredUpload[]>(
+      `/v1/tenants/${current.tenant_id}/uploads?encounter_id=${encodeURIComponent(current.id)}`,
+    );
+    setStoredUploads(rows);
+    return rows;
+  }
+
+  async function createPatient(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
     setBusy(true);
     setNotice("");
-
     try {
-      const response = await fetch(
-        `${API}/v1/encounters/${encounter.id}`,
-        {
-          credentials: "include",
-          cache: "no-store",
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error(
-          await responseError(
-            response,
-            "Unable to open this draft."
-          )
-        );
-      }
-
-      const data = (await response.json()) as Encounter;
-      populate(data);
+      const patient = await requestJson<Patient>("/v1/patients", {
+        method: "POST",
+        body: JSON.stringify({
+          name: newPatientName.trim(),
+          phone: newPatientPhone.trim(),
+          email: newPatientEmail.trim() || null,
+        }),
+      });
+      setPatients((current) => [patient, ...current]);
+      setPatientId(patient.id);
+      setNewPatientName("");
+      setNewPatientPhone("");
+      setNewPatientEmail("");
+      setNewPatientOpen(false);
+      setNotice("Patient added. Continue to create the discharge-summary encounter.");
     } catch (error) {
-      setNotice(
-        error instanceof Error
-          ? error.message
-          : "Unable to open this draft."
-      );
+      setNotice(error instanceof Error ? error.message : "Patient could not be added.");
     } finally {
       setBusy(false);
     }
   }
 
-  function populate(encounter: Encounter) {
-    setEditingId(encounter.id);
+  async function continueFromPatient() {
+    if (!selectedPatient || busy) return;
+    setBusy(true);
+    setNotice("");
+    try {
+      let current = encounter;
+      if (!current || current.patient.id !== selectedPatient.id) {
+        current = await requestJson<Encounter>("/v1/encounters", {
+          method: "POST",
+          body: JSON.stringify({ patient_id: selectedPatient.id, template_type: "standard" }),
+        });
+        setEncounter(current);
+        setStoredUploads([]);
+        setQueuedFiles([]);
+        setNotes(current.summary?.clinical_notes || "");
+        setDrafts((rows) => [current!, ...rows.filter((row) => row.id !== current!.id)]);
+      } else if (storedUploads.length === 0) {
+        await loadEncounterUploads(current);
+      }
+      setStep(2);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "The encounter could not be created.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
-    setForm({
-      patient_id: encounter.patient.id,
-      admission_date: encounter.admission_date
-        ? encounter.admission_date.slice(0, 16)
-        : "",
-      discharge_date: encounter.discharge_date
-        ? encounter.discharge_date.slice(0, 16)
-        : "",
-      department: encounter.department || "",
-      ward: encounter.ward || "",
-      bed_number: encounter.bed_number || "",
-      attending_doctor_id: encounter.attending_doctor_id || "",
-      discharge_type: encounter.discharge_type || "",
-      discharge_condition: encounter.discharge_condition || "",
-      template_type: encounter.summary?.template_type || "standard",
-      clinical_notes: encounter.summary?.clinical_notes || "",
+  async function openDraft(draft: Encounter) {
+    setBusy(true);
+    setNotice("");
+    try {
+      const current = await requestJson<Encounter>(`/v1/encounters/${draft.id}`);
+      setEncounter(current);
+      setPatientId(current.patient.id);
+      setNotes(current.summary?.clinical_notes || "");
+      setQueuedFiles([]);
+      await loadEncounterUploads(current);
+      setStep(2);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Unable to open this draft.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function addFiles(fileList: FileList | null, kind: FileKind) {
+    if (!fileList) return;
+    const incoming = Array.from(fileList);
+    const errors: string[] = [];
+    incoming.forEach((file) => {
+      if (!fileContentType(file, kind)) {
+        errors.push(`${file.name}: unsupported ${kind === "document" ? "document" : "audio"} type.`);
+      } else if (file.size === 0) {
+        errors.push(`${file.name}: empty files cannot be uploaded.`);
+      } else {
+        setQueuedFiles((current) => [...current, { id: crypto.randomUUID(), file, kind, state: "ready", progress: 0 }]);
+      }
     });
+    setNotice(errors.join(" "));
+  }
 
-    setStep(2);
+  function onDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    addFiles(event.dataTransfer.files, "document");
+  }
+
+  function updateQueued(id: string, changes: Partial<QueuedFile>) {
+    setQueuedFiles((current) => current.map((item) => item.id === id ? { ...item, ...changes } : item));
+  }
+
+  async function uploadFile(item: QueuedFile) {
+    if (!encounter || item.state === "uploading") return;
+    updateQueued(item.id, { state: "uploading", progress: 0, error: undefined });
+    try {
+      const contentType = fileContentType(item.file, item.kind);
+      if (!contentType) throw new Error("This file type is not supported by secure upload.");
+      const checksum = await checksumBase64(item.file);
+      const grant = await requestJson<{
+        upload_id: string;
+        upload_url: string;
+        upload_headers: Record<string, string>;
+      }>(`/v1/tenants/${encounter.tenant_id}/uploads`, {
+        method: "POST",
+        body: JSON.stringify({
+          content_type: contentType,
+          size_bytes: item.file.size,
+          checksum_sha256: checksum,
+          encounter_id: encounter.id,
+          original_filename: item.file.name,
+        }),
+      });
+      await putFile(grant.upload_url, grant.upload_headers, item.file, (progress) => updateQueued(item.id, { progress }));
+      await requestJson(`/v1/tenants/${encounter.tenant_id}/uploads/${grant.upload_id}/complete`, { method: "POST" });
+      setQueuedFiles((current) => current.filter((queued) => queued.id !== item.id));
+      await loadEncounterUploads(encounter);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "The file was not uploaded.";
+      updateQueued(item.id, { state: "failed", error: message });
+      setNotice(`${item.file.name}: ${message}`);
+      try { await loadEncounterUploads(encounter); } catch { /* Keep the original upload error visible. */ }
+    }
+  }
+
+  async function uploadQueued(kind: FileKind) {
+    if (busy) return;
+    const pending = queuedFiles.filter((item) => item.kind === kind && item.state !== "uploading");
+    if (!pending.length) return;
+    setBusy(true);
+    setNotice("");
+    for (const item of pending) await uploadFile(item);
+    setBusy(false);
+  }
+
+  async function startRecording() {
+    setNotice("");
+    try {
+      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+        throw new Error("Audio recording is not supported by this browser. You can upload an audio file instead.");
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const preferredType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]
+        .find((type) => MediaRecorder.isTypeSupported(type));
+      const recorder = preferredType
+        ? new MediaRecorder(stream, { mimeType: preferredType })
+        : new MediaRecorder(stream);
+      streamRef.current = stream;
+      recordingChunks.current = [];
+      recorder.ondataavailable = (event) => { if (event.data.size) recordingChunks.current.push(event.data); };
+      recorder.onstop = () => {
+        const recordedType = recorder.mimeType || preferredType || "audio/webm";
+        const mimeType = recordedType.startsWith("audio/mp4") ? "audio/mp4" : "audio/webm";
+        const extension = mimeType === "audio/mp4" ? "m4a" : "webm";
+        const blob = new Blob(recordingChunks.current, { type: mimeType });
+        const file = new File([blob], `voice-note-${new Date().toISOString().replaceAll(":", "-")}.${extension}`, { type: mimeType });
+        if (file.size) {
+          setQueuedFiles((current) => [...current, { id: crypto.randomUUID(), file, kind: "audio", state: "ready", progress: 0 }]);
+        } else {
+          setNotice("The recording was empty and was not added.");
+        }
+        streamRef.current?.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+        setRecording(false);
+      };
+      recorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Microphone access was not available.");
+    }
+  }
+
+  function stopRecording() {
+    if (recorderRef.current?.state === "recording") recorderRef.current.stop();
+  }
+
+  async function saveNotesAndReview() {
+    if (!encounter || busy) return;
+    if (audioQueue.length) {
+      setNotice("Upload or remove the queued audio files before continuing. Audio itself is optional.");
+      return;
+    }
+    setBusy(true);
+    setNotice("");
+    try {
+      const updated = await requestJson<Encounter>(`/v1/encounters/${encounter.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ clinical_notes: notes.trim() || null }),
+      });
+      setEncounter(updated);
+      setDrafts((rows) => rows.map((row) => row.id === updated.id ? updated : row));
+      await loadEncounterUploads(updated);
+      setStep(4);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Notes could not be saved.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function startAnotherSummary() {
+    setEncounter(null);
+    setStoredUploads([]);
+    setQueuedFiles([]);
+    setNotes("");
+    setStep(1);
+    setNotice("");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  function update(field: keyof typeof form, value: string) {
-    setForm((current) => ({
-      ...current,
-      [field]: value,
-    }));
-  }
-
-  async function saveDraft(event?: FormEvent) {
-    event?.preventDefault();
-
-    if (!form.patient_id || busy) return;
-
-    setBusy(true);
-    setNotice("");
-
-    try {
-      const payload = {
-        patient_id: form.patient_id,
-        admission_date: form.admission_date
-          ? new Date(form.admission_date).toISOString()
-          : null,
-        discharge_date: form.discharge_date
-          ? new Date(form.discharge_date).toISOString()
-          : null,
-        department: form.department.trim() || null,
-        ward: form.ward.trim() || null,
-        bed_number: form.bed_number.trim() || null,
-        attending_doctor_id: form.attending_doctor_id || null,
-        discharge_type: form.discharge_type || null,
-        discharge_condition: form.discharge_condition.trim() || null,
-        template_type: form.template_type,
-        clinical_notes: form.clinical_notes.trim() || null,
-      };
-
-      const response = await fetch(
-        `${API}${
-          editingId
-            ? `/v1/encounters/${editingId}`
-            : "/v1/encounters"
-        }`,
-        {
-          method: editingId ? "PATCH" : "POST",
-          credentials: "include",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(payload),
-        }
-      );
-
-      if (!response.ok) {
-        throw new Error(
-          await responseError(
-            response,
-            "The draft could not be saved."
-          )
-        );
-      }
-
-      const data = (await response.json()) as Encounter;
-
-      populate(data);
-      setNotice("Draft saved securely.");
-
-      await load();
-    } catch (error) {
-      setNotice(
-        error instanceof Error
-          ? error.message
-          : "The draft could not be saved."
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function newDraft() {
-    setEditingId(null);
-    setForm(emptyForm);
-    setStep(1);
-    setNotice("");
-  }
+  const steps = ["Patient", "Documents", "Optional audio & notes", "Review"];
 
   return (
-    <main className="patient-workspace">
+    <main className="patient-workspace create-summary-page">
       <WorkspaceHeader active="create" />
-
       <section className="patient-workspace-content">
         <p className="eyebrow">CLINICAL DOCUMENTATION</p>
-
-        <div className="patient-workspace-toolbar">
+        <div className="patient-workspace-toolbar create-summary-heading">
           <div>
-            <h1>
-              Create Discharge Summary<span>.</span>
-            </h1>
-            <p className="patient-workspace-lead">
-              Start a new discharge summary or continue an existing draft.
-            </p>
+            <h1>Create Discharge Summary<span>.</span></h1>
+            <p className="patient-workspace-lead">Start with the patient&apos;s documents. Audio and notes are optional.</p>
           </div>
-
-          <div className="patient-toolbar-actions">
-            <button
-              className="primary-button"
-              type="button"
-              onClick={newDraft}
-            >
-              <Icon name="plus" size={16} />
-              New discharge summary
-            </button>
-
-            {drafts.length > 0 && (
-              <a className="secondary-button" href="#existing-drafts">
-                Continue draft
-              </a>
-            )}
-          </div>
+          <Link href="/patients" className="secondary-button"><Icon name="chevron-left" size={16} /> Patient directory</Link>
         </div>
 
-        {notice && (
-          <p className="management-notice" role="status">
-            {notice}
-          </p>
-        )}
+        {notice && <div className="intake-feedback" role="status">{notice}</div>}
+        {patientError && <div className="intake-feedback intake-feedback-error" role="alert"><span>{patientError}</span><button className="secondary-button" type="button" onClick={() => window.location.reload()}>Retry</button></div>}
 
-        <section className="directory-panel" id="existing-drafts">
-          <div className="directory-heading">
-            <div>
-              <p className="eyebrow">RESUMABLE DRAFTS</p>
-              <h2>Existing drafts</h2>
-            </div>
-          </div>
-
-          {loading ? (
-            <p>Loading drafts…</p>
-          ) : patientLoadError ? (
-            <div className="intake-feedback" role="alert">
-              <p>{patientLoadError}</p>
-              <button
-                className="secondary-button"
-                type="button"
-                onClick={() => void load()}
-              >
-                Retry
-              </button>
-            </div>
-          ) : drafts.length === 0 ? (
-            <div className="patient-empty">
-              <h2>No drafts yet</h2>
-              <p>
-                Create the first discharge summary draft for a patient
-                in this hospital.
-              </p>
-              <button
-                className="primary-button"
-                type="button"
-                onClick={newDraft}
-              >
-                New discharge summary
-              </button>
-            </div>
-          ) : (
+        {drafts.length > 0 && (
+          <section className="directory-panel summary-drafts">
+            <div className="directory-title"><div><p className="eyebrow">SAVED WORK</p><h2>Continue an existing draft</h2></div><span className="directory-count">{drafts.length} drafts</span></div>
             <div className="draft-list">
               {drafts.map((draft) => (
                 <article className="draft-row" key={draft.id}>
-                  <div>
-                    <strong>{draft.patient.name}</strong>
-                    <small>{draft.patient.patient_code}</small>
-                  </div>
-
-                  <div>
-                    <strong>{draft.encounter_number}</strong>
-                    <small>
-                      {draft.department || "No department"} ·{" "}
-                      {displayDate(draft.updated_at)}
-                    </small>
-                  </div>
-
-                  <span className="status-pill">
-                    {draft.summary?.status || draft.status}
-                  </span>
-
-                  <button
-                    className="secondary-button"
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void openDraft(draft)}
-                  >
-                    Continue <Icon name="arrow-right" size={15} />
-                  </button>
+                  <div><strong>{draft.patient.name}</strong><small>{draft.patient.patient_code}</small></div>
+                  <div><strong>{draft.encounter_number}</strong><small>Saved {new Date(draft.updated_at).toLocaleDateString()}</small></div>
+                  <span className="status-pill">{draft.summary?.status || draft.status}</span>
+                  <button className="secondary-button" type="button" onClick={() => void openDraft(draft)} disabled={busy}>Continue <Icon name="arrow-right" size={15} /></button>
                 </article>
               ))}
             </div>
-          )}
-        </section>
+          </section>
+        )}
 
-        <section className="directory-panel">
-          <div
-            className="workflow-steps"
-            aria-label="Summary workflow"
-          >
-            {["Patient", "Encounter", "Template", "Notes", "Review"].map(
-              (label, index) => (
-                <div
-                  className={
-                    "workflow-step " +
-                    (step === index + 1 ? "current" : "")
-                  }
-                  key={label}
-                >
-                  <span>{index + 1}</span>
-                  <strong>{label}</strong>
-                </div>
-              )
-            )}
+        <section className="directory-panel summary-workflow-panel">
+          <div className="workflow-steps" aria-label="Discharge summary workflow">
+            {steps.map((label, index) => (
+              <div className={`workflow-step ${step === index + 1 ? "current" : step > index + 1 ? "complete" : ""}`} key={label}>
+                <span>{step > index + 1 ? <Icon name="check" size={13} /> : index + 1}</span><strong>{label}</strong>
+              </div>
+            ))}
           </div>
 
-          <form onSubmit={saveDraft}>
-            {step === 1 && (
-              <div className="summary-step">
-                <p className="eyebrow">STEP 1</p>
-                <h2>Select a patient</h2>
+          {step === 1 && (
+            <div className="summary-step">
+              <p className="eyebrow">STEP 1 · PATIENT</p>
+              <h2>Select a patient</h2>
+              {loading ? <p>Loading your patients…</p> : patients.length > 0 ? (
+                <>
+                  <label className="create-field">Patient<select value={patientId} onChange={(event) => setPatientId(event.target.value)}>
+                    <option value="">Choose a patient</option>{patients.map((patient) => <option key={patient.id} value={patient.id}>{patient.name} — {patient.patient_code}</option>)}
+                  </select></label>
+                  {selectedPatient && <div className="selected-patient-card"><div className="patient-initials">{selectedPatient.name.split(" ").map((part) => part[0]).slice(0, 2).join("")}</div><div><strong>{selectedPatient.name}</strong><p>{selectedPatient.patient_code}</p><small>{selectedPatient.phone}</small></div><span className="selected-check"><Icon name="check" size={16} /></span></div>}
+                </>
+              ) : <div className="intake-feedback">No patients are available yet. Add a patient to begin.</div>}
 
-                {loading ? (
-                  <p>Loading patients…</p>
-                ) : patientLoadError ? (
-                  <div className="intake-feedback" role="alert">
-                    <p>{patientLoadError}</p>
-                    <button
-                      className="secondary-button"
-                      type="button"
-                      onClick={() => void load()}
-                    >
-                      Retry loading patients
-                    </button>
-                  </div>
-                ) : patients.length > 0 ? (
-                  <label className="create-field">
-                    Patient <span>*</span>
-                    <select
-                      required
-                      value={form.patient_id}
-                      onChange={(event) =>
-                        update("patient_id", event.target.value)
-                      }
-                    >
-                      <option value="">Choose a patient</option>
-                      {patients.map((patient) => (
-                        <option key={patient.id} value={patient.id}>
-                          {patient.name} — {patient.patient_code}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                ) : (
-                  <div className="intake-feedback">
-                    No patients are available.{" "}
-                    <Link href="/patients">Add a patient first</Link>.
-                  </div>
-                )}
-
-                {selected && (
-                  <div className="selected-patient-card">
-                    <div className="patient-initials">
-                      {selected.name
-                        .split(" ")
-                        .map((word) => word[0])
-                        .slice(0, 2)
-                        .join("")}
-                    </div>
-
-                    <div>
-                      <strong>{selected.name}</strong>
-                      <p>{selected.patient_code}</p>
-                      <small>{selected.phone}</small>
-                    </div>
-
-                    <span className="selected-check">✓</span>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {step === 2 && (
-              <div className="summary-step">
-                <p className="eyebrow">STEP 2</p>
-                <h2>Encounter details</h2>
-
-                <div className="summary-grid">
-                  <label className="create-field">
-                    Admission date and time
-                    <input
-                      type="datetime-local"
-                      value={form.admission_date}
-                      onChange={(event) =>
-                        update("admission_date", event.target.value)
-                      }
-                    />
-                  </label>
-
-                  <label className="create-field">
-                    Discharge date and time
-                    <input
-                      type="datetime-local"
-                      value={form.discharge_date}
-                      onChange={(event) =>
-                        update("discharge_date", event.target.value)
-                      }
-                    />
-                  </label>
-
-                  <label className="create-field">
-                    Department
-                    <input
-                      value={form.department}
-                      onChange={(event) =>
-                        update("department", event.target.value)
-                      }
-                      placeholder="e.g. General Medicine"
-                    />
-                  </label>
-
-                  <label className="create-field">
-                    Ward
-                    <input
-                      value={form.ward}
-                      onChange={(event) =>
-                        update("ward", event.target.value)
-                      }
-                      placeholder="Ward name"
-                    />
-                  </label>
-
-                  <label className="create-field">
-                    Bed number
-                    <input
-                      value={form.bed_number}
-                      onChange={(event) =>
-                        update("bed_number", event.target.value)
-                      }
-                      placeholder="e.g. 204"
-                    />
-                  </label>
-
-                  <label className="create-field">
-                    Discharge type
-                    <select
-                      value={form.discharge_type}
-                      onChange={(event) =>
-                        update("discharge_type", event.target.value)
-                      }
-                    >
-                      <option value="">Select type</option>
-                      <option value="normal">Normal</option>
-                      <option value="against_advice">
-                        Against advice
-                      </option>
-                      <option value="transfer">Transfer</option>
-                      <option value="expired">Expired</option>
-                    </select>
-                  </label>
-
-                  <label className="create-field">
-                    Discharge condition
-                    <input
-                      value={form.discharge_condition}
-                      onChange={(event) =>
-                        update("discharge_condition", event.target.value)
-                      }
-                      placeholder="e.g. Stable"
-                    />
-                  </label>
-                </div>
-              </div>
-            )}
-
-            {step === 3 && (
-              <div className="summary-step">
-                <p className="eyebrow">STEP 3</p>
-                <h2>Select a template</h2>
-
-                <div className="template-grid">
-                  {templates.map(([value, label]) => (
-                    <label
-                      className={
-                        "template-choice " +
-                        (form.template_type === value ? "selected" : "")
-                      }
-                      key={value}
-                    >
-                      <input
-                        type="radio"
-                        name="template"
-                        checked={form.template_type === value}
-                        onChange={() => update("template_type", value)}
-                      />
-                      <strong>{label}</strong>
-                      <small>
-                        {value === "standard"
-                          ? "General hospital discharge format"
-                          : `Focused ${label.toLowerCase()} discharge format`}
-                      </small>
-                    </label>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {step === 4 && (
-              <div className="summary-step">
-                <p className="eyebrow">STEP 4</p>
-                <h2>Additional Clinical Notes (Optional)</h2>
-
-                <label className="create-field">
-                  <textarea
-                    rows={8}
-                    value={form.clinical_notes}
-                    onChange={(event) =>
-                      update("clinical_notes", event.target.value)
-                    }
-                    placeholder="Add relevant context..."
-                  />
-                  <small>
-                    Add any relevant context that may help prepare the
-                    discharge summary. You can leave this blank and
-                    continue.
-                  </small>
-                </label>
-
-                <p className="demo-warning">
-                  Document upload will be available in the next stage.
-                  This version stores encounter and clinical note data
-                  only.
-                </p>
-              </div>
-            )}
-
-            {step === 5 && (
-              <div className="summary-step">
-                <p className="eyebrow">STEP 5</p>
-                <h2>Review and create</h2>
-
-                <div className="review-grid">
-                  <div>
-                    <span>Patient</span>
-                    <strong>{selected?.name || form.patient_id}</strong>
-                  </div>
-
-                  <div>
-                    <span>Encounter</span>
-                    <strong>
-                      {editingId
-                        ? "Resume existing draft"
-                        : "New encounter"}
-                    </strong>
-                  </div>
-
-                  <div>
-                    <span>Admission</span>
-                    <strong>
-                      {displayDate(form.admission_date || null)}
-                    </strong>
-                  </div>
-
-                  <div>
-                    <span>Discharge</span>
-                    <strong>
-                      {displayDate(form.discharge_date || null)}
-                    </strong>
-                  </div>
-
-                  <div>
-                    <span>Template</span>
-                    <strong>
-                      {
-                        templates.find(
-                          (item) => item[0] === form.template_type
-                        )?.[1]
-                      }
-                    </strong>
-                  </div>
-
-                  <div>
-                    <span>Clinical notes</span>
-                    <strong>
-                      {form.clinical_notes.trim()
-                        ? "Added"
-                        : "Not added"}
-                    </strong>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <div className="create-actions">
-              {step > 1 && (
-                <button
-                  className="secondary-button"
-                  type="button"
-                  onClick={() =>
-                    setStep((current) => current - 1)
-                  }
-                >
-                  Back
-                </button>
-              )}
-
-              <button
-                className="secondary-button"
-                type="button"
-                disabled={busy || !form.patient_id}
-                onClick={() => void saveDraft()}
-              >
-                Save draft
+              <button className="secondary-button summary-add-patient" type="button" onClick={() => setNewPatientOpen((open) => !open)}>
+                <Icon name="plus" size={16} /> {newPatientOpen ? "Close new patient form" : "Add a new patient"}
               </button>
-
-              {step < 5 ? (
-                <button
-                  className="primary-button"
-                  type="button"
-                  disabled={
-                    loading ||
-                    !!patientLoadError ||
-                    (step === 1 && !form.patient_id)
-                  }
-                  onClick={() =>
-                    setStep((current) => current + 1)
-                  }
-                >
-                  Continue
-                </button>
-              ) : (
-                <button
-                  className="primary-button"
-                  type="submit"
-                  disabled={busy || !form.patient_id}
-                >
-                  {busy
-                    ? "Saving…"
-                    : editingId
-                      ? "Save Draft"
-                      : "Create Summary Draft"}
-                </button>
-              )}
+              {newPatientOpen && <form className="summary-new-patient" onSubmit={createPatient}>
+                <label className="create-field">Patient name<input required minLength={2} maxLength={200} value={newPatientName} onChange={(event) => setNewPatientName(event.target.value)} /></label>
+                <label className="create-field">Phone number<input required minLength={7} maxLength={32} value={newPatientPhone} onChange={(event) => setNewPatientPhone(event.target.value)} placeholder="Include country code" /></label>
+                <label className="create-field">Email <span>Optional</span><input type="email" value={newPatientEmail} onChange={(event) => setNewPatientEmail(event.target.value)} /></label>
+                <button className="primary-button" type="submit" disabled={busy}>{busy ? "Saving…" : "Save patient"}</button>
+              </form>}
+              <div className="create-actions"><button className="primary-button" type="button" onClick={() => void continueFromPatient()} disabled={!selectedPatient || busy || loading}>{busy ? "Preparing encounter…" : "Continue to documents"} <Icon name="arrow-right" size={16} /></button></div>
+              {encounter && patientId !== encounter.patient.id && <p className="summary-help">Changing the patient starts a separate encounter. The existing draft and its files remain with {encounter.patient.name}.</p>}
             </div>
-          </form>
+          )}
+
+          {step === 2 && encounter && (
+            <div className="summary-step">
+              <p className="eyebrow">STEP 2 · PRIMARY INPUT</p>
+              <div className="summary-step-title"><div><h2>Upload patient documents</h2><p>Documents are uploaded privately and held for security scanning.</p></div><span className="summary-patient-tag">{selectedPatient?.name || encounter.patient.name}</span></div>
+              <div className="summary-upload-zone" onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
+                <input ref={fileInputRef} type="file" multiple accept=".pdf,.docx,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => { addFiles(event.target.files, "document"); event.target.value = ""; }} />
+                <span className="summary-upload-icon"><Icon name="upload" size={22} /></span>
+                <strong>Drop documents here</strong>
+                <span>or choose files from your device</span>
+                <button className="secondary-button" type="button" onClick={() => fileInputRef.current?.click()}>Browse files</button>
+                <small>PDF, DOCX or XLSX · up to 20 MB per file</small>
+              </div>
+              <div className="summary-file-list">
+                {storedUploads.filter((upload) => !upload.content_type.startsWith("audio/")).map((upload) => (
+                  <div className="summary-file-row" key={upload.upload_id}>
+                    <Icon name="file-text" size={18} /><div className="summary-file-main"><strong>{upload.original_filename}</strong><small>{upload.content_type.split("/").pop()?.toUpperCase()} · {formatSize(upload.expected_bytes)}</small></div><span className={`summary-file-status ${upload.status}`}>{statusText(upload.status)}</span>
+                  </div>
+                ))}
+                {documentQueue.map((item) => (
+                  <div className="summary-file-row" key={item.id}>
+                    <Icon name="file-text" size={18} /><div className="summary-file-main"><strong>{item.file.name}</strong><small>{fileContentType(item.file, item.kind)?.split("/").pop()?.toUpperCase()} · {formatSize(item.file.size)}</small>{item.state === "uploading" && <progress max={100} value={item.progress} aria-label={`Uploading ${item.file.name}`} />}{item.error && <em>{item.error}</em>}</div>
+                    <span className={`summary-file-status ${item.state}`}>{item.state === "uploading" ? `Uploading ${item.progress}%` : item.state === "failed" ? "Upload failed" : "Ready to upload"}</span>
+                    {item.state !== "uploading" && <button className="summary-remove-file" type="button" onClick={() => setQueuedFiles((current) => current.filter((queued) => queued.id !== item.id))} aria-label={`Remove ${item.file.name}`}>Remove</button>}
+                  </div>
+                ))}
+                {!documents.length && !documentQueue.length && <p className="summary-empty-files">No documents uploaded yet.</p>}
+              </div>
+              {documentQueue.length > 0 && <button className="primary-button summary-upload-button" type="button" onClick={() => void uploadQueued("document")} disabled={busy || documentQueue.some((item) => item.state === "uploading")}>
+                {busy ? "Uploading documents…" : `Upload ${documentQueue.length} document${documentQueue.length === 1 ? "" : "s"}`} <Icon name="upload" size={16} />
+              </button>}
+              <p className="summary-help">Each file uses a private presigned upload, checksum and file validation, then remains quarantined until scanning completes.</p>
+              <div className="create-actions"><button className="secondary-button" type="button" onClick={() => setStep(1)}>Back</button><button className="primary-button" type="button" disabled={acceptedDocumentCount === 0 || busy || documentQueue.length > 0} onClick={() => setStep(3)}>Continue to optional audio <Icon name="arrow-right" size={16} /></button></div>
+              {acceptedDocumentCount === 0 && <p className="summary-inline-error" role="status">Upload at least one document to continue. Files rejected by validation do not count.</p>}
+            </div>
+          )}
+
+          {step === 3 && encounter && (
+            <div className="summary-step">
+              <p className="eyebrow">STEP 3 · OPTIONAL</p>
+              <h2>Audio and additional notes</h2>
+              <p className="summary-intro">Both sections are optional. Continue without either when you are ready.</p>
+              <section className="summary-optional-section">
+                <div className="summary-optional-heading"><div><h3>Audio recording or file</h3><p>Optional · recordings are stored privately and held for scanning.</p></div><Icon name="mic" size={20} /></div>
+                <div className="summary-audio-actions"><button className="secondary-button" type="button" onClick={() => void startRecording()} disabled={recording || busy}><Icon name="mic" size={16} /> {recording ? "Recording…" : "Start recording"}</button>{recording && <button className="secondary-button" type="button" onClick={stopRecording}>Stop recording</button>}<button className="secondary-button" type="button" onClick={() => audioInputRef.current?.click()} disabled={busy}>Upload audio file</button><input ref={audioInputRef} className="visually-hidden" type="file" accept=".mp3,.wav,.m4a,.mp4,.webm,.ogg,audio/mpeg,audio/wav,audio/mp4,audio/webm,audio/ogg" multiple onChange={(event) => { addFiles(event.target.files, "audio"); event.target.value = ""; }} /></div>
+                <div className="summary-file-list">
+                  {audioUploads.map((upload) => <div className="summary-file-row" key={upload.upload_id}><Icon name="mic" size={18} /><div className="summary-file-main"><strong>{upload.original_filename}</strong><small>{formatSize(upload.expected_bytes)}</small></div><span className={`summary-file-status ${upload.status}`}>{statusText(upload.status)}</span></div>)}
+                  {audioQueue.map((item) => <div className="summary-file-row" key={item.id}><Icon name="mic" size={18} /><div className="summary-file-main"><strong>{item.file.name}</strong><small>{formatSize(item.file.size)}</small>{item.error && <em>{item.error}</em>}</div><span className={`summary-file-status ${item.state}`}>{item.state === "failed" ? "Upload failed" : item.state === "uploading" ? `Uploading ${item.progress}%` : "Ready to upload"}</span>{item.state !== "uploading" && <button className="summary-remove-file" type="button" onClick={() => setQueuedFiles((current) => current.filter((queued) => queued.id !== item.id))}>Remove</button>}</div>)}
+                  {!audioUploads.length && !audioQueue.length && <p className="summary-empty-files">No audio added. That is fine.</p>}
+                </div>
+                {audioQueue.some((item) => item.state !== "uploading") && <button className="secondary-button summary-upload-button" type="button" onClick={() => void uploadQueued("audio")} disabled={busy}>Upload selected audio</button>}
+              </section>
+              <label className="create-field summary-notes-field">Additional notes <span>Optional</span><textarea rows={5} maxLength={100000} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Add context for the clinician reviewing this discharge summary." /><small>Notes are saved to this encounter. Do not add unverified clinical information.</small></label>
+              <div className="create-actions"><button className="secondary-button" type="button" onClick={() => setStep(2)}>Back to documents</button><button className="primary-button" type="button" onClick={() => void saveNotesAndReview()} disabled={busy || audioQueue.length > 0}>{busy ? "Saving…" : "Review intake"} <Icon name="arrow-right" size={16} /></button></div>
+              {audioQueue.length > 0 && <p className="summary-inline-error">Upload or remove selected audio before continuing, or remove it to skip audio.</p>}
+            </div>
+          )}
+
+          {step === 4 && encounter && (
+            <div className="summary-step">
+              <p className="eyebrow">STEP 4 · REVIEW</p>
+              <h2>Review your intake</h2>
+              <div className="summary-review-block"><span>Patient</span><strong>{selectedPatient?.name || encounter.patient.name}</strong><small>{selectedPatient?.patient_code || encounter.patient.patient_code} · Encounter {encounter.encounter_number}</small></div>
+              <div className="summary-review-block"><span>Documents</span><strong>{documents.length} file{documents.length === 1 ? "" : "s"}</strong>{documents.map((file) => <small key={file.upload_id}>{file.original_filename} · {statusText(file.status)}</small>)}</div>
+              <div className="summary-review-block"><span>Audio</span><strong>{audioUploads.length ? `${audioUploads.length} file${audioUploads.length === 1 ? "" : "s"}` : "Not added · optional"}</strong>{audioUploads.map((file) => <small key={file.upload_id}>{file.original_filename} · {statusText(file.status)}</small>)}</div>
+              <div className="summary-review-block"><span>Additional notes</span><strong>{notes.trim() ? "Added" : "Not added · optional"}</strong>{notes.trim() && <p>{notes}</p>}</div>
+              <div className="summary-review-actions"><button className="secondary-button" type="button" onClick={() => setStep(2)}>Change documents</button><button className="secondary-button" type="button" onClick={() => setStep(3)}>Change audio or notes</button></div>
+              <div className="create-actions"><button className="secondary-button" type="button" onClick={() => setStep(3)}>Back</button><button className="primary-button" type="button" onClick={() => setStep(5)}>Continue to summary draft <Icon name="arrow-right" size={16} /></button></div>
+            </div>
+          )}
+
+          {step === 5 && encounter && (
+            <div className="summary-step">
+              <p className="eyebrow">SUMMARY DRAFT · CLINICIAN REVIEW</p>
+              <h2>Intake saved for review</h2>
+              <div className="summary-generation-notice"><Icon name="shield-check" size={20} /><div><strong>No clinical summary has been generated.</strong><p>Automated document extraction, OCR, transcription and AI drafting are not connected yet. The encounter and its source files are saved as a draft; a clinician must review the source material and enter or approve any clinical content.</p></div></div>
+              <div className="summary-review-block"><span>Encounter</span><strong>{encounter.encounter_number}</strong><small>{selectedPatient?.name || encounter.patient.name} · Draft status: {encounter.summary?.status || "draft"}</small></div>
+              <div className="create-actions"><button className="secondary-button" type="button" onClick={() => setStep(4)}>Back to intake review</button><button className="primary-button" type="button" onClick={startAnotherSummary}><Icon name="plus" size={16} /> Start another summary</button></div>
+            </div>
+          )}
         </section>
       </section>
     </main>
