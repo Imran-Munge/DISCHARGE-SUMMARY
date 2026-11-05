@@ -30,7 +30,7 @@ def _response(user: User, membership: TenantMembership, tenant: Tenant) -> Admin
         tenant_id=tenant.id,
         tenant_name=tenant.name,
         username=user.username or "",
-        email=user.email or "",
+        email=user.email,
         phone=user.phone or "",
         role=membership.role,
         status=user.status,
@@ -80,7 +80,7 @@ def workspace_user_directory(
         select(User.id, User.created_at)
         .join(TenantMembership, TenantMembership.user_id == User.id)
         .join(Tenant, Tenant.id == TenantMembership.tenant_id)
-        .where(User.email.is_not(None))
+        
     )
     if search and search.strip():
         term = f"%{search.strip().lower()}%"
@@ -114,7 +114,7 @@ def workspace_user_directory(
             select(User, TenantMembership, Tenant)
             .join(TenantMembership, TenantMembership.user_id == User.id)
             .join(Tenant, Tenant.id == TenantMembership.tenant_id)
-            .where(User.id.in_(page_ids), User.email.is_not(None))
+            .where(User.id.in_(page_ids))
             .order_by(User.created_at.desc(), Tenant.name.asc())
         ).all()
         for user, membership, tenant in rows:
@@ -142,7 +142,7 @@ def workspace_user_directory(
             select(func.count(func.distinct(User.id)))
             .join(TenantMembership, TenantMembership.user_id == User.id)
             .join(Tenant, Tenant.id == TenantMembership.tenant_id)
-            .where(User.email.is_not(None), *conditions)
+            .where(*conditions)
         )
         return db.scalar(statement) or 0
 
