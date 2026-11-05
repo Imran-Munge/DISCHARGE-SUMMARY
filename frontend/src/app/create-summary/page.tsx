@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Icon } from "../lib/Icon";
 import { WorkspaceHeader } from "../lib/WorkspaceHeader";
+import { ToastProvider, useToast } from "../lib/Toast";
 import { createPdfPreview, ensureDocumentCanBeReplaced, removeDocumentSelection, replaceDocumentSelection, revokeDocumentPreview, uploadDocumentFile } from "../lib/document-upload-flow";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
@@ -141,8 +142,9 @@ function checksumBase64(file: File): Promise<string> {
   });
 }
 
-export default function CreateSummaryPage() {
+function CreateSummaryPageInner() {
   const router = useRouter();
+  const { addToast } = useToast();
   const [patients, setPatients] = useState<Patient[]>([]);
   const [drafts, setDrafts] = useState<Encounter[]>([]);
   const [patientId, setPatientId] = useState("");
@@ -168,6 +170,9 @@ export default function CreateSummaryPage() {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recordingChunks = useRef<Blob[]>([]);
+
+  const showSuccessToast = (message: string) => addToast(message, "success");
+  const showErrorToast = (message: string) => addToast(message, "error");
 
   const selectedPatient = patients.find((patient) => patient.id === patientId) || null;
   const documents = storedUploads.filter((upload) => !upload.content_type.startsWith("audio/"));
@@ -419,8 +424,13 @@ export default function CreateSummaryPage() {
         onProgress: (progress) => updateQueued(item.id, { progress }),
         onUnauthorized: () => window.dispatchEvent(new Event("summary-auth-required")),
       });
-      if (item.kind === "document") updateQueued(item.id, { state: "uploaded", progress: 100, error: undefined });
-      else discardQueuedLocally(item.id);
+      if (item.kind === "document") {
+        updateQueued(item.id, { state: "uploaded", progress: 100, error: undefined });
+        showSuccessToast("Document uploaded successfully");
+      } else {
+        discardQueuedLocally(item.id);
+        showSuccessToast("Audio uploaded successfully");
+      }
       await loadEncounterUploads(encounter);
     } catch (error) {
       const message = error instanceof Error ? error.message : "The file was not uploaded.";
@@ -686,5 +696,13 @@ export default function CreateSummaryPage() {
         </section>
       </section>
     </main>
+  );
+}
+
+export default function CreateSummaryPage() {
+  return (
+    <ToastProvider>
+      <CreateSummaryPageInner />
+    </ToastProvider>
   );
 }

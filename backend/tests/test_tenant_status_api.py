@@ -156,6 +156,19 @@ class TenantStatusApiTests(unittest.TestCase):
         self.assertIn("PATCH", response.headers.get("access-control-allow-methods", ""))
         self.assertEqual(response.headers.get("access-control-allow-origin"), "http://localhost:3000")
 
+    def test_document_content_put_preflight_is_allowed_for_frontend_origin(self):
+        response = self.client.options(
+            f"/v1/tenants/{self.tenant.id}/uploads/{uuid4()}/content",
+            headers={
+                "Origin": "http://localhost:3000",
+                "Access-Control-Request-Method": "PUT",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("PUT", response.headers.get("access-control-allow-methods", ""))
+        self.assertEqual(response.headers.get("access-control-allow-origin"), "http://localhost:3000")
+
     def test_other_active_hospital_remains_accessible(self):
         self.identity = AuthenticatedUser(self.owner, AuthSession(user_id=self.owner.id, token_hash="a" * 64), True)
         self.assertEqual(self.admin_patch(self.tenant.id, "suspended").status_code, 200)
