@@ -86,7 +86,7 @@ export default function LoginPage() {
           <div className="ds-hero-image" aria-hidden="true" />
           <div className="ds-hero-content">
             <div className="ds-hero-kicker"><span className="ds-pulse-mark">⌁</span> CLINICAL DOCUMENTATION, REIMAGINED</div>
-            <h1>From Patient Data<br/>to Discharge Summary,<br/><em>Faster.</em></h1>
+            <h1>From Patient Data to<br/>Discharge Summary,<br/><em>Faster.</em></h1>
             <p className="ds-hero-description">A secure, AI-assisted workspace for hospitals to create accurate, complete, and clinician-approved discharge summaries.</p>
             <div className="ds-benefits">
               <div><span className="ds-benefit-icon">ϟ</span><strong>Save Time</strong><small>Generate in minutes</small></div>
