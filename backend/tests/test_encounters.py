@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session
 from starlette.requests import Request
 
-from app.api.encounters import create_encounter, get_encounter, list_patient_encounters, update_encounter
+from app.api.encounters import create_encounter, get_encounter, list_patient_encounters, update_encounter, delete_encounter, delete_all_drafts, list_drafts
 from app.api.uploads import create_upload, delete_upload, download_upload, list_encounter_uploads, upload_content
 from app.core.authz import AuthenticatedUser
 from app.db.base import Base
@@ -240,6 +240,168 @@ class EncounterWorkflowTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as create_error:
                 create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
             self.assertEqual(create_error.exception.status_code, 403)
+
+    def test_delete_draft_encounter_removes_encounter_and_summary(self) -> None:
+        with Session(self.engine) as db:
+            tenant, user, patient, identity = self.workspace(db)
+            encounter = create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+            encounter_id = encounter.id
+
+            # Verify draft exists
+            drafts_before = list_drafts(identity, db)
+            self.assertEqual(len(drafts_before), 1)
+
+            # Delete the draft encounter (returns None on 204)
+            delete_encounter(encounter_id, identity, db)
+
+            # Verify draft is gone
+            drafts_after = list_drafts(identity, db)
+            self.assertEqual(len(drafts_after), 0)
+            self.assertIsNone(db.get(Encounter, encounter_id))
+            self.assertIsNone(db.get(DischargeSummary, encounter.summary.id))
+
+    def test_delete_draft_encounter_removes_associated_uploads(self) -> None:
+        with Session(self.engine) as db:
+            tenant, user, patient, identity = self.workspace(db)
+            encounter = create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+            encounter_id = encounter.id
+
+            # Add an upload
+            upload = UploadObject(
+                tenant_id=tenant.id, encounter_id=encounter_id, uploaded_by_user_id=user.id,
+                original_filename="test.pdf", storage_key="asset-key", content_type="application/pdf",
+                expected_bytes=10, checksum_sha256="A" * 43 + "=", status="clean"
+            )
+            db.add(upload)
+            db.commit()
+            upload_id = upload.id
+
+            # Delete the draft encounter
+            delete_encounter(encounter_id, identity, db)
+
+            # Verify upload is deleted
+            self.assertIsNone(db.get(UploadObject, upload_id))
+
+    def test_delete_approved_encounter_returns_409(self) -> None:
+        with Session(self.engine) as db:
+            tenant, user, patient, identity = self.workspace(db)
+            encounter = create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+            encounter_id = encounter.id
+
+            # Approve the summary
+            summary = db.get(DischargeSummary, encounter.summary.id)
+            summary.status = "approved"
+            db.commit()
+
+            # Try to delete - should fail
+            with self.assertRaises(HTTPException) as caught:
+                delete_encounter(encounter_id, identity, db)
+            self.assertEqual(caught.exception.status_code, 409)
+            self.assertIn("Only draft summaries can be deleted", str(caught.exception.detail))
+
+            # Verify encounter still exists
+            self.assertIsNotNone(db.get(Encounter, encounter_id))
+
+    def test_delete_encounter_tenant_isolation(self) -> None:
+        with Session(self.engine) as db:
+            tenant, user, patient, identity = self.workspace(db)
+            encounter = create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+            encounter_id = encounter.id
+
+            # Create another tenant
+            outsider_tenant, outsider_user, outsider_patient, outsider_identity = self.workspace(db, "Other Hospital")
+
+            # Try to delete from other tenant - should 404
+            with self.assertRaises(HTTPException) as caught:
+                delete_encounter(encounter_id, outsider_identity, db)
+            self.assertEqual(caught.exception.status_code, 404)
+
+            # Verify encounter still exists for original tenant
+            self.assertIsNotNone(db.get(Encounter, encounter_id))
+
+    def test_delete_all_drafts_removes_multiple_drafts(self) -> None:
+        with Session(self.engine) as db:
+            tenant, user, patient, identity = self.workspace(db)
+            encounter1 = create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+            encounter2 = create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+
+            drafts_before = list_drafts(identity, db)
+            self.assertEqual(len(drafts_before), 2)
+
+            result = delete_all_drafts(identity, db)
+            self.assertEqual(result["deleted_count"], 2)
+
+            drafts_after = list_drafts(identity, db)
+            self.assertEqual(len(drafts_after), 0)
+            self.assertIsNone(db.get(Encounter, encounter1.id))
+            self.assertIsNone(db.get(Encounter, encounter2.id))
+            self.assertIsNone(db.get(DischargeSummary, encounter1.summary.id))
+            self.assertIsNone(db.get(DischargeSummary, encounter2.summary.id))
+
+    def test_delete_all_drafts_removes_associated_uploads(self) -> None:
+        with Session(self.engine) as db:
+            tenant, user, patient, identity = self.workspace(db)
+            encounter1 = create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+            encounter2 = create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+
+            # Add uploads
+            upload1 = UploadObject(tenant_id=tenant.id, encounter_id=encounter1.id, uploaded_by_user_id=user.id,
+                original_filename="test1.pdf", storage_key="key1", content_type="application/pdf",
+                expected_bytes=10, checksum_sha256="A" * 43 + "=", status="clean")
+            upload2 = UploadObject(tenant_id=tenant.id, encounter_id=encounter2.id, uploaded_by_user_id=user.id,
+                original_filename="test2.pdf", storage_key="key2", content_type="application/pdf",
+                expected_bytes=10, checksum_sha256="A" * 43 + "=", status="clean")
+            db.add_all([upload1, upload2])
+            db.commit()
+
+            result = delete_all_drafts(identity, db)
+            self.assertEqual(result["deleted_count"], 2)
+
+            self.assertIsNone(db.get(UploadObject, upload1.id))
+            self.assertIsNone(db.get(UploadObject, upload2.id))
+
+    def test_delete_all_drafts_tenant_isolation(self) -> None:
+        with Session(self.engine) as db:
+            tenant, user, patient, identity = self.workspace(db)
+            create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+
+            outsider_tenant, outsider_user, outsider_patient, outsider_identity = self.workspace(db, "Other Hospital")
+            create_encounter(EncounterCreate(patient_id=outsider_patient.id), outsider_identity, db)
+
+            # Delete all drafts for first tenant
+            result = delete_all_drafts(identity, db)
+            self.assertEqual(result["deleted_count"], 1)
+
+            # Outsider's draft should still exist
+            outsider_drafts = list_drafts(outsider_identity, db)
+            self.assertEqual(len(outsider_drafts), 1)
+
+    def test_delete_all_drafts_empty_returns_zero(self) -> None:
+        with Session(self.engine) as db:
+            tenant, user, patient, identity = self.workspace(db)
+            # No drafts created
+
+            result = delete_all_drafts(identity, db)
+            self.assertEqual(result["deleted_count"], 0)
+
+    def test_delete_in_review_encounter_succeeds(self) -> None:
+        with Session(self.engine) as db:
+            tenant, user, patient, identity = self.workspace(db)
+            encounter = create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+            encounter_id = encounter.id
+
+            # Set summary status to in_review
+            summary = db.get(DischargeSummary, encounter.summary.id)
+            summary.status = "in_review"
+            db.commit()
+
+            # This should succeed for in_review (returns 204, no content)
+            from fastapi import Response
+            response = Response()
+            delete_encounter(encounter_id, identity, db)
+            # Function returns None on 204, verify by checking DB
+            self.assertIsNone(db.get(Encounter, encounter_id))
+            self.assertIsNone(db.get(DischargeSummary, encounter.summary.id))
 
 
 if __name__ == "__main__":

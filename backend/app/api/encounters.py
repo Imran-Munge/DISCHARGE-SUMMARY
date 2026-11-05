@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.authz import AuthenticatedUser, get_authenticated_user
 from app.db.dependencies import get_db
-from app.models import DischargeSummary, Encounter, Patient, Tenant, TenantMembership
+from app.models import DischargeSummary, Encounter, Patient, Tenant, TenantMembership, UploadObject
 from app.schemas.encounters import EncounterCreate, EncounterResponse, EncounterUpdate, SummaryResponse
 from app.services.audit import record_event
 
@@ -159,3 +159,64 @@ def update_encounter(encounter_id: UUID, payload: EncounterUpdate, identity: Aut
     db.refresh(encounter)
     if summary: db.refresh(summary)
     return _response(encounter, patient)
+
+
+@router.delete("/encounters/{encounter_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_encounter(encounter_id: UUID, identity: AuthenticatedUser = Depends(get_authenticated_user), db: Session = Depends(get_db)):
+    """Delete a draft encounter and its associated summary/uploads. Only drafts can be deleted."""
+    tenant_id = _tenant_id(db, identity)
+    encounter = _get(db, encounter_id, tenant_id)
+    summary = encounter.summary
+    if summary and summary.status not in ("draft", "in_review"):
+        raise HTTPException(status_code=409, detail="Only draft summaries can be deleted")
+    # Delete associated uploads for this encounter in this tenant
+    uploads = db.scalars(
+        select(UploadObject).where(
+            UploadObject.tenant_id == tenant_id,
+            UploadObject.encounter_id == encounter_id
+        )
+    ).all()
+    for upload in uploads:
+        db.delete(upload)
+    # Delete the summary (cascades via relationship)
+    if summary:
+        db.delete(summary)
+    # Delete the encounter
+    db.delete(encounter)
+    record_event(db, action="encounter.delete", resource_type="encounter", outcome="success",
+                 actor_user_id=identity.user.id, actor_type="user", tenant_id=tenant_id, resource_id=encounter_id)
+    db.commit()
+
+
+@router.delete("/encounters/drafts", status_code=status.HTTP_200_OK)
+def delete_all_drafts(identity: AuthenticatedUser = Depends(get_authenticated_user), db: Session = Depends(get_db)):
+    """Delete all draft encounters for the current tenant. Returns count of deleted drafts."""
+    tenant_id = _tenant_id(db, identity)
+    # Find all draft/in_review encounters for this tenant
+    draft_encounters = db.scalars(select(Encounter).join(DischargeSummary).where(
+        Encounter.tenant_id == tenant_id,
+        DischargeSummary.status.in_(("draft", "in_review"))
+    )).all()
+    deleted_count = 0
+    for encounter in draft_encounters:
+        # Delete associated uploads
+        uploads = db.scalars(
+            select(UploadObject).where(
+                UploadObject.tenant_id == tenant_id,
+                UploadObject.encounter_id == encounter.id
+            )
+        ).all()
+        for upload in uploads:
+            db.delete(upload)
+        # Delete summary
+        summary = encounter.summary
+        if summary:
+            db.delete(summary)
+        # Delete encounter
+        db.delete(encounter)
+        deleted_count += 1
+    if deleted_count > 0:
+        record_event(db, action="encounter.delete_all_drafts", resource_type="encounter", outcome="success",
+                     actor_user_id=identity.user.id, actor_type="user", tenant_id=tenant_id)
+    db.commit()
+    return {"deleted_count": deleted_count}

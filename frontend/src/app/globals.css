@@ -1725,6 +1725,17 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
   .create-actions > * { flex:1; }
 }
 
+/* Draft preview on create-summary page */
+.draft-preview { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.draft-preview-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.draft-preview-row:last-child { border-bottom: 0; }
+.draft-preview-row > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.draft-preview-row strong { color: var(--ink); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.draft-preview-row small { color: var(--muted); font-size: 11px; }
+.draft-preview-more { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; text-align: right; }
+.draft-preview-action { margin-top: 12px; text-align: right; }
+.draft-preview-action .secondary-button { min-height: 36px; padding: 0 14px; }
+
 /* Toast notifications */
 .toast-container {
   position: fixed;
@@ -1815,3 +1826,68 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
   outline: 3px solid rgba(92, 145, 103, .38);
   outline-offset: 2px;
 }
+
+/* Drafts page */
+.drafts-page .patient-workspace-content { padding-top: clamp(28px, 4vw, 48px); }
+.drafts-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; margin-bottom: 24px; flex-wrap: wrap; }
+.drafts-heading .eyebrow { margin-bottom: 10px; }
+.drafts-heading h1 { margin-bottom: 8px; }
+.drafts-clear-all { border-color: #efd0cd; background: #fff3f1; color: #9b413a; }
+.drafts-clear-all:hover:not(:disabled) { border-color: #e3b2ad; background: #fde9e6; color: #85362f; }
+.drafts-clear-all:disabled { opacity: .55; cursor: not-allowed; }
+.drafts-loading { padding: 40px; text-align: center; color: var(--muted); font-size: 14px; }
+.drafts-empty { display: flex; flex-direction: column; align-items: center; padding: 60px 20px; border: 1px dashed var(--line); border-radius: 16px; background: var(--surface); text-align: center; }
+.drafts-empty-icon { display: grid; place-items: center; width: 80px; height: 80px; border-radius: 50%; background: var(--green-soft); color: var(--green); margin-bottom: 16px; }
+.drafts-empty h2 { margin: 0 0 8px; font-size: 22px; color: var(--ink); }
+.drafts-empty p { margin: 0 0 20px; color: var(--muted); font-size: 14px; max-width: 400px; }
+.drafts-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.drafts-table { width: 100%; border-collapse: collapse; min-width: 700px; }
+.drafts-table th, .drafts-table td { padding: 14px 18px; text-align: left; border-bottom: 1px solid var(--line); }
+.drafts-table thead { background: var(--green-pale); }
+.drafts-table th { color: var(--green-dark); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; }
+.drafts-table tbody tr:last-child td { border-bottom: 0; }
+.drafts-table tbody tr:hover td { background: var(--green-soft); }
+.draft-patient-cell { display: flex; flex-direction: column; gap: 3px; }
+.draft-patient-cell strong { color: var(--ink); font-size: 14px; }
+.draft-patient-cell small { color: var(--muted); font-size: 12px; }
+.drafts-table td strong { color: var(--ink); font-size: 13px; }
+.draft-actions { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.draft-action-clear { border-color: #efd0cd; background: #fff3f1; color: #9b413a; padding: 8px 12px; font-size: 12px; }
+.draft-action-clear:hover:not(:disabled) { border-color: #e3b2ad; background: #fde9e6; color: #85362f; }
+.draft-action-clear:disabled { opacity: .55; cursor: not-allowed; }
+.draft-action-continue { background: var(--green); border-color: var(--green); color: #fff; }
+.draft-action-continue:hover:not(:disabled) { background: var(--green-dark); border-color: var(--green-dark); }
+.draft-action-continue:disabled { opacity: .55; cursor: not-allowed; }
+
+/* Confirmation dialogs (reused from admin pattern) */
+.confirm-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 20px; background: rgba(20, 39, 27, .42); backdrop-filter: blur(5px); animation: confirm-backdrop-in .16s ease-out; }
+.confirm-dialog { position: relative; width: min(100%, 480px); padding: 30px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); box-shadow: 0 24px 80px rgba(16, 39, 23, .22); animation: confirm-dialog-in .2s ease-out; }
+.confirm-icon { display: grid; place-items: center; width: 46px; height: 46px; margin-bottom: 20px; border-radius: 13px; }
+.confirm-icon.danger { color: #9b5149; background: #fbefec; }
+.confirm-close { position: absolute; top: 18px; right: 18px; display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--muted); }
+.confirm-close:hover { background: var(--green-pale); color: var(--green); }
+.confirm-dialog .eyebrow { margin-bottom: 8px; color: var(--muted); }
+.confirm-dialog h2 { margin: 0 0 10px; color: var(--ink); font-size: 23px; letter-spacing: -.5px; }
+.confirm-dialog > p:not(.eyebrow):not(.confirm-warning):not(.confirm-field) { margin: 0 0 16px; color: var(--muted); font-size: 14px; line-height: 1.6; }
+.confirm-dialog > p strong { color: var(--ink); }
+.confirm-warning { display: flex; align-items: flex-start; gap: 9px; margin: 16px 0 0; padding: 12px 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--green-pale); color: var(--green-dark); font-size: 12px; line-height: 1.55; }
+.confirm-warning svg { flex: 0 0 auto; margin-top: 1px; }
+.confirm-field { display: flex; flex-direction: column; gap: 8px; margin-top: 22px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.confirm-field strong { color: var(--ink); font-weight: 700; }
+.confirm-field input { width: 100%; min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink); font-size: 14px; }
+.confirm-field input:focus { border-color: var(--green-mid); box-shadow: 0 0 0 3px rgba(111, 150, 119, .14); outline: none; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
+.confirm-danger { border: 1px solid #9f4f46; border-radius: 9px; background: #a9554b; color: #fff; font-weight: 650; box-shadow: 0 3px 0 #843d36, 0 6px 13px rgba(132, 61, 54, .12); min-height: 42px; padding: 0 14px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; font-size: 12px; }
+.confirm-danger:hover:not(:disabled) { background: #91463e; transform: translateY(-1px); }
+.confirm-danger:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
+@keyframes confirm-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes confirm-dialog-in { from { opacity: 0; transform: translateY(8px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@media (prefers-reduced-motion: reduce) { .confirm-backdrop, .confirm-dialog { animation: none; } }
+@media (max-width: 600px) { .confirm-dialog { padding: 24px 19px; border-radius: 15px; } .confirm-actions { flex-direction: column-reverse; } .confirm-actions > button { width: 100%; } .drafts-heading { align-items: flex-start; flex-direction: column; } .drafts-heading .secondary-button { align-self: flex-start; } .draft-actions { flex-direction: column; align-items: stretch; } .draft-action-clear, .draft-action-continue { width: 100%; justify-content: center; } }
+
+/* Status badge styles (reuse existing pattern) */
+.status-badge { display: inline-flex; align-items: center; gap: 6px; border-radius: 20px; padding: 5px 10px; font-size: 11px; font-weight: 600; }
+.status-badge.green { background: #e8f4e9; color: #2d6840; }
+.status-badge.amber { background: #fef3e2; color: #b57700; }
+.status-badge.slate { background: #f0f2f1; color: #7a8882; }
+.status-badge i { width: 6px; height: 6px; border-radius: 50%; }

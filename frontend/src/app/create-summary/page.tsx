@@ -555,15 +555,17 @@ function CreateSummaryPageInner() {
         {drafts.length > 0 && (
           <section className="directory-panel summary-drafts">
             <div className="directory-title"><div><p className="eyebrow">SAVED WORK</p><h2>Continue an existing draft</h2></div><span className="directory-count">{drafts.length} drafts</span></div>
-            <div className="draft-list">
-              {drafts.map((draft) => (
-                <article className="draft-row" key={draft.id}>
-                  <div><strong>{draft.patient.name}</strong><small>{draft.patient.patient_code}</small></div>
-                  <div><strong>{draft.encounter_number}</strong><small>Saved {new Date(draft.updated_at).toLocaleDateString()}</small></div>
+            <div className="draft-preview">
+              {drafts.slice(0, 3).map((draft) => (
+                <div className="draft-preview-row" key={draft.id}>
+                  <div><strong>{draft.patient.name}</strong><small>{draft.patient.patient_code} · {draft.encounter_number}</small></div>
                   <span className="status-pill">{draft.summary?.status || draft.status}</span>
-                  <button className="secondary-button" type="button" onClick={() => void openDraft(draft)} disabled={busy}>Continue <Icon name="arrow-right" size={15} /></button>
-                </article>
+                </div>
               ))}
+              {drafts.length > 3 && <div className="draft-preview-more">+ {drafts.length - 3} more</div>}
+            </div>
+            <div className="draft-preview-action">
+              <Link href="/drafts" className="secondary-button"><Icon name="file-text" size={16} /> See all drafts</Link>
             </div>
           </section>
         )}

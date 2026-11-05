@@ -1,0 +1,358 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { Icon } from "../lib/Icon";
+import { WorkspaceHeader } from "../lib/WorkspaceHeader";
+import { ToastProvider, useToast } from "../lib/Toast";
+
+const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+
+type Patient = {
+  id: string;
+  patient_code: string;
+  name: string;
+  phone: string;
+  email: string | null;
+  created_at: string;
+  photo_url?: string | null;
+};
+
+type Encounter = {
+  id: string;
+  tenant_id: string;
+  encounter_number: string;
+  patient: Pick<Patient, "id" | "patient_code" | "name">;
+  status: string;
+  summary: { id: string; status: string; clinical_notes: string | null } | null;
+  updated_at: string;
+};
+
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${API}${path}`, {
+      ...init,
+      credentials: "include",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    });
+  } catch {
+    throw new Error("Unable to reach the server. Check your connection and try again.");
+  }
+  if (response.status === 401) {
+    window.dispatchEvent(new Event("summary-auth-required"));
+    throw new Error("Your session has expired. Sign in again to continue.");
+  }
+  const data = await response.json().catch(() => null);
+  const detail = data?.detail;
+  let message = "The request could not be completed.";
+  if (typeof detail === "string") message = detail;
+  else if (Array.isArray(detail)) {
+    const messages = detail.map((entry) => entry?.message || entry?.msg).filter(Boolean);
+    if (messages.length) message = messages.join(" ");
+  }
+  if (!response.ok) throw new Error(message);
+  return data as T;
+}
+
+async function requestNoContent(path: string, init?: RequestInit): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(`${API}${path}`, {
+      ...init, credentials: "include", cache: "no-store",
+      headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    });
+  } catch {
+    throw new Error("Unable to reach the server. Check your connection and try again.");
+  }
+  if (response.status === 401) {
+    window.dispatchEvent(new Event("summary-auth-required"));
+    throw new Error("Your session has expired. Sign in again to continue.");
+  }
+  const data = await response.json().catch(() => null);
+  const detail = data?.detail;
+  let message = "The request could not be completed.";
+  if (typeof detail === "string") message = detail;
+  else if (Array.isArray(detail)) {
+    const messages = detail.map((entry) => entry?.message || entry?.msg).filter(Boolean);
+    if (messages.length) message = messages.join(" ");
+  }
+  if (!response.ok) throw new Error(message);
+}
+
+function DraftsPageInner() {
+  const router = useRouter();
+  const { addToast } = useToast();
+  const [drafts, setDrafts] = useState<Encounter[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [clearingAll, setClearingAll] = useState(false);
+  const [confirmDraftId, setConfirmDraftId] = useState<string | null>(null);
+  const [confirmAll, setConfirmAll] = useState(false);
+  const [confirmAllText, setConfirmAllText] = useState("");
+
+  const showSuccessToast = useCallback((message: string) => addToast(message, "success"), [addToast]);
+  const showErrorToast = useCallback((message: string) => addToast(message, "error"), [addToast]);
+
+  useEffect(() => {
+    const redirectToLogin = () => router.push("/login");
+    window.addEventListener("summary-auth-required", redirectToLogin);
+    return () => window.removeEventListener("summary-auth-required", redirectToLogin);
+  }, [router]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadDrafts() {
+      setLoading(true);
+      try {
+        const rows = await requestJson<Encounter[]>("/v1/encounters/drafts");
+        if (cancelled) return;
+        setDrafts(rows);
+      } catch (error) {
+        if (!cancelled) showErrorToast(error instanceof Error ? error.message : "Unable to load drafts.");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    void loadDrafts();
+    return () => { cancelled = true; };
+  }, [showErrorToast]);
+
+  async function handleContinue(draft: Encounter) {
+    router.push(`/create-summary?draft_id=${draft.id}`);
+  }
+
+  function openConfirmDelete(draftId: string) {
+    setConfirmDraftId(draftId);
+  }
+
+  function closeConfirmDelete() {
+    setConfirmDraftId(null);
+  }
+
+  async function confirmDeleteDraft() {
+    if (!confirmDraftId || deletingId) return;
+    setDeletingId(confirmDraftId);
+    try {
+      await requestNoContent(`/v1/encounters/${confirmDraftId}`, { method: "DELETE" });
+      setDrafts((current) => current.filter((d) => d.id !== confirmDraftId));
+      showSuccessToast("Draft deleted successfully");
+    } catch (error) {
+      showErrorToast(error instanceof Error ? error.message : "Draft could not be deleted.");
+    } finally {
+      setDeletingId(null);
+      closeConfirmDelete();
+    }
+  }
+
+  function openConfirmClearAll() {
+    setConfirmAll(true);
+    setConfirmAllText("");
+  }
+
+  function closeConfirmClearAll() {
+    setConfirmAll(false);
+    setConfirmAllText("");
+  }
+
+  async function confirmClearAllDrafts() {
+    if (confirmAllText !== "CLEAR ALL" || clearingAll) return;
+    setClearingAll(true);
+    try {
+      const result = await requestJson<{ deleted_count: number }>("/v1/encounters/drafts", { method: "DELETE" });
+      setDrafts([]);
+      if (result.deleted_count > 0) {
+        showSuccessToast(`Deleted ${result.deleted_count} draft${result.deleted_count === 1 ? "" : "s"} successfully`);
+      } else {
+        showSuccessToast("No drafts to delete");
+      }
+    } catch (error) {
+      showErrorToast(error instanceof Error ? error.message : "Drafts could not be deleted.");
+      // Refresh list to show actual state
+      try {
+        const rows = await requestJson<Encounter[]>("/v1/encounters/drafts");
+        setDrafts(rows);
+      } catch { /* keep stale list if refresh also fails */ }
+    } finally {
+      setClearingAll(false);
+      closeConfirmClearAll();
+    }
+  }
+
+  function formatDate(dateString: string): string {
+    return new Date(dateString).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  }
+
+  function getStatusBadge(status: string) {
+    const label = status === "draft" ? "Draft" : status === "in_review" ? "In review" : status;
+    return (
+      <span className={`status-badge ${status === "approved" ? "green" : status === "in_review" ? "amber" : "slate"}`}>
+        {label}
+      </span>
+    );
+  }
+
+  return (
+    <main className="patient-workspace drafts-page">
+      <WorkspaceHeader active="drafts" />
+      <section className="patient-workspace-content">
+        <p className="eyebrow">CLINICAL DOCUMENTATION</p>
+        <div className="patient-workspace-toolbar drafts-heading">
+          <div>
+            <h1>Saved Drafts<span>.</span></h1>
+            <p className="patient-workspace-lead">
+              {drafts.length === 0
+                ? "No saved drafts yet."
+                : drafts.length === 1
+                ? "1 draft saved — continue or clear it."
+                : `${drafts.length} drafts saved — continue or clear them.`}
+            </p>
+          </div>
+          {drafts.length > 0 && (
+            <button
+              className="secondary-button drafts-clear-all"
+              type="button"
+              onClick={openConfirmClearAll}
+              disabled={clearingAll}
+            >
+              <Icon name="trash-2" size={16} /> Clear all drafts
+            </button>
+          )}
+        </div>
+
+        {loading ? (
+          <div className="drafts-loading">Loading drafts…</div>
+        ) : drafts.length === 0 ? (
+          <div className="drafts-empty">
+            <div className="drafts-empty-icon"><Icon name="file-text" size={48} /></div>
+            <h2>No saved drafts</h2>
+            <p>Drafts appear here when you start a discharge summary but don&apos;t complete it.</p>
+            <Link href="/create-summary" className="primary-button"><Icon name="plus" size={16} /> Create a new summary</Link>
+          </div>
+        ) : (
+          <div className="drafts-table-wrap">
+            <table className="drafts-table">
+              <thead>
+                <tr>
+                  <th scope="col">Patient</th>
+                  <th scope="col">Encounter</th>
+                  <th scope="col">Saved</th>
+                  <th scope="col">Status</th>
+                  <th scope="col"></th>
+                </tr>
+              </thead>
+              <tbody>
+                {drafts.map((draft) => (
+                  <tr key={draft.id}>
+                    <td>
+                      <div className="draft-patient-cell">
+                        <strong>{draft.patient.name}</strong>
+                        <small>{draft.patient.patient_code}</small>
+                      </div>
+                    </td>
+                    <td><strong>{draft.encounter_number}</strong></td>
+                    <td>{formatDate(draft.updated_at)}</td>
+                    <td>{getStatusBadge(draft.summary?.status || draft.status)}</td>
+                    <td>
+                      <div className="draft-actions">
+                        <button
+                          className="secondary-button draft-action-clear"
+                          type="button"
+                          onClick={() => openConfirmDelete(draft.id)}
+                          disabled={deletingId === draft.id}
+                          aria-label={`Delete draft ${draft.encounter_number} for ${draft.patient.name}`}
+                        >
+                          <Icon name="trash-2" size={14} /> Clear
+                        </button>
+                        <button
+                          className="secondary-button draft-action-continue"
+                          type="button"
+                          onClick={() => handleContinue(draft)}
+                          disabled={deletingId === draft.id}
+                        >
+                          Continue <Icon name="arrow-right" size={14} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* Confirmation dialog for individual draft deletion */}
+        {confirmDraftId && (
+          <div className="confirm-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeConfirmDelete(); }}>
+            <section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-description">
+              <div className="confirm-icon danger"><Icon name="shield-alert" size={22} /></div>
+              <button type="button" className="confirm-close" onClick={closeConfirmDelete} disabled={deletingId === confirmDraftId} aria-label="Close confirmation">
+                <Icon name="x" size={18} />
+              </button>
+              <p className="eyebrow">DELETE DRAFT</p>
+              <h2 id="confirm-title">Delete this draft?</h2>
+              <p id="confirm-description">
+                <strong>{drafts.find((d) => d.id === confirmDraftId)?.patient.name}</strong> — {drafts.find((d) => d.id === confirmDraftId)?.encounter_number}
+              </p>
+              <p className="confirm-warning">
+                <Icon name="info" size={16} /> This will permanently delete this draft and its associated documents. This cannot be undone.
+              </p>
+              <div className="confirm-actions">
+                <button type="button" className="secondary-button" onClick={closeConfirmDelete} disabled={deletingId === confirmDraftId}>Cancel</button>
+                <button type="button" className="confirm-danger" onClick={confirmDeleteDraft} disabled={deletingId === confirmDraftId}>
+                  {deletingId === confirmDraftId ? "Deleting…" : <><Icon name="trash-2" size={16} /> Delete draft</>}
+                </button>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* Confirmation dialog for clear all drafts */}
+        {confirmAll && (
+          <div className="confirm-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeConfirmClearAll(); }}>
+            <section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-all-title" aria-describedby="confirm-all-description">
+              <div className="confirm-icon danger"><Icon name="shield-alert" size={22} /></div>
+              <button type="button" className="confirm-close" onClick={closeConfirmClearAll} disabled={clearingAll} aria-label="Close confirmation">
+                <Icon name="x" size={18} />
+              </button>
+              <p className="eyebrow">CLEAR ALL DRAFTS</p>
+              <h2 id="confirm-all-title">Delete all {drafts.length} draft{drafts.length === 1 ? "" : "s"}?</h2>
+              <p id="confirm-all-description">
+                This will permanently delete <strong>all {drafts.length} saved draft{drafts.length === 1 ? "" : "s"}</strong> and their associated documents for this hospital workspace.
+              </p>
+              <p className="confirm-warning">
+                <Icon name="info" size={16} /> This action cannot be undone. Finalized summaries and approved encounters are not affected.
+              </p>
+              <label className="confirm-field">
+                To confirm, type <strong>CLEAR ALL</strong>
+                <input
+                  autoFocus
+                  value={confirmAllText}
+                  onChange={(event) => setConfirmAllText(event.target.value)}
+                  placeholder="Enter CLEAR ALL exactly"
+                  disabled={clearingAll}
+                />
+              </label>
+              <div className="confirm-actions">
+                <button type="button" className="secondary-button" onClick={closeConfirmClearAll} disabled={clearingAll}>Cancel</button>
+                <button type="button" className="confirm-danger" onClick={confirmClearAllDrafts} disabled={confirmAllText !== "CLEAR ALL" || clearingAll}>
+                  {clearingAll ? "Deleting…" : <><Icon name="trash-2" size={16} /> Delete all drafts</>}
+                </button>
+              </div>
+            </section>
+          </div>
+        )}
+      </section>
+    </main>
+  );
+}
+
+export default function DraftsPage() {
+  return (
+    <ToastProvider>
+      <DraftsPageInner />
+    </ToastProvider>
+  );
+}

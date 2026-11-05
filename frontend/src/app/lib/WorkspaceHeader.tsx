@@ -6,7 +6,7 @@ import { Icon } from "./Icon";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
 
-export function WorkspaceHeader({ active }: { active: "patients" | "create" }) {
+export function WorkspaceHeader({ active }: { active: "patients" | "create" | "drafts" }) {
   const [signingOut, setSigningOut] = useState(false);
 
   async function signOut() {
@@ -33,6 +33,9 @@ export function WorkspaceHeader({ active }: { active: "patients" | "create" }) {
         </Link>
         <Link href="/create-summary" className={active === "create" ? "workspace-nav-link active" : "workspace-nav-link"} aria-current={active === "create" ? "page" : undefined}>
           <Icon name="file-plus" size={17}/> <span>Create summary</span>
+        </Link>
+        <Link href="/drafts" className={active === "drafts" ? "workspace-nav-link active" : "workspace-nav-link"} aria-current={active === "drafts" ? "page" : undefined}>
+          <Icon name="file-text" size={17}/> <span>Drafts</span>
         </Link>
       </nav>
       <button className="workspace-signout" type="button" onClick={() => void signOut()} disabled={signingOut}>
