@@ -161,9 +161,11 @@ class SecurityFoundationTests(unittest.TestCase):
             configured.PLATFORM_ADMIN_EMAIL = "owner@example.invalid"
             with Session(self.engine) as session:
                 user = _resolve_user(session, identity)
+                # The admin row must be queryable immediately, before the login flow
+                # performs its membership check or commits the session.
+                self.assertIsNotNone(session.get(PlatformAdmin, user.id))
                 session.commit()
                 self.assertEqual(user.email, "owner@example.invalid")
-                self.assertIsNotNone(session.get(PlatformAdmin, user.id))
 
     def test_unverified_or_non_owner_google_identity_is_rejected(self):
         identities = [
