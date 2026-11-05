@@ -859,7 +859,7 @@ def password_login(
     user = db.scalar(select(User).where(func.lower(User.email) == email))
     if user is None or email == settings.PLATFORM_ADMIN_EMAIL.strip().lower() or user.status != "active" or not verify_password(payload.password, user.password_hash) or not _has_access(db, user):
         db.rollback()
-        raise HTTPException(status_code=401, detail="Email or password is incorrect")
+        raise HTTPException(status_code=401, detail="Username or password is incorrect")
     _set_session(response, db, user, request)
     user_response = _current_user_response(db, user)
     db.commit()
