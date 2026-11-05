@@ -122,7 +122,7 @@ def workspace_user_directory(
                 grouped[user.id] = WorkspaceUserResponse(
                     user_id=user.id,
                     username=user.username,
-                    email=user.email or "",
+                    email=user.email,
                     account_status=user.status,
                     created_at=user.created_at,
                     memberships=[],
