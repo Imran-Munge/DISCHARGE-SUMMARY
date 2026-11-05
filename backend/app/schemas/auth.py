@@ -206,7 +206,7 @@ class WorkspaceMembershipResponse(BaseModel):
 class WorkspaceUserResponse(BaseModel):
     user_id: UUID
     username: str | None
-    email: str
+    email: str | None
     account_status: str
     created_at: datetime
     memberships: list[WorkspaceMembershipResponse]
