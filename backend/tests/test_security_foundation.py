@@ -3,7 +3,7 @@ import unittest
 from uuid import uuid4
 from unittest.mock import patch
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from starlette.requests import Request
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
