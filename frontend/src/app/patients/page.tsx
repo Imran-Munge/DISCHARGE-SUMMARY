@@ -14,7 +14,8 @@ export default function PatientsPage() {
   const [form, setForm] = useState({ name: "", phone: "", email: "" });
   async function load() {
     const response = await fetch(API + "/v1/patients", { credentials: "include" });
-    if (!response.ok) throw new Error("Please sign in to view your patients.");
+    if (response.status === 401) { window.location.assign("/login"); throw new Error("Please sign in to continue."); }
+    if (!response.ok) throw new Error("Unable to load your patient records.");
     setPatients(await response.json());
   }
   useEffect(() => { void load().catch(e=>setNotice(e.message)); }, []);
