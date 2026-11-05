@@ -204,7 +204,7 @@ export default function AdminUsersPage() {
               <div className="admin-user-row" key={user.user_id}>
                 <div><strong>{user.username}</strong><span>{user.email} · {user.phone}</span><span>{user.tenant_name} · {user.role.replace("_", " ")}</span></div>
                 <span className={"admin-user-status " + (user.status === "active" ? "verified" : "pending")}>{user.status === "active" ? "Active" : user.status}</span>
-                {(user.tenant_id !== form.tenant_id || user.status !== "active") && user.status !== "disabled" && <button type="button" className="management-secondary" disabled={!form.tenant_id} onClick={() => void assign(user)}>{user.status === "active" ? "Move to selected hospital" : "Move & activate"}</button>}{user.status !== "disabled" && <button type="button" className="management-secondary" onClick={() => void disable(user)}>Disable</button>}
+                {(user.tenant_id !== form.tenant_id || user.status !== "active" || !user.email_verified) && user.status !== "disabled" && <button type="button" className="management-secondary" disabled={!form.tenant_id} onClick={() => void assign(user)}>{user.status === "active" ? "Move to selected hospital" : "Move & activate"}</button>}{user.status !== "disabled" && <button type="button" className="management-secondary" onClick={() => void disable(user)}>Disable</button>}
               </div>
             ))}
           </div>
