@@ -114,7 +114,7 @@ def create_user(
     result = _response(user)
     # In local/test mode only, return the code so the flow can be exercised without an email provider.
     if settings.APP_ENV.lower() in {"development", "test"} and not sent:
-        result.model_extra = {"verification_code": code}
+        result.verification_code = code
     return result
 
 
