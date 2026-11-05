@@ -20,6 +20,7 @@ from app.schemas.auth import (
     TenantCreateRequest,
     TenantCreateResponse,
     TenantResponse,
+    TenantStatusUpdateRequest,
 )
 from app.services.audit import record_event
 from app.services.otp import InvalidPhoneNumber, normalize_phone, generate_otp, otp_hash
@@ -157,6 +158,46 @@ def create_tenant(
         username=username,
         status=tenant.status,
     )
+
+
+@router.patch("/tenants/{tenant_id}/status", response_model=TenantResponse)
+def update_tenant_status(
+    tenant_id: UUID,
+    payload: TenantStatusUpdateRequest,
+    request: Request,
+    _origin: None = Depends(require_trusted_origin),
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+) -> TenantResponse:
+    """Suspend or restore a hospital workspace without deleting clinical records."""
+    if not identity.is_platform_admin or db.get(PlatformAdmin, identity.user.id) is None:
+        raise HTTPException(status_code=403, detail="Platform administration access required")
+
+    tenant = db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
+    if tenant is None:
+        raise HTTPException(status_code=404, detail="Hospital workspace not found")
+    if tenant.status not in {"active", "suspended", "pending"}:
+        raise HTTPException(status_code=409, detail="Hospital workspace cannot be changed from its current status")
+
+    previous_status = tenant.status
+    if previous_status != payload.status:
+        tenant.status = payload.status
+        record_event(
+            db,
+            action="tenant.suspended" if payload.status == "suspended" else "tenant.reactivated",
+            resource_type="tenant",
+            outcome="success",
+            actor_user_id=identity.user.id,
+            actor_type="platform_admin",
+            tenant_id=tenant.id,
+            resource_id=tenant.id,
+            reason_code="admin_requested",
+            request_id=request.headers.get("x-request-id"),
+        )
+        db.commit()
+        db.refresh(tenant)
+
+    return TenantResponse(id=tenant.id, name=tenant.name, status=tenant.status, timezone=tenant.timezone)
 
 
 @router.get("/tenants/{tenant_id}", response_model=TenantResponse)
