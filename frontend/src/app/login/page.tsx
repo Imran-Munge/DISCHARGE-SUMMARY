@@ -88,7 +88,7 @@ export default function LoginPage() {
         {choice === "choose" ? (
           <div className="role-choice-grid">
             <button className="role-choice-pill role-choice-primary" onClick={() => { setChoice("admin"); setNotice(""); }}><span className="role-choice-icon"><Icon name="hospital" size={22}/></span><strong>Admin</strong><small>Create hospital workspaces</small><span className="role-choice-arrow"><Icon name="arrow-up-right" size={19}/></span></button>
-            <button className="role-choice-pill" onClick={() => { setChoice("user"); setNotice(""); }}><span className="role-choice-icon"><Icon name="user-round" size={22}/></span><strong>User</strong><small>Manage your patients</small><span className="role-choice-arrow">↗</span></button>
+            <button className="role-choice-pill" onClick={() => { setChoice("user"); setNotice(""); }}><span className="role-choice-icon"><Icon name="user-round" size={22}/></span><strong>User</strong><small>Manage your patients</small><span className="role-choice-arrow"><Icon name="arrow-up-right" size={19}/></span></button>
           </div>
         ) : choice === "admin" ? (
           <div className="role-auth-panel">
