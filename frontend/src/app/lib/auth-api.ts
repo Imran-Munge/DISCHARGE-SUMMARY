@@ -23,8 +23,8 @@ async function authFetch<T>(path: string, options: RequestInit = {}): Promise<T>
 export const authApi = {
   me: () => authFetch("/v1/auth/me"),
   logout: () => authFetch<void>("/v1/auth/logout", { method: "POST" }),
-  passwordLogin: (email: string, password: string) =>
-    authFetch<LoginResult>("/v1/auth/password/login", { method: "POST", body: JSON.stringify({ email, password }) }),
+  passwordLogin: (username: string, password: string) =>
+    authFetch<LoginResult>("/v1/auth/password/login", { method: "POST", body: JSON.stringify({ username, password }) }),
   requestPasswordReset: (email: string) =>
     authFetch("/v1/auth/password-reset/request", { method: "POST", body: JSON.stringify({ email }) }),
   confirmPasswordReset: (token: string, password: string) =>
