@@ -80,12 +80,6 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function formatAudioDuration(seconds: number | null): string {
-  if (seconds === null || seconds === undefined) return "";
-  const mins = Math.floor(seconds / 60);
-  const secs = Math.floor(seconds % 60);
-  return mins > 0 ? `${mins}:${secs.toString().padStart(2, "0")}` : `${secs}s`;
-}
 
 function statusText(status: StoredUpload["status"]): string {
   if (status === "clean") return "Scanned and available";
@@ -164,6 +158,7 @@ function CreateSummaryPageInner() {
   const [busy, setBusy] = useState(false);
   const [patientError, setPatientError] = useState("");
   const [notice, setNotice] = useState("");
+  const [lastSaved, setLastSaved] = useState<Date | null>(null);
   const [newPatientOpen, setNewPatientOpen] = useState(false);
   const [newPatientName, setNewPatientName] = useState("");
   const [newPatientPhone, setNewPatientPhone] = useState("");
@@ -666,6 +661,26 @@ function CreateSummaryPageInner() {
     }
   }
 
+  async function saveDraft() {
+    if (!encounter || busy) return;
+    setBusy(true);
+    setNotice("");
+    try {
+      const updated = await requestJson<Encounter>(`/v1/encounters/${encounter.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ clinical_notes: notes.trim() || null }),
+      });
+      setEncounter(updated);
+      setDrafts((rows) => rows.map((row) => row.id === updated.id ? updated : row));
+      setLastSaved(new Date());
+      setNotice("Draft saved.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Draft could not be saved.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function startAnotherSummary() {
     setBusy(true);
     try {
@@ -684,7 +699,7 @@ function CreateSummaryPageInner() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  const steps = ["Patient", "Documents", "Audio & Notes", "Review"];
+  const steps = ["Patient", "Documents, Audio & Notes", "Review"];
 
   return (
     <main className="patient-workspace create-summary-page">
@@ -698,6 +713,14 @@ function CreateSummaryPageInner() {
             <p className="eyebrow">CLINICAL DOCUMENTATION</p>
             <h1>Create Discharge Summary<span>.</span></h1>
             <p className="patient-workspace-lead">Start with the patient&apos;s documents. Audio and notes are optional.</p>
+            {encounter && (
+              <div className="create-summary-save-status">
+                <button className="secondary-button" type="button" onClick={() => void saveDraft()} disabled={busy}>
+                  <Icon name="check" size={15} /> {busy ? "Saving…" : "Save Draft"}
+                </button>
+                <small>{lastSaved ? `Last saved ${lastSaved.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Saved draft available"}</small>
+              </div>
+            )}
           </div>
 
           {notice && <div className="intake-feedback" role="status">{notice}</div>}
@@ -731,14 +754,14 @@ function CreateSummaryPageInner() {
           <nav className="workflow-stepper" aria-label="Discharge summary workflow" role="tablist">
             {steps.map((label, index) => (
               <div
-                className={`workflow-step ${step === index + 1 ? "current" : step > index + 1 ? "complete" : ""}`}
+                className={`workflow-step ${(index === 1 && step === 3) || step === index + 1 ? "current" : (index === 2 && step === 4) || step > index + 1 ? "complete" : ""}`}
                 key={label}
                 role="tab"
                 aria-selected={step === index + 1}
                 aria-current={step === index + 1 ? "step" : undefined}
               >
                 <span className="workflow-step-indicator">
-                  {step > index + 1 ? <Icon name="check" size={16} /> : index + 1}
+                  {(index === 2 && step > 4) || (index === 1 && step > 3) || (index === 0 && step > 1) ? <Icon name="check" size={16} /> : index + 1}
                 </span>
                 <span className="workflow-step-label">{label}</span>
               </div>
@@ -881,8 +904,8 @@ function CreateSummaryPageInner() {
                 <p className="summary-help">Each file is uploaded privately, checksum and file validated, then held in quarantine until scanning completes.</p>
                 <div className="create-actions">
                   <button className="secondary-button" type="button" onClick={() => setStep(1)}>Back</button>
-                  <button className="primary-button" type="button" disabled={acceptedDocumentCount === 0 || busy || documentQueue.some((item) => item.state !== "uploaded")} onClick={() => setStep(3)}>
-                    Continue to audio & notes <Icon name="arrow-right" size={16} />
+                  <button className="primary-button" type="button" disabled={acceptedDocumentCount === 0 || busy || documentQueue.some((item) => item.state !== "uploaded")} onClick={() => void saveNotesAndReview()}>
+                    Continue to review <Icon name="arrow-right" size={16} />
                   </button>
                 </div>
                 {acceptedDocumentCount === 0 && <p className="summary-inline-error" role="status">Upload at least one document to continue. Files rejected by validation do not count.</p>}
@@ -890,16 +913,16 @@ function CreateSummaryPageInner() {
             </div>
           )}
 
-          {step === 3 && encounter && (
+          {(step === 2 || step === 3) && encounter && (
             <div>
-              <header className="summary-panel-header">
+              {step === 3 && <header className="summary-panel-header">
                 <div className="summary-panel-title">
                   <p className="summary-panel-eyebrow eyebrow">STEP 3 · AUDIO & NOTES</p>
                   <h2>Audio and additional notes</h2>
                   <p className="summary-panel-subtitle">Both sections are optional. Continue without either when you are ready.</p>
                 </div>
                 <span className="summary-panel-patient-tag">{selectedPatient?.name || encounter.patient.name}</span>
-              </header>
+              </header>}
               <div className="summary-panel-body">
                 <section className="summary-optional-section">
                   <div className="summary-optional-heading">
@@ -964,8 +987,6 @@ function CreateSummaryPageInner() {
                     {audioQueue.map((item) => {
                       const isPlaying = playingAudioId === item.id;
                       const audioSrc = item.previewUrl;
-                      const audioEl = audioElementsRef.current.get(item.id);
-                      const duration = audioEl?.duration ?? null;
                       return (
                         <div className="summary-audio-row" key={item.id}>
                           <div className="summary-audio-player">
@@ -987,7 +1008,6 @@ function CreateSummaryPageInner() {
                                   </strong>
                                   <span className="audio-player-meta">
                                     <small>{formatSize(item.file.size)}</small>
-                                    {duration && <span className="audio-audio-duration"> · {formatAudioDuration(duration)}</span>}
                                     {item.error && <em>{item.error}</em>}
                                   </span>
                                 </span>
@@ -1022,13 +1042,13 @@ function CreateSummaryPageInner() {
                   <textarea rows={5} maxLength={100000} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Add context for the clinician reviewing this discharge summary." />
                   <small>Notes are saved to this encounter. Do not add unverified clinical information.</small>
                 </label>
-                <div className="create-actions">
+                {step === 3 && <div className="create-actions">
                   <button className="secondary-button" type="button" onClick={() => setStep(2)}>Back to documents</button>
                   <button className="primary-button" type="button" onClick={() => void saveNotesAndReview()} disabled={busy || audioQueue.length > 0}>
                     {busy ? "Saving…" : "Review intake"} <Icon name="arrow-right" size={16} />
                   </button>
-                </div>
-                {audioQueue.length > 0 && <p className="summary-inline-error">Upload or remove selected audio before continuing, or remove it to skip audio.</p>}
+                </div>}
+                {step === 3 && audioQueue.length > 0 && <p className="summary-inline-error">Upload or remove selected audio before continuing, or remove it to skip audio.</p>}
               </div>
               {/* Confirmation dialog for audio deletion */}
               {confirmAudioId && (

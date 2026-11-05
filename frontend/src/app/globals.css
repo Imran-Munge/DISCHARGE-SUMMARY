@@ -2481,6 +2481,17 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
   margin: 0;
   font-size: 13px;
 }
+.create-summary-save-status {
+  position: absolute;
+  top: 22px;
+  right: 24px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.create-summary-save-status .secondary-button { min-height: 34px; padding: 0 12px; }
+.create-summary-save-status small { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.create-summary-header { position: relative; }
 .workflow-stepper {
   height: 58px;
   min-height: 58px;
