@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Icon } from "../lib/Icon";
 
 type Patient = { id: string; patient_code: string; name: string; phone: string; email: string | null; created_at: string };
-const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
 
 export default function CreateSummaryPage() {
   const [patients, setPatients] = useState<Patient[]>([]);
