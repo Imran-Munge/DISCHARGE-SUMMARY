@@ -189,6 +189,12 @@ def assign_user(
         membership.role = payload.role
         membership.status = "active"
 
+    now = datetime.now(timezone.utc)
+    db.execute(
+        update(AuthSession)
+        .where(AuthSession.user_id == user.id, AuthSession.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
     user.status = "active"
     user.email_verified = True
     user.email_verification_hash = None
