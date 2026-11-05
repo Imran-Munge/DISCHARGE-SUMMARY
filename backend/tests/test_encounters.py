@@ -8,13 +8,16 @@ from sqlalchemy.orm import Session
 from starlette.requests import Request
 
 from app.api.encounters import create_encounter, get_encounter, list_patient_encounters, update_encounter
-from app.api.uploads import create_upload, list_encounter_uploads
+from app.api.uploads import create_upload, delete_upload, download_upload, list_encounter_uploads, upload_content
 from app.core.authz import AuthenticatedUser
 from app.db.base import Base
 from app.models import AuthSession, DischargeSummary, Encounter, Patient, Tenant, TenantMembership, UploadObject, User
 from app.schemas.auth import UploadCreateRequest
 from app.schemas.encounters import EncounterCreate, EncounterUpdate
-from app.services.storage import UploadGrant
+from app.services.storage import InvalidUpload, StorageUnavailable
+import asyncio
+import base64
+import hashlib
 
 
 class EncounterWorkflowTests(unittest.TestCase):
@@ -110,12 +113,7 @@ class EncounterWorkflowTests(unittest.TestCase):
                 checksum_sha256="A" * 43 + "=", encounter_id=encounter.id,
                 original_filename="discharge-note.pdf",
             )
-            grant = UploadGrant(
-                storage_key=f"quarantine/{tenant.id}/upload", url="https://private.invalid/upload",
-                headers={"Content-Type": "application/pdf"},
-            )
-            with patch("app.api.uploads.PrivateS3Storage") as storage:
-                storage.return_value.create_upload_grant.return_value = grant
+            with patch("app.api.uploads.CloudinaryUploadStorage"):
                 created = create_upload(
                     tenant.id, payload, self.request(), Response(), None, identity, db,
                 )
@@ -128,6 +126,102 @@ class EncounterWorkflowTests(unittest.TestCase):
                 self.assertEqual(len(rows), 1)
                 self.assertEqual(rows[0].original_filename, "discharge-note.pdf")
                 self.assertEqual(rows[0].status, "pending_upload")
+
+    def test_cloudinary_upload_is_tenant_scoped_and_content_is_validated_before_quarantine(self) -> None:
+        with Session(self.engine) as db:
+            tenant, _user, patient, identity = self.workspace(db)
+            encounter = create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+            body = b"%PDF-1.7 synthetic pdf"
+            checksum = base64.b64encode(hashlib.sha256(body).digest()).decode("ascii")
+            payload = UploadCreateRequest(content_type="application/pdf", size_bytes=len(body), checksum_sha256=checksum,
+                                          encounter_id=encounter.id, original_filename="note.pdf")
+            with patch("app.api.uploads.CloudinaryUploadStorage") as cloudinary_storage:
+                upload = create_upload(tenant.id, payload, self.request(), Response(), None, identity, db)
+                cloudinary_storage.return_value.store.return_value = "asset-private-1"
+                request = Request({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                    "method": "PUT", "scheme": "http", "path": "/content", "raw_path": b"/content",
+                    "query_string": b"", "root_path": "", "headers": [(b"content-length", str(len(body)).encode())],
+                    "client": ("test", 1), "server": ("test", 80)})
+                async def receive():
+                    return {"type": "http.request", "body": body, "more_body": False}
+                request = Request(request.scope, receive)
+                result = asyncio.run(upload_content(tenant.id, upload.upload_id, request, None, identity, db))
+                self.assertEqual(result.status, "pending_upload")
+                persisted = db.get(UploadObject, upload.upload_id)
+                self.assertEqual(persisted.storage_key, "asset-private-1")
+
+            other_tenant, _other_user, _other_patient, other_identity = self.workspace(db, "Other Tenant")
+            request = Request({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                "method": "PUT", "scheme": "http", "path": "/content", "raw_path": b"/content",
+                "query_string": b"", "root_path": "", "headers": [], "client": ("test", 1), "server": ("test", 80)})
+            with self.assertRaises(HTTPException) as denied:
+                asyncio.run(upload_content(other_tenant.id, upload.upload_id, request, None, other_identity, db))
+            self.assertEqual(denied.exception.status_code, 404)
+
+    def test_cloudinary_unavailable_is_reported_and_invalid_content_is_rejected(self) -> None:
+        with Session(self.engine) as db:
+            tenant, _user, patient, identity = self.workspace(db)
+            encounter = create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+            payload = UploadCreateRequest(content_type="application/pdf", size_bytes=7,
+                checksum_sha256=base64.b64encode(hashlib.sha256(b"%PDF-1").digest()).decode("ascii"),
+                encounter_id=encounter.id, original_filename="note.pdf")
+            with patch("app.api.uploads.CloudinaryUploadStorage", side_effect=StorageUnavailable()):
+                with self.assertRaises(HTTPException) as unavailable:
+                    create_upload(tenant.id, payload, self.request(), Response(), None, identity, db)
+            self.assertEqual(unavailable.exception.status_code, 503)
+
+            with patch("app.api.uploads.CloudinaryUploadStorage") as storage:
+                created = create_upload(tenant.id, payload, self.request(), Response(), None, identity, db)
+                storage.return_value.store.side_effect = InvalidUpload("File content does not match PDF type")
+                bad = b"not pdf"
+                request = Request({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                    "method": "PUT", "scheme": "http", "path": "/content", "raw_path": b"/content",
+                    "query_string": b"", "root_path": "", "headers": [(b"content-length", b"7")],
+                    "client": ("test", 1), "server": ("test", 80)})
+                async def receive():
+                    return {"type": "http.request", "body": bad, "more_body": False}
+                with self.assertRaises(HTTPException) as invalid:
+                    asyncio.run(upload_content(tenant.id, created.upload_id, Request(request.scope, receive), None, identity, db))
+                self.assertEqual(invalid.exception.status_code, 422)
+                self.assertEqual(db.get(UploadObject, created.upload_id).status, "rejected")
+
+    def test_clean_document_retrieval_is_authenticated_and_tenant_scoped(self) -> None:
+        with Session(self.engine) as db:
+            tenant, _user, patient, identity = self.workspace(db)
+            encounter = create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+            body = b"%PDF-1.7 synthetic"
+            checksum = base64.b64encode(hashlib.sha256(body).digest()).decode("ascii")
+            upload = UploadObject(tenant_id=tenant.id, encounter_id=encounter.id, uploaded_by_user_id=identity.user.id,
+                original_filename="private.pdf", storage_key="cloudinary-asset-id", content_type="application/pdf",
+                expected_bytes=len(body), checksum_sha256=checksum, status="clean")
+            db.add(upload)
+            db.commit()
+            with patch("app.api.uploads.CloudinaryUploadStorage") as storage:
+                storage.return_value.read_private_object.return_value = body
+                downloaded = download_upload(tenant.id, upload.id, self.request(), Response(), identity, db)
+            self.assertEqual(downloaded.body, body)
+            self.assertEqual(downloaded.headers["cache-control"], "no-store")
+            self.assertNotIn("cloudinary", downloaded.headers.get("content-disposition", "").lower())
+
+            other_tenant, _other_user, _other_patient, other_identity = self.workspace(db, "Different Tenant")
+            with self.assertRaises(HTTPException) as denied:
+                download_upload(other_tenant.id, upload.id, self.request(), Response(), other_identity, db)
+            self.assertEqual(denied.exception.status_code, 404)
+
+    def test_document_deletion_removes_private_asset_only_for_owning_tenant(self) -> None:
+        with Session(self.engine) as db:
+            tenant, _user, patient, identity = self.workspace(db)
+            encounter = create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+            upload = UploadObject(tenant_id=tenant.id, encounter_id=encounter.id, uploaded_by_user_id=identity.user.id,
+                original_filename="private.pdf", storage_key="asset-id-to-delete", content_type="application/pdf",
+                expected_bytes=8, checksum_sha256="A" * 43 + "=", status="quarantined")
+            db.add(upload)
+            db.commit()
+            with patch("app.api.uploads.CloudinaryUploadStorage") as storage:
+                deleted = delete_upload(tenant.id, upload.id, self.request(), None, identity, db)
+            self.assertEqual(deleted.status_code, 204)
+            storage.return_value.delete.assert_called_once_with("asset-id-to-delete", "application/pdf")
+            self.assertIsNone(db.get(UploadObject, upload.id))
 
             outsider_tenant, _outsider, _patient, outsider_identity = self.workspace(db, "Other Hospital")
             with self.assertRaises(HTTPException) as caught:

@@ -1,6 +1,6 @@
 """Opt-in API/database test for encounter-linked uploads on local PostgreSQL.
 
-Run with RUN_LOCAL_POSTGRES_E2E=1. Presigned S3 grant creation is mocked because
+Run with RUN_LOCAL_POSTGRES_E2E=1. Cloudinary initialization is mocked because
 the local environment has no upload bucket configured; no object is uploaded.
 Only uniquely named synthetic test rows are cleaned up. Audit rows remain append-only.
 """
@@ -20,7 +20,6 @@ from app.core.config import settings
 from app.db.session import engine
 from app.main import app
 from app.models import AuthSession, DischargeSummary, Encounter, Patient, PlatformAdmin, Tenant, TenantMembership, UploadObject, User
-from app.services.storage import UploadGrant
 
 
 @unittest.skipUnless(os.getenv("RUN_LOCAL_POSTGRES_E2E") == "1", "requires explicit opt-in to local PostgreSQL")
@@ -117,12 +116,7 @@ class SummaryUploadPostgresTests(unittest.TestCase):
         self.assertNotEqual(encounter_id, second_encounter_id)
 
         checksum = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-        with patch("app.api.uploads.PrivateS3Storage") as storage:
-            storage.return_value.create_upload_grant.return_value = UploadGrant(
-                storage_key=f"quarantine/{self.tenant_id}/test-upload",
-                url="https://private-upload.invalid/presigned",
-                headers={"Content-Type": "application/pdf", "x-amz-checksum-sha256": checksum},
-            )
+        with patch("app.api.uploads.CloudinaryUploadStorage"):
             upload_response = self.hospital_client.post(
                 f"/v1/tenants/{self.tenant_id}/uploads",
                 json={

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Icon } from "../lib/Icon";
 import { WorkspaceHeader } from "../lib/WorkspaceHeader";
+import { createPdfPreview, ensureDocumentCanBeReplaced, removeDocumentSelection, replaceDocumentSelection, revokeDocumentPreview, uploadDocumentFile } from "../lib/document-upload-flow";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
@@ -15,6 +16,7 @@ type Patient = {
   phone: string;
   email: string | null;
   created_at: string;
+  photo_url?: string | null;
 };
 
 type Encounter = {
@@ -42,9 +44,11 @@ type QueuedFile = {
   id: string;
   file: File;
   kind: FileKind;
-  state: "ready" | "uploading" | "failed";
+  state: "ready" | "uploading" | "failed" | "uploaded";
   progress: number;
   error?: string;
+  previewUrl?: string;
+  uploadId?: string;
 };
 
 const DOCUMENT_TYPES: Record<string, string> = {
@@ -113,27 +117,27 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+async function requestNoContent(path: string, init?: RequestInit): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(`${API}${path}`, {
+      ...init, credentials: "include", cache: "no-store",
+      headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    });
+  } catch {
+    throw new Error("Unable to reach the server. Check your connection and try again.");
+  }
+  if (response.status === 401) {
+    window.dispatchEvent(new Event("summary-auth-required"));
+    throw new Error("Your session has expired. Sign in again to continue.");
+  }
+  if (!response.ok) throw new Error(await errorMessage(response, "The request could not be completed."));
+}
+
 function checksumBase64(file: File): Promise<string> {
   return file.arrayBuffer().then(async (buffer) => {
     const digest = await crypto.subtle.digest("SHA-256", buffer);
     return btoa(String.fromCharCode(...new Uint8Array(digest)));
-  });
-}
-
-function putFile(url: string, headers: Record<string, string>, file: File, onProgress: (progress: number) => void): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("PUT", url);
-    Object.entries(headers).forEach(([name, value]) => xhr.setRequestHeader(name, value));
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
-    };
-    xhr.onerror = () => reject(new Error("The private file upload failed. Check your connection and retry."));
-    xhr.onabort = () => reject(new Error("The private file upload was cancelled."));
-    xhr.onload = () => xhr.status >= 200 && xhr.status < 300
-      ? resolve()
-      : reject(new Error(`The private file store rejected the upload (HTTP ${xhr.status}).`));
-    xhr.send(file);
   });
 }
 
@@ -157,6 +161,9 @@ export default function CreateSummaryPage() {
   const [newPatientEmail, setNewPatientEmail] = useState("");
   const [recording, setRecording] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const replaceInputRef = useRef<HTMLInputElement>(null);
+  const queuedFilesRef = useRef<QueuedFile[]>([]);
+  const documentSelectionLockRef = useRef(false);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -168,6 +175,11 @@ export default function CreateSummaryPage() {
   const acceptedDocumentCount = documents.filter((upload) => upload.status === "quarantined" || upload.status === "clean").length;
   const documentQueue = queuedFiles.filter((item) => item.kind === "document");
   const audioQueue = queuedFiles.filter((item) => item.kind === "audio");
+
+  useEffect(() => { queuedFilesRef.current = queuedFiles; }, [queuedFiles]);
+  useEffect(() => () => queuedFilesRef.current.forEach((item) => {
+    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+  }), []);
 
   useEffect(() => {
     const redirectToLogin = () => router.push("/login");
@@ -245,13 +257,13 @@ export default function CreateSummaryPage() {
     try {
       let current = encounter;
       if (!current || current.patient.id !== selectedPatient.id) {
+        await clearQueuedFiles();
         current = await requestJson<Encounter>("/v1/encounters", {
           method: "POST",
           body: JSON.stringify({ patient_id: selectedPatient.id, template_type: "standard" }),
         });
         setEncounter(current);
         setStoredUploads([]);
-        setQueuedFiles([]);
         setNotes(current.summary?.clinical_notes || "");
         setDrafts((rows) => [current!, ...rows.filter((row) => row.id !== current!.id)]);
       } else if (storedUploads.length === 0) {
@@ -269,11 +281,11 @@ export default function CreateSummaryPage() {
     setBusy(true);
     setNotice("");
     try {
+      await clearQueuedFiles();
       const current = await requestJson<Encounter>(`/v1/encounters/${draft.id}`);
       setEncounter(current);
       setPatientId(current.patient.id);
       setNotes(current.summary?.clinical_notes || "");
-      setQueuedFiles([]);
       await loadEncounterUploads(current);
       setStep(2);
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -287,10 +299,25 @@ export default function CreateSummaryPage() {
   function addFiles(fileList: FileList | null, kind: FileKind) {
     if (!fileList) return;
     const incoming = Array.from(fileList);
+    if (kind === "document") {
+      const candidate = incoming[0];
+      if (incoming.length > 1) setNotice("Choose one document at a time. The first selected file will be used.");
+      if (!candidate) return;
+      if (!fileContentType(candidate, kind)) {
+        setNotice(`${candidate.name}: unsupported document type.`);
+        return;
+      }
+      if (candidate.size === 0) {
+        setNotice(`${candidate.name}: empty files cannot be uploaded.`);
+        return;
+      }
+      void selectDocument(candidate);
+      return;
+    }
     const errors: string[] = [];
     incoming.forEach((file) => {
       if (!fileContentType(file, kind)) {
-        errors.push(`${file.name}: unsupported ${kind === "document" ? "document" : "audio"} type.`);
+        errors.push(`${file.name}: unsupported audio type.`);
       } else if (file.size === 0) {
         errors.push(`${file.name}: empty files cannot be uploaded.`);
       } else {
@@ -298,6 +325,75 @@ export default function CreateSummaryPage() {
       }
     });
     setNotice(errors.join(" "));
+  }
+
+  function discardQueuedLocally(id: string) {
+    const item = queuedFilesRef.current.find((queued) => queued.id === id);
+    revokeDocumentPreview(item || {});
+    setQueuedFiles((current) => removeDocumentSelection(current, id));
+    if (item?.uploadId) setStoredUploads((current) => current.filter((upload) => upload.upload_id !== item.uploadId));
+  }
+
+  async function deleteQueuedReservation(item: QueuedFile) {
+    if (!item.uploadId || !encounter) return;
+    await requestNoContent(`/v1/tenants/${encounter.tenant_id}/uploads/${item.uploadId}`, { method: "DELETE" });
+  }
+
+  async function removeQueued(id: string) {
+    const item = queuedFilesRef.current.find((queued) => queued.id === id);
+    if (!item || busy || item.state === "uploading") return;
+    setBusy(true);
+    try {
+      await deleteQueuedReservation(item);
+      discardQueuedLocally(id);
+      setNotice("");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "The selected upload could not be removed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearQueuedFiles() {
+    const current = queuedFilesRef.current;
+    for (const item of current) {
+      if (item.state !== "uploaded") await deleteQueuedReservation(item);
+      discardQueuedLocally(item.id);
+    }
+  }
+
+  async function selectDocument(file: File) {
+    const current = queuedFilesRef.current.find((item) => item.kind === "document");
+    if (documentSelectionLockRef.current || busy || current?.state === "uploading") {
+      setNotice("Wait for the current document upload to finish before replacing it.");
+      return;
+    }
+    documentSelectionLockRef.current = true;
+    setBusy(true);
+    try {
+      await ensureDocumentCanBeReplaced(current, (uploadId) => requestNoContent(`/v1/tenants/${encounter?.tenant_id}/uploads/${uploadId}`, { method: "DELETE" }));
+      if (current) discardQueuedLocally(current.id);
+      const selected: QueuedFile = {
+        id: crypto.randomUUID(), file, kind: "document", state: "ready", progress: 0,
+        previewUrl: createPdfPreview(file),
+      };
+      setQueuedFiles((rows) => replaceDocumentSelection(rows, selected));
+      setNotice("");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "The previous upload could not be replaced.");
+    } finally {
+      documentSelectionLockRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  function replaceQueued(_id: string, file: File | undefined) {
+    if (!file) return;
+    if (!fileContentType(file, "document") || file.size === 0) {
+      setNotice(`${file.name}: choose a non-empty PDF, DOCX, or XLSX file.`);
+      return;
+    }
+    void selectDocument(file);
   }
 
   function onDrop(event: DragEvent<HTMLDivElement>) {
@@ -316,23 +412,15 @@ export default function CreateSummaryPage() {
       const contentType = fileContentType(item.file, item.kind);
       if (!contentType) throw new Error("This file type is not supported by secure upload.");
       const checksum = await checksumBase64(item.file);
-      const grant = await requestJson<{
-        upload_id: string;
-        upload_url: string;
-        upload_headers: Record<string, string>;
-      }>(`/v1/tenants/${encounter.tenant_id}/uploads`, {
-        method: "POST",
-        body: JSON.stringify({
-          content_type: contentType,
-          size_bytes: item.file.size,
-          checksum_sha256: checksum,
-          encounter_id: encounter.id,
-          original_filename: item.file.name,
-        }),
+      await uploadDocumentFile({
+        item: { uploadId: item.uploadId, file: item.file, contentType, checksum, apiBase: API },
+        tenantId: encounter.tenant_id, encounterId: encounter.id, api: requestJson,
+        onUploadId: (uploadId) => updateQueued(item.id, { uploadId }),
+        onProgress: (progress) => updateQueued(item.id, { progress }),
+        onUnauthorized: () => window.dispatchEvent(new Event("summary-auth-required")),
       });
-      await putFile(grant.upload_url, grant.upload_headers, item.file, (progress) => updateQueued(item.id, { progress }));
-      await requestJson(`/v1/tenants/${encounter.tenant_id}/uploads/${grant.upload_id}/complete`, { method: "POST" });
-      setQueuedFiles((current) => current.filter((queued) => queued.id !== item.id));
+      if (item.kind === "document") updateQueued(item.id, { state: "uploaded", progress: 100, error: undefined });
+      else discardQueuedLocally(item.id);
       await loadEncounterUploads(encounter);
     } catch (error) {
       const message = error instanceof Error ? error.message : "The file was not uploaded.";
@@ -344,7 +432,7 @@ export default function CreateSummaryPage() {
 
   async function uploadQueued(kind: FileKind) {
     if (busy) return;
-    const pending = queuedFiles.filter((item) => item.kind === kind && item.state !== "uploading");
+    const pending = queuedFiles.filter((item) => item.kind === kind && item.state !== "uploading" && item.state !== "uploaded");
     if (!pending.length) return;
     setBusy(true);
     setNotice("");
@@ -418,13 +506,21 @@ export default function CreateSummaryPage() {
     }
   }
 
-  function startAnotherSummary() {
+  async function startAnotherSummary() {
+    setBusy(true);
+    try {
+      await clearQueuedFiles();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "The selected upload could not be removed.");
+      setBusy(false);
+      return;
+    }
     setEncounter(null);
     setStoredUploads([]);
-    setQueuedFiles([]);
     setNotes("");
     setStep(1);
     setNotice("");
+    setBusy(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -480,7 +576,7 @@ export default function CreateSummaryPage() {
                   <label className="create-field">Patient<select value={patientId} onChange={(event) => setPatientId(event.target.value)}>
                     <option value="">Choose a patient</option>{patients.map((patient) => <option key={patient.id} value={patient.id}>{patient.name} — {patient.patient_code}</option>)}
                   </select></label>
-                  {selectedPatient && <div className="selected-patient-card"><div className="patient-initials">{selectedPatient.name.split(" ").map((part) => part[0]).slice(0, 2).join("")}</div><div><strong>{selectedPatient.name}</strong><p>{selectedPatient.patient_code}</p><small>{selectedPatient.phone}</small></div><span className="selected-check"><Icon name="check" size={16} /></span></div>}
+                  {selectedPatient && <div className="selected-patient-card"><div className="patient-initials">{selectedPatient.photo_url ? <img src={API + selectedPatient.photo_url} alt={selectedPatient.name + " patient photo"}/> : selectedPatient.name.split(" ").map((part) => part[0]).slice(0, 2).join("")}</div><div><strong>{selectedPatient.name}</strong><p>{selectedPatient.patient_code}</p><small>{selectedPatient.phone}</small></div><span className="selected-check"><Icon name="check" size={16} /></span></div>}
                 </>
               ) : <div className="intake-feedback">No patients are available yet. Add a patient to begin.</div>}
 
@@ -502,34 +598,44 @@ export default function CreateSummaryPage() {
             <div className="summary-step">
               <p className="eyebrow">STEP 2 · PRIMARY INPUT</p>
               <div className="summary-step-title"><div><h2>Upload patient documents</h2><p>Documents are uploaded privately and held for security scanning.</p></div><span className="summary-patient-tag">{selectedPatient?.name || encounter.patient.name}</span></div>
-              <div className="summary-upload-zone" onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
-                <input ref={fileInputRef} type="file" multiple accept=".pdf,.docx,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => { addFiles(event.target.files, "document"); event.target.value = ""; }} />
-                <span className="summary-upload-icon"><Icon name="upload" size={22} /></span>
-                <strong>Drop documents here</strong>
-                <span>or choose files from your device</span>
-                <button className="secondary-button" type="button" onClick={() => fileInputRef.current?.click()}>Browse files</button>
-                <small>PDF, DOCX or XLSX · up to 20 MB per file</small>
+              <div className={`summary-upload-zone ${documentQueue.length ? "has-selection" : ""}`} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
+                <input ref={fileInputRef} type="file" disabled={busy} accept=".pdf,.docx,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => { addFiles(event.target.files, "document"); event.target.value = ""; }} />
+                {documentQueue.length === 0 ? <div className="summary-upload-empty-state">
+                  <span className="summary-upload-icon"><Icon name="upload" size={22} /></span>
+                  <strong>Drop documents here</strong>
+                  <span>or choose files from your device</span>
+                  <button className="secondary-button" type="button" onClick={() => fileInputRef.current?.click()} disabled={busy}>Browse files</button>
+                  <small>PDF, DOCX or XLSX · up to 20 MB per file</small>
+                </div> : documentQueue.map((item) => {
+                const uploaded = item.uploadId ? storedUploads.find((upload) => upload.upload_id === item.uploadId) : undefined;
+                const kindLabel = fileContentType(item.file, "document") === "application/pdf" ? "PDF" : item.file.name.split(".").pop()?.toUpperCase() || "Document";
+                return <article className="summary-selected-document" key={item.id}>
+                  <div className="summary-selected-document-header">
+                    <Icon name="file-text" size={20} />
+                    <div className="summary-selected-document-info"><strong>{item.file.name}</strong><small>{kindLabel} · {formatSize(item.file.size)}</small>{item.error && <em>{item.error}</em>}{item.state === "uploading" && <progress max={100} value={item.progress} aria-label={`Uploading ${item.file.name}`} />}</div>
+                    <span className={`summary-file-status ${item.state}`}>{item.state === "uploading" ? `Uploading ${item.progress}%` : item.state === "failed" ? "Upload failed" : item.state === "uploaded" ? statusText(uploaded?.status || "pending_upload") : "Ready to upload"}</span>
+                    <button className="summary-document-action summary-document-action-replace" type="button" disabled={busy || item.state === "uploading"} onClick={() => replaceInputRef.current?.click()}><Icon name="refresh-ccw" size={14} /> Replace</button>
+                    <button className="summary-document-action summary-document-action-remove" type="button" disabled={busy || item.state === "uploading"} onClick={() => void removeQueued(item.id)} aria-label={`Remove ${item.file.name}`}><Icon name="trash-2" size={14} /> Remove</button>
+                  </div>
+                  {item.previewUrl && <div className="summary-pdf-preview"><iframe src={item.previewUrl} title={`Preview of ${item.file.name}`} /></div>}
+                  {!item.previewUrl && <div className="summary-document-type-preview"><Icon name="file-text" size={24} /><span>{kindLabel} document selected</span><small>Preview is not available for this file type.</small></div>}
+                </article>;
+              })}
+                <input ref={replaceInputRef} className="visually-hidden" type="file" disabled={busy} accept=".pdf,.docx,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => { replaceQueued(documentQueue[0]?.id || "", event.target.files?.[0]); event.target.value = ""; }} />
               </div>
+              {documentQueue.some((item) => item.state !== "uploaded") && <button className="primary-button summary-upload-button" type="button" onClick={() => void uploadQueued("document")} disabled={busy || documentQueue.some((item) => item.state === "uploading")}>
+                {busy ? "Uploading document…" : documentQueue.some((item) => item.state === "failed") ? "Retry upload" : "Upload document"} <Icon name="upload" size={16} />
+              </button>}
               <div className="summary-file-list">
-                {storedUploads.filter((upload) => !upload.content_type.startsWith("audio/")).map((upload) => (
+                {storedUploads.filter((upload) => !upload.content_type.startsWith("audio/") && upload.upload_id !== documentQueue[0]?.uploadId).map((upload) => (
                   <div className="summary-file-row" key={upload.upload_id}>
                     <Icon name="file-text" size={18} /><div className="summary-file-main"><strong>{upload.original_filename}</strong><small>{upload.content_type.split("/").pop()?.toUpperCase()} · {formatSize(upload.expected_bytes)}</small></div><span className={`summary-file-status ${upload.status}`}>{statusText(upload.status)}</span>
                   </div>
                 ))}
-                {documentQueue.map((item) => (
-                  <div className="summary-file-row" key={item.id}>
-                    <Icon name="file-text" size={18} /><div className="summary-file-main"><strong>{item.file.name}</strong><small>{fileContentType(item.file, item.kind)?.split("/").pop()?.toUpperCase()} · {formatSize(item.file.size)}</small>{item.state === "uploading" && <progress max={100} value={item.progress} aria-label={`Uploading ${item.file.name}`} />}{item.error && <em>{item.error}</em>}</div>
-                    <span className={`summary-file-status ${item.state}`}>{item.state === "uploading" ? `Uploading ${item.progress}%` : item.state === "failed" ? "Upload failed" : "Ready to upload"}</span>
-                    {item.state !== "uploading" && <button className="summary-remove-file" type="button" onClick={() => setQueuedFiles((current) => current.filter((queued) => queued.id !== item.id))} aria-label={`Remove ${item.file.name}`}>Remove</button>}
-                  </div>
-                ))}
                 {!documents.length && !documentQueue.length && <p className="summary-empty-files">No documents uploaded yet.</p>}
               </div>
-              {documentQueue.length > 0 && <button className="primary-button summary-upload-button" type="button" onClick={() => void uploadQueued("document")} disabled={busy || documentQueue.some((item) => item.state === "uploading")}>
-                {busy ? "Uploading documents…" : `Upload ${documentQueue.length} document${documentQueue.length === 1 ? "" : "s"}`} <Icon name="upload" size={16} />
-              </button>}
-              <p className="summary-help">Each file uses a private presigned upload, checksum and file validation, then remains quarantined until scanning completes.</p>
-              <div className="create-actions"><button className="secondary-button" type="button" onClick={() => setStep(1)}>Back</button><button className="primary-button" type="button" disabled={acceptedDocumentCount === 0 || busy || documentQueue.length > 0} onClick={() => setStep(3)}>Continue to optional audio <Icon name="arrow-right" size={16} /></button></div>
+              <p className="summary-help">Each file is uploaded privately, checksum and file validated, then held in quarantine until scanning completes.</p>
+              <div className="create-actions"><button className="secondary-button" type="button" onClick={() => setStep(1)}>Back</button><button className="primary-button" type="button" disabled={acceptedDocumentCount === 0 || busy || documentQueue.some((item) => item.state !== "uploaded")} onClick={() => setStep(3)}>Continue to optional audio <Icon name="arrow-right" size={16} /></button></div>
               {acceptedDocumentCount === 0 && <p className="summary-inline-error" role="status">Upload at least one document to continue. Files rejected by validation do not count.</p>}
             </div>
           )}

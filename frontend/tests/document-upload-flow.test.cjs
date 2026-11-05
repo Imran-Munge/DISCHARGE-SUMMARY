@@ -1,0 +1,106 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const {
+  createPdfPreview, replacePdfPreview, revokeDocumentPreview,
+  replaceDocumentSelection, removeDocumentSelection, ensureDocumentCanBeReplaced, uploadDocumentFile,
+} = require("../src/app/lib/document-upload-flow.js");
+
+test("PDF selection creates a local preview URL; replacement and removal revoke the old URL", () => {
+  const created = [];
+  const revoked = [];
+  const urls = {
+    createObjectURL(file) { const url = `blob:${file.name}`; created.push(url); return url; },
+    revokeObjectURL(url) { revoked.push(url); },
+  };
+  const first = createPdfPreview({ name: "first.pdf", type: "application/pdf" }, urls);
+  const second = replacePdfPreview({ previewUrl: first }, { name: "second.pdf", type: "application/pdf" }, urls);
+  revokeDocumentPreview({ previewUrl: second }, urls);
+  assert.deepEqual(created, ["blob:first.pdf", "blob:second.pdf"]);
+  assert.deepEqual(revoked, created);
+  assert.equal(createPdfPreview({ type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }, urls), undefined);
+});
+
+test("a second supported document replaces the current selection; remove leaves other queue items alone", () => {
+  const first = { id: "first", kind: "document", file: { name: "first.pdf" } };
+  const audio = { id: "audio", kind: "audio", file: { name: "note.mp3" } };
+  const second = { id: "second", kind: "document", file: { name: "second.docx" } };
+  const selection = replaceDocumentSelection([first, audio], second);
+  assert.deepEqual(selection.map((item) => item.id), ["audio", "second"]);
+  assert.deepEqual(removeDocumentSelection(selection, "second").map((item) => item.id), ["audio"]);
+  assert.deepEqual(removeDocumentSelection([second], "second"), []);
+});
+
+test("empty and selected states render inside the same dropzone without a second preview card", () => {
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+  const start = page.indexOf("className={`summary-upload-zone");
+  const end = page.indexOf("{documentQueue.some((item) => item.state !== \"uploaded\")", start);
+  const dropzone = page.slice(start, end);
+  assert.ok(start >= 0 && end > start, "dropzone and upload action should be present");
+  assert.match(dropzone, /documentQueue\.length === 0 \? <div className="summary-upload-empty-state"/);
+  assert.match(dropzone, /Drop documents here/);
+  assert.match(dropzone, /Browse files/);
+  assert.match(dropzone, /summary-selected-document/);
+  assert.match(dropzone, /summary-pdf-preview"><iframe/);
+  assert.match(dropzone, /summary-document-action-replace/);
+  assert.match(dropzone, /refresh-ccw/);
+  assert.match(dropzone, /summary-document-action-remove/);
+  assert.match(dropzone, /trash-2/);
+  assert.doesNotMatch(page.slice(end), /summary-selected-document/, "there must not be another preview card below the dropzone");
+});
+
+test("replacing a reserved document deletes only its reservation and blocks replacement while uploading", async () => {
+  const deleted = [];
+  await ensureDocumentCanBeReplaced({ state: "uploaded", uploadId: "selected-upload" }, async (id) => deleted.push(id));
+  assert.deepEqual(deleted, ["selected-upload"]);
+  await assert.rejects(ensureDocumentCanBeReplaced({ state: "uploading", uploadId: "busy-upload" }, async () => {}), /Wait for the current document upload/);
+});
+
+test("PDF preview styles constrain width and height and clip viewer overflow", () => {
+  const css = fs.readFileSync(path.join(__dirname, "../src/app/globals.css"), "utf8");
+  const container = css.match(/\.summary-pdf-preview \{([^}]*)\}/)?.[1] || "";
+  const viewer = css.match(/\.summary-pdf-preview iframe \{([^}]*)\}/)?.[1] || "";
+  assert.match(container, /max-width:\s*100%/);
+  assert.match(container, /max-height:\s*280px/);
+  assert.match(container, /overflow:\s*hidden/);
+  assert.match(viewer, /width:\s*100%/);
+  assert.match(viewer, /height:\s*100%/);
+});
+
+test("upload success reserves, uploads, then completes", async () => {
+  const calls = [];
+  const item = { file: { name: "note.pdf", size: 12 }, contentType: "application/pdf", checksum: "hash", apiBase: "https://api.test" };
+  const id = await uploadDocumentFile({
+    item, tenantId: "tenant", encounterId: "encounter",
+    api: async (path, init) => { calls.push([path, init]); return { upload_id: "upload-id" }; },
+    fetcher: async (url, init) => { calls.push([url, init]); return { ok: true, status: 200 }; },
+    onUploadId() {}, onProgress() {},
+  });
+  assert.equal(id, "upload-id");
+  assert.equal(calls.length, 3);
+  assert.match(calls[1][0], /\/upload-id\/content$/);
+  assert.equal(calls[1][1].method, "PUT");
+  assert.match(calls[2][0], /\/upload-id\/complete$/);
+});
+
+test("failed upload keeps the reservation so retry does not create a duplicate", async () => {
+  let reservationCount = 0;
+  let uploadedId;
+  let fail = true;
+  const item = { file: { name: "note.pdf", size: 12 }, contentType: "application/pdf", checksum: "hash", apiBase: "https://api.test" };
+  const options = {
+    item, tenantId: "tenant", encounterId: "encounter",
+    api: async (path, init) => {
+      if (init?.method === "POST" && path.endsWith("/uploads")) reservationCount += 1;
+      return { upload_id: "upload-id" };
+    },
+    fetcher: async () => fail ? { ok: false, status: 503, json: async () => ({ detail: "Storage unavailable" }) } : { ok: true, status: 200 },
+    onUploadId(id) { uploadedId = id; }, onProgress() {},
+  };
+  await assert.rejects(uploadDocumentFile(options), /Storage unavailable/);
+  assert.equal(uploadedId, "upload-id");
+  fail = false;
+  await uploadDocumentFile({ ...options, item: { ...item, uploadId: uploadedId } });
+  assert.equal(reservationCount, 1);
+});

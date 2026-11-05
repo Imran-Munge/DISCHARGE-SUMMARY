@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     UPLOAD_MAX_BYTES: int = 20 * 1024 * 1024
     UPLOAD_URL_TTL_SECONDS: int = 300
 
+    CLOUDINARY_CLOUD_NAME: str = ""
+    CLOUDINARY_API_KEY: str = ""
+    CLOUDINARY_API_SECRET: str = ""
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

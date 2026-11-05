@@ -144,9 +144,6 @@ class UploadCreateRequest(BaseModel):
 
 class UploadCreateResponse(BaseModel):
     upload_id: UUID
-    upload_url: str
-    upload_headers: dict[str, str]
-    expires_in_seconds: int
 
 
 class UploadResponse(BaseModel):
@@ -224,4 +221,5 @@ class PatientResponse(BaseModel):
     name: str
     phone: str
     email: str | None
+    photo_url: str | None = None
     created_at: datetime
