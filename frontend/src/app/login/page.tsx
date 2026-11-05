@@ -21,6 +21,7 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
   const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
   const googleButtonRef = useRef<HTMLDivElement>(null);
+  const googleInitialized = useRef(false);
 
   async function initializeGoogleSignIn() {
     const google = (window as Window & { google?: GoogleIdentityServices }).google;
@@ -46,6 +47,7 @@ export default function LoginPage() {
       });
       button.replaceChildren();
       google.accounts.id.renderButton(button, { type: "standard", theme: "outline", size: "large", shape: "rectangular", text: "continue_with", width: button.clientWidth || 360 });
+      googleInitialized.current = true;
     } catch (error) { setNotice(error instanceof Error ? error.message : "Google sign-in is unavailable."); }
   }
 
