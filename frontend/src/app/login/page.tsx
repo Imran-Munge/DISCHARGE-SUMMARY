@@ -15,7 +15,7 @@ type GoogleIdentityServices = {
 };
 
 export default function LoginPage() {
-  const [choice, setChoice] = useState<"choose" | "admin" | "user">("choose");
+  const [choice, setChoice] = useState<"choose" | "admin" | "user">("admin");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [notice, setNotice] = useState("");
@@ -71,42 +71,76 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="auth-page role-auth-page">
+    <main className="ds-login-page">
       {googleClientId && <Script src="https://accounts.google.com/gsi/client" strategy="afterInteractive" onLoad={() => void initializeGoogleSignIn()} onError={() => setNotice("Google sign-in could not load.")} />}
-      <div className="auth-grain" aria-hidden="true" />
-      <header className="auth-header">
+      <header className="ds-login-header">
         <Link className="brand auth-brand" href="/" aria-label="Discharge Summary home">
           <span className="brand-mark"><span/><span/><span/><span/></span>
           <span className="brand-name">discharge<span>summary</span></span>
         </Link>
-        <span className="auth-header-note">A calmer way to close the care journey</span>
+        <span className="ds-header-note">A calmer way to close the care journey</span>
       </header>
-      <section className="role-auth-card">
-        <p className="eyebrow">CLINICAL DOCUMENTATION, REIMAGINED</p>
-        <h1>{choice === "choose" ? <>One workspace.<br/><em>Two ways in.</em></> : choice === "admin" ? <>Welcome, <em>Admin.</em></> : <>Welcome <em>back.</em></>}</h1>
-        <p className="role-auth-copy">{choice === "choose" ? "Choose how you would like to access Discharge Summary." : choice === "admin" ? "Sign in with the authorised platform-owner Google account." : "Sign in with your individual account to access your hospital workspace."}</p>
-        {choice === "choose" ? (
-          <div className="role-choice-grid">
-            <button className="role-choice-pill role-choice-primary" onClick={() => { setChoice("admin"); setNotice(""); }}><span className="role-choice-icon"><Icon name="hospital" size={22}/></span><strong>Admin</strong><small>Create hospital workspaces</small><span className="role-choice-arrow"><Icon name="arrow-up-right" size={19}/></span></button>
-            <button className="role-choice-pill" onClick={() => { setChoice("user"); setNotice(""); }}><span className="role-choice-icon"><Icon name="user-round" size={22}/></span><strong>User</strong><small>Manage your patients</small><span className="role-choice-arrow"><Icon name="arrow-up-right" size={19}/></span></button>
+
+      <section className="ds-login-layout">
+        <div className="ds-login-hero">
+          <div className="ds-hero-image" aria-hidden="true" />
+          <div className="ds-hero-content">
+            <div className="ds-hero-kicker"><span className="ds-pulse-mark">⌁</span> CLINICAL DOCUMENTATION, REIMAGINED</div>
+            <h1>From Patient Data to<br/>Discharge Summary,<br/><em>Faster.</em></h1>
+            <p className="ds-hero-description">A secure, AI-assisted workspace for hospitals to create accurate, complete, and clinician-approved discharge summaries.</p>
+            <div className="ds-benefits">
+              <div><span className="ds-benefit-icon">ϟ</span><strong>Save Time</strong><small>Generate in minutes</small></div>
+              <div><span className="ds-benefit-icon">◇</span><strong>Reduce Errors</strong><small>Clinical data checks</small></div>
+              <div><span className="ds-benefit-icon">▤</span><strong>Stay Compliant</strong><small>Hospital-ready formats</small></div>
+            </div>
           </div>
-        ) : choice === "admin" ? (
-          <div className="role-auth-panel">
-            <div ref={googleButtonRef} className="auth-google auth-google-button" aria-label="Continue with Google">{!googleClientId && <span>Continue with Google</span>}</div>
-            <small>Only blackmintlabs@gmail.com is authorised to open platform administration.</small>
+          <div className="ds-hero-caption">A more considered way to complete the care journey.</div>
+        </div>
+
+        <div className="ds-login-card">
+          <div className="ds-card-mark"><span/><span/><span/><span/></div>
+          <p className="ds-card-eyebrow">YOUR HOSPITAL WORKSPACE</p>
+          <h2>Welcome to<br/><span>Discharge Summary</span></h2>
+          <p className="ds-card-subtitle">Sign in to access your hospital workspace</p>
+
+          <div className="ds-role-tabs" role="tablist" aria-label="Choose account type">
+            <button type="button" role="tab" aria-selected={choice === "admin"} className={choice === "admin" ? "active" : ""} onClick={() => { setChoice("admin"); setNotice(""); }}>
+              <Icon name="hospital" size={19}/> Admin
+            </button>
+            <button type="button" role="tab" aria-selected={choice === "user"} className={choice === "user" ? "active" : ""} onClick={() => { setChoice("user"); setNotice(""); }}>
+              <Icon name="user-round" size={19}/> User
+            </button>
           </div>
-        ) : (
-          <form className="auth-form role-user-form" onSubmit={signIn}>
-            <label className="auth-field">Username<input required autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)} placeholder="Your username"/></label>
-            <label className="auth-field">Password<input required type="password" autoComplete="current-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Your password" autoCapitalize="none" spellCheck={false}/></label>
-            <button className="auth-submit" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"} <Icon name="arrow-up-right" size={17}/></button><div className="auth-form-meta"><Link href="/forgot-password">Forgot password?</Link></div>
-          </form>
-        )}
-        <AuthNotice message={notice}/>
-        {choice !== "choose" && <button className="role-back" onClick={() => { setChoice("choose"); setNotice(""); }}><Icon name="chevron-left" size={16}/> Back to Admin / User</button>}
-        <div className="role-auth-foot"><span>Private by design</span><span>Clinical decisions stay with clinicians.</span></div>
+
+          {choice === "admin" ? (
+            <div className="ds-auth-content">
+              <div className="ds-admin-intro">
+                <strong>Platform administration</strong>
+                <span>Continue with the authorised platform-owner Google account.</span>
+              </div>
+              <div ref={googleButtonRef} className="auth-google auth-google-button ds-google-button" aria-label="Continue with Google">
+                {!googleClientId && <span>Google sign-in is not configured</span>}
+              </div>
+              <small className="ds-auth-hint">Only the configured platform owner can access hospital administration.</small>
+            </div>
+          ) : (
+            <form className="auth-form ds-user-form" onSubmit={signIn}>
+              <label className="auth-field ds-field">Username
+                <input required autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)} placeholder="Enter your username"/>
+              </label>
+              <label className="auth-field ds-field">Password
+                <input required type="password" autoComplete="current-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Enter your password" autoCapitalize="none" spellCheck={false}/>
+              </label>
+              <div className="ds-forgot-row"><Link href="/forgot-password">Forgot password?</Link></div>
+              <button className="auth-submit ds-submit" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign In"} <Icon name="arrow-up-right" size={18}/></button>
+            </form>
+          )}
+
+          <AuthNotice message={notice}/>
+          <div className="ds-security-note"><span>♙</span> Secure access <i/> Private by design <i/> Clinician-led decisions</div>
+        </div>
       </section>
-      <footer className="auth-footer"><span>© 2026 Discharge Summary</span><a href="mailto:blackmintlabs@gmail.com">Need help? Contact support ↗</a></footer>
+      <footer className="ds-login-footer"><span>© 2026 Discharge Summary</span><a href="mailto:blackmintlabs@gmail.com">Need help? Contact support ↗</a></footer>
     </main>
   );
 }
