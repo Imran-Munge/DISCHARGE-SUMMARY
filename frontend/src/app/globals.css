@@ -1282,3 +1282,8 @@ textarea {
 .management-invite .management-primary { width:100%; margin-top:8px; }
 @media (max-width:850px) { .patient-card-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .admin-user-grid { grid-template-columns:1fr; } }
 @media (max-width:560px) { .role-auth-card { margin:28px auto; padding:26px 20px; border-radius:18px; } .role-choice-grid { grid-template-columns:1fr; } .role-choice-pill { min-height:145px; } .role-choice-icon { margin-bottom:12px; } .role-auth-foot { flex-direction:column; } .patient-workspace-header { height:68px; padding:0 18px; } .patient-workspace-content { width:calc(100% - 32px); padding-top:38px; } .patient-workspace-toolbar { align-items:flex-start; flex-direction:column; } .patient-workspace-toolbar .primary-button { width:100%; } .patient-card-grid { grid-template-columns:1fr; } .admin-user-row { flex-wrap:wrap; } .admin-user-row > div { flex-basis:100%; } }
+
+
+/* Accessible admin form validation */
+.management-form input[aria-invalid="true"] { border-color: #b85c55; outline-color: #b85c55; }
+.field-error { display: block; margin-top: 5px; color: #a64039; font-size: 11px; line-height: 1.4; font-weight: 500; }
