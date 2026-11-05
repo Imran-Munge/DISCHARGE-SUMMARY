@@ -14,6 +14,8 @@ export function WorkspaceHeader({ active }: { active: "patients" | "create" }) {
     setSigningOut(true);
     try {
       await fetch(API + "/v1/auth/logout", { method: "POST", credentials: "include", cache: "no-store" });
+    } catch {
+      // Continue to the sign-in screen even if the network is unavailable.
     } finally {
       window.location.assign("/login");
     }
