@@ -147,6 +147,35 @@ def verify_user_email(
     return _response(user)
 
 
+@router.post("/{user_id}/resend-verification", response_model=AdminUserResponse)
+def resend_verification(
+    user_id: UUID,
+    response: Response,
+    _origin: None = Depends(require_trusted_origin),
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+):
+    _require_owner(identity)
+    user = db.get(User, user_id)
+    if user is None or user.email_verified or user.status == "disabled":
+        raise HTTPException(status_code=404, detail="Pending user not found")
+    now = datetime.now(timezone.utc)
+    if user.email_verification_expires_at and user.email_verification_expires_at > now - timedelta(seconds=60):
+        raise HTTPException(status_code=429, detail="Please wait before requesting another verification code")
+    code = generate_otp()
+    user.email_verification_hash = otp_hash(code)
+    user.email_verification_expires_at = now + timedelta(minutes=10)
+    user.email_verification_attempts = 0
+    db.commit()
+    sent = _send_verification_email(user.email or "", code)
+    response.headers["Cache-Control"] = "no-store"
+    result = _response(user)
+    result.email_sent = sent
+    if settings.APP_ENV.lower() in {"development", "test"} and not sent:
+        result.verification_code = code
+    return result
+
+
 @router.post("/{user_id}/disable", status_code=204)
 def disable_user(
     user_id: UUID,
