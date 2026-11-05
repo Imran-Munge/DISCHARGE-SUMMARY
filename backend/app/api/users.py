@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.authz import AuthenticatedUser, get_authenticated_user, require_trusted_origin
 from app.core.config import settings
 from app.db.dependencies import get_db
-from app.models import AuthSession, AuditEvent, PlatformAdmin, Tenant, TenantMembership, User
+from app.models import AuthSession, PlatformAdmin, Tenant, TenantMembership, User
 from app.schemas.auth import AdminUserCreateRequest, AdminUserResponse
 from app.services.audit import record_event
 from app.services.otp import InvalidPhoneNumber, normalize_phone
@@ -47,7 +47,7 @@ def list_users(
         select(User, TenantMembership, Tenant)
         .join(TenantMembership, TenantMembership.user_id == User.id)
         .join(Tenant, Tenant.id == TenantMembership.tenant_id)
-        .where(User.id != identity.user.id)
+        .where(User.id != identity.user.id, User.username.is_not(None), User.email.is_not(None))
         .order_by(User.created_at.desc())
     ).all()
     return [_response(user, membership, tenant) for user, membership, tenant in rows]
