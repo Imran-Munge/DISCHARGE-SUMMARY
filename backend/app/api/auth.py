@@ -860,12 +860,14 @@ def password_login(
 ) -> LoginResponse:
     username = payload.username.strip().lower()
     user = db.scalar(select(User).where((func.lower(User.username) == username) | (func.lower(User.email) == username)))
-    if user is None or user.email is None or user.email.strip().lower() == settings.PLATFORM_ADMIN_EMAIL.strip().lower() or user.status != "active" or not user.email_verified or not verify_password(payload.password, user.password_hash) or not _has_access(db, user):
+    if user is None or user.email is None or user.email.strip().lower() == settings.PLATFORM_ADMIN_EMAIL.strip().lower() or user.status != "active" or not user.email_verified or not user.password_hash or not verify_password(payload.password, user.password_hash) or not _has_access(db, user):
         db.rollback()
         raise HTTPException(status_code=401, detail="Username or password is incorrect")
     _set_session(response, db, user, request)
     user_response = _current_user_response(db, user)
     db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
     return LoginResponse(user=user_response)
 
 
