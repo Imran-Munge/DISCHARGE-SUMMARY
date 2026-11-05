@@ -179,6 +179,7 @@ class AdminUserResponse(BaseModel):
     status: str
     email_verified: bool
     verification_code: str | None = None
+    email_sent: bool = False
 
 
 class EmailVerifyRequest(BaseModel):
