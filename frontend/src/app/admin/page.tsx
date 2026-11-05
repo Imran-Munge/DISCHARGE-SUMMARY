@@ -23,7 +23,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const body = response.status === 204 ? null : await response.json().catch(() => null);
   if (!response.ok) {
     const detail = body?.detail;
-    throw new Error(typeof detail === "string" ? detail : "Request failed. Check the hospital name and try again.");
+    throw new Error(typeof detail === "string" ? detail : "Request failed. Please try again.");
   }
   return body as T;
 }
@@ -36,6 +36,9 @@ export default function AdminUsersPage() {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [allowed, setAllowed] = useState<boolean | null>(null);
+  const [selectedHospital, setSelectedHospital] = useState<Hospital | null>(null);
+  const [confirmationName, setConfirmationName] = useState("");
+  const [statusBusy, setStatusBusy] = useState(false);
 
   async function loadHospitals() {
     const list = await request<Hospital[]>("/v1/tenants");
@@ -77,8 +80,40 @@ export default function AdminUsersPage() {
     }
   }
 
+  function closeStatusDialog() {
+    if (statusBusy) return;
+    setSelectedHospital(null);
+    setConfirmationName("");
+  }
+
+  async function updateHospitalStatus() {
+    if (!selectedHospital || statusBusy || confirmationName.trim() !== selectedHospital.name) return;
+    const nextStatus = selectedHospital.status === "suspended" ? "active" : "suspended";
+    setStatusBusy(true);
+    setNotice("");
+    try {
+      await request<Hospital>(`/v1/tenants/${selectedHospital.id}/status`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      await loadHospitals();
+      setNotice(nextStatus === "suspended"
+        ? `${selectedHospital.name} has been deactivated. Its records have been retained.`
+        : `${selectedHospital.name} has been reactivated.`);
+      setSelectedHospital(null);
+      setConfirmationName("");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not update hospital status.");
+    } finally {
+      setStatusBusy(false);
+    }
+  }
+
   if (allowed === null) return <main className="management-page"><section className="management-card">Loading admin workspace…</section></main>;
   if (!allowed) return <main className="management-page"><section className="management-card"><h1>Admin access required</h1><p>Sign in with the authorised platform-owner Google account to manage hospital workspaces.</p><Link className="management-primary" href="/login">Return to login</Link></section></main>;
+
+  const isDeactivation = selectedHospital?.status !== "suspended";
+  const confirmationMatches = !!selectedHospital && confirmationName.trim() === selectedHospital.name;
 
   return (
     <main className="management-page admin-users-page">
@@ -132,14 +167,57 @@ export default function AdminUsersPage() {
                     <span>Patient records and discharge summaries are isolated to this hospital.</span>
                   </div>
                   <span className={"admin-user-status " + (hospital.status === "active" ? "verified" : "pending")}>
-                    {hospital.status === "active" ? <><Icon name="check" size={13}/> Active</> : hospital.status}
+                    {hospital.status === "active" ? <><Icon name="check" size={13}/> Active</> : hospital.status === "suspended" ? <><Icon name="pause-circle" size={13}/> Suspended</> : hospital.status}
                   </span>
+                  <button
+                    type="button"
+                    className={"admin-hospital-action " + (hospital.status === "suspended" ? "restore" : "deactivate")}
+                    onClick={() => { setSelectedHospital(hospital); setConfirmationName(""); }}
+                    aria-label={hospital.status === "suspended" ? `Reactivate ${hospital.name}` : `Deactivate ${hospital.name}`}
+                    title={hospital.status === "suspended" ? "Reactivate workspace" : "Deactivate workspace"}
+                  >
+                    <Icon name={hospital.status === "suspended" ? "rotate-ccw" : "trash-2"} size={17}/>
+                  </button>
                 </div>
               ))}
             </div>
           )}
+          <p className="admin-retention-note"><Icon name="shield-check" size={15}/> Deactivation blocks hospital access. Patient records and audit history are retained.</p>
         </section>
       </div>
+
+      {selectedHospital && (
+        <div className="admin-confirm-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closeStatusDialog(); }}>
+          <section className="admin-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="admin-confirm-title" aria-describedby="admin-confirm-description">
+            <div className={"admin-confirm-icon " + (isDeactivation ? "danger" : "safe")}>
+              <Icon name={isDeactivation ? "shield-alert" : "refresh-ccw"} size={22}/>
+            </div>
+            <button type="button" className="admin-confirm-close" onClick={closeStatusDialog} disabled={statusBusy} aria-label="Close confirmation">
+              <Icon name="x" size={18}/>
+            </button>
+            <p className="eyebrow">{isDeactivation ? "WORKSPACE DEACTIVATION" : "WORKSPACE RESTORATION"}</p>
+            <h2 id="admin-confirm-title">{isDeactivation ? "Deactivate this hospital?" : "Reactivate this hospital?"}</h2>
+            <p id="admin-confirm-description">
+              {isDeactivation
+                ? <> <strong>{selectedHospital.name}</strong> will immediately lose access to its workspace. This does not permanently delete the hospital or its clinical data.</>
+                : <> <strong>{selectedHospital.name}</strong> will regain access to its existing workspace and retained records.</>}
+            </p>
+            {isDeactivation && (
+              <div className="admin-confirm-warning"><Icon name="info" size={16}/> Patient records, uploaded documents, summaries, and audit history will be preserved.</div>
+            )}
+            <label className="admin-confirm-field">
+              To confirm, type <strong>{selectedHospital.name}</strong>
+              <input autoFocus value={confirmationName} onChange={event => setConfirmationName(event.target.value)} placeholder="Enter the hospital name exactly" />
+            </label>
+            <div className="admin-confirm-actions">
+              <button type="button" className="management-secondary" onClick={closeStatusDialog} disabled={statusBusy}>Cancel</button>
+              <button type="button" className={isDeactivation ? "admin-confirm-danger" : "management-primary"} onClick={updateHospitalStatus} disabled={!confirmationMatches || statusBusy}>
+                {statusBusy ? "Please wait…" : isDeactivation ? <><Icon name="trash-2" size={16}/> Deactivate hospital</> : <><Icon name="rotate-ccw" size={16}/> Reactivate hospital</>}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </main>
   );
 }
