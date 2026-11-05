@@ -170,6 +170,11 @@ class AdminUserCreateRequest(BaseModel):
     role: Literal["hospital_admin", "medical_staff", "doctor"] = "medical_staff"
 
 
+class AdminUserAssignRequest(BaseModel):
+    tenant_id: UUID
+    role: Literal["hospital_admin", "medical_staff", "doctor"] = "medical_staff"
+
+
 class AdminUserResponse(BaseModel):
     user_id: UUID
     tenant_id: UUID
