@@ -1302,6 +1302,9 @@ textarea {
 .patient-directory-search { display:flex; align-items:center; gap:9px; width:270px; height:42px; padding:0 13px; border:1px solid #dde4dd; border-radius:9px; background:#fff; color:#778679; }
 .patient-directory-search:focus-within { border-color:#84aa8d; box-shadow:0 0 0 3px rgba(65,119,78,.1); }
 .patient-directory-search input { width:100%; min-width:0; border:0; outline:0; background:transparent; color:#2c4032; font-size:13px; }
+.patient-directory-search-clear { display:grid; place-items:center; flex:0 0 24px; width:24px; height:24px; padding:0; border:0; border-radius:5px; background:transparent; color:#778679; }
+.patient-directory-search-clear:hover { background:#f0f3ed; color:#294b3b; }
+.patient-directory-search-clear:focus-visible { outline:2px solid #84aa8d; outline-offset:2px; }
 .patient-directory-notification { position:relative; display:grid; place-items:center; width:42px; height:42px; border:1px solid #dde4dd; border-radius:9px; background:#fff; color:#4d6654; }
 .patient-directory-notification::after { content:""; position:absolute; top:9px; right:10px; width:5px; height:5px; border-radius:5px; background:#d1a34d; box-shadow:0 0 0 2px #fff; }
 .patient-directory-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin-bottom:24px; }
