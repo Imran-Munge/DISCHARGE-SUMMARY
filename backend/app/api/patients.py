@@ -1,6 +1,7 @@
+import hashlib
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Response, UploadFile, status
 from fastapi.responses import Response as RawResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -143,17 +144,32 @@ def get_patient_photo(
     patient_id: UUID,
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_db),
+    if_none_match: str | None = Header(default=None, alias="If-None-Match"),
 ):
     patient = _tenant_patient(db, identity, patient_id)
     if not patient.photo_asset_id:
         raise HTTPException(status_code=404, detail="Patient photo not found")
+
+    etag = '"' + hashlib.sha256(patient.photo_asset_id.encode()).hexdigest() + '"'
+    headers = {
+        "Cache-Control": "private, no-cache, must-revalidate",
+        "ETag": etag,
+        "Vary": "Cookie",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if if_none_match and any(
+        value.strip() in {etag, "*", f"W/{etag}"}
+        for value in if_none_match.split(",")
+    ):
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+
     try:
         body, content_type = CloudinaryPatientPhotoStorage().read_private_object(patient.photo_asset_id)
     except InvalidUpload as exc:
         raise HTTPException(status_code=422, detail="Stored patient photo is invalid") from exc
     except StorageUnavailable as exc:
         raise HTTPException(status_code=503, detail="Private photo storage is unavailable") from exc
-    return RawResponse(body, media_type=content_type, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+    return RawResponse(body, media_type=content_type, headers=headers)
 
 
 @router.delete("/{patient_id}/photo", status_code=status.HTTP_204_NO_CONTENT)
