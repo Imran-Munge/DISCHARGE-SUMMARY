@@ -66,7 +66,12 @@ class PatientPhotoTests(unittest.TestCase):
                 storage.return_value.read_private_object.return_value = (PNG, "image/png")
                 image = get_patient_photo(patient.id, identity, db)
                 self.assertEqual(image.body, PNG)
-                self.assertEqual(image.headers["cache-control"], "private, no-store")
+                self.assertEqual(image.headers["cache-control"], "private, no-cache, must-revalidate")
+                self.assertIn("etag", image.headers)
+                unchanged = get_patient_photo(patient.id, identity, db, image.headers["etag"])
+                self.assertEqual(unchanged.status_code, 304)
+                self.assertEqual(unchanged.headers["etag"], image.headers["etag"])
+                storage.return_value.read_private_object.assert_called_once_with("private/internal-secret-asset-id")
 
     def test_invalid_signature_and_mime_are_rejected(self):
         with Session(self.engine) as db:
@@ -148,6 +153,9 @@ class CloudinaryPatientPhotoStorageTests(unittest.TestCase):
         self.assertEqual(result, "cloudinary-asset-id")
         self.assertEqual(upload.call_args.kwargs["type"], "authenticated")
         self.assertEqual(upload.call_args.kwargs["resource_type"], "image")
+        self.assertEqual(upload.call_args.kwargs["transformation"], {
+            "width": 512, "height": 512, "crop": "limit", "quality": "auto:good",
+        })
 
     def test_retrieval_uses_short_lived_authenticated_download_and_validates_bytes(self):
         storage = self.storage()
