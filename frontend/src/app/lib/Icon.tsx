@@ -2,7 +2,7 @@
 
 import type { ReactNode, SVGProps } from "react";
 
-type IconName = "users" | "file-plus" | "arrow-right" | "log-out" | "plus" | "x" | "file-text" | "mic" | "upload" | "chevron-left" | "check" | "shield-check" | "hospital" | "user-round" | "lock" | "mail" | "arrow-up-right" | "pause-circle" | "rotate-ccw" | "trash-2" | "shield-alert" | "refresh-ccw" | "info" | "camera" | "pause" | "play" | "search" | "bell" | "activity" | "clock" | "more-horizontal";
+type IconName = "users" | "file-plus" | "arrow-right" | "log-out" | "plus" | "x" | "file-text" | "mic" | "upload" | "chevron-left" | "check" | "shield-check" | "hospital" | "user-round" | "lock" | "mail" | "arrow-up-right" | "pause-circle" | "rotate-ccw" | "trash-2" | "shield-alert" | "refresh-ccw" | "info" | "camera" | "pause" | "play" | "search" | "bell" | "activity" | "clock" | "more-horizontal" | "settings" | "menu" | "shield";
 
 const paths: Record<IconName, ReactNode> = {
   users: <><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></>,
@@ -36,6 +36,9 @@ const paths: Record<IconName, ReactNode> = {
   activity: <path d="M3 12h4l2-7 4 14 2-7h6"/>,
   clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,
   "more-horizontal": <><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></>,
+  settings: <><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></>,
+  menu: <><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></>,
+  shield: <path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11"/>,
 };
 
 export function Icon({ name, size = 18, ...props }: { name: IconName; size?: number } & SVGProps<SVGSVGElement>) {

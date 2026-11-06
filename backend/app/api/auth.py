@@ -41,6 +41,8 @@ from app.schemas.auth import (
     ChallengeResponse,
     CurrentUserResponse,
     GoogleLoginRequest,
+    LegalAcceptanceRequest,
+    LegalAcceptanceResponse,
     LoginResponse,
     MembershipSummary,
     OtpSendRequest,
@@ -1018,3 +1020,55 @@ def logout(
     )
     response.status_code = status.HTTP_204_NO_CONTENT
     return response
+
+
+@router.get("/me/legal-acceptance", response_model=LegalAcceptanceResponse)
+def get_legal_acceptance(
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+) -> LegalAcceptanceResponse:
+    user = db.get(User, identity.user.id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    return LegalAcceptanceResponse(
+        terms_accepted_at=user.terms_accepted_at,
+        terms_version=user.terms_version,
+        privacy_accepted_at=user.privacy_accepted_at,
+        privacy_version=user.privacy_version,
+    )
+
+
+@router.post("/legal-acceptance", response_model=LegalAcceptanceResponse)
+def save_legal_acceptance(
+    payload: LegalAcceptanceRequest,
+    request: Request,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    _origin: None = Depends(require_trusted_origin),
+    db: Session = Depends(get_db),
+) -> LegalAcceptanceResponse:
+    user = db.get(User, identity.user.id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    now = datetime.now(timezone.utc)
+    user.terms_accepted_at = now
+    user.terms_version = payload.terms_version
+    user.privacy_accepted_at = now
+    user.privacy_version = payload.privacy_version
+    record_event(
+        db,
+        action="user.legal_acceptance",
+        resource_type="user",
+        outcome="success",
+        actor_user_id=user.id,
+        actor_type="user",
+        resource_id=user.id,
+        tenant_id=getattr(user, "tenant_id", None),
+        request_id=request.headers.get("x-request-id"),
+    )
+    db.commit()
+    return LegalAcceptanceResponse(
+        terms_accepted_at=user.terms_accepted_at,
+        terms_version=user.terms_version,
+        privacy_accepted_at=user.privacy_accepted_at,
+        privacy_version=user.privacy_version,
+    )

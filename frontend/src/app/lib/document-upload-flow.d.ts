@@ -8,7 +8,7 @@ export function uploadDocumentFile(options: {
   item: { uploadId?: string; file: File; contentType: string; checksum: string; apiBase: string };
   tenantId: string;
   encounterId: string;
-  api: (path: string, init?: RequestInit) => Promise<any>;
+  api: (path: string, init?: RequestInit) => Promise<unknown>;
   fetcher?: typeof fetch;
   onUploadId: (id: string) => void;
   onProgress: (progress: number) => void;

@@ -147,7 +147,7 @@ function CreateSummaryPageInner() {
   const router = useRouter();
   const { addToast } = useToast();
   const [patients, setPatients] = useState<Patient[]>([]);
-  const [drafts, setDrafts] = useState<Encounter[]>([]);
+  const [, setDrafts] = useState<Encounter[]>([]);
   const [patientId, setPatientId] = useState("");
   const [encounter, setEncounter] = useState<Encounter | null>(null);
   const [storedUploads, setStoredUploads] = useState<StoredUpload[]>([]);
@@ -257,6 +257,18 @@ function CreateSummaryPageInner() {
         if (cancelled) return;
         setPatients(patientRows);
         setDrafts(draftRows);
+        const requestedDraftId = new URLSearchParams(window.location.search).get("draft_id");
+        const requestedDraft = requestedDraftId
+          ? draftRows.find((draft) => draft.id === requestedDraftId)
+          : undefined;
+        if (requestedDraft) {
+          setEncounter(requestedDraft);
+          setNotes(requestedDraft.summary?.clinical_notes || "");
+          setStep(2);
+          void requestJson<StoredUpload[]>(`/v1/tenants/${requestedDraft.tenant_id}/uploads?encounter_id=${encodeURIComponent(requestedDraft.id)}`)
+            .then(setStoredUploads)
+            .catch(() => setStoredUploads([]));
+        }
         const requestedId = new URLSearchParams(window.location.search).get("patient_id");
         setPatientId(patientRows.some((patient) => patient.id === requestedId)
           ? requestedId!
@@ -329,25 +341,6 @@ function CreateSummaryPageInner() {
       setStep(2);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "The encounter could not be created.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function openDraft(draft: Encounter) {
-    setBusy(true);
-    setNotice("");
-    try {
-      await clearQueuedFiles();
-      const current = await requestJson<Encounter>(`/v1/encounters/${draft.id}`);
-      setEncounter(current);
-      setPatientId(current.patient.id);
-      setNotes(current.summary?.clinical_notes || "");
-      await loadEncounterUploads(current);
-      setStep(2);
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Unable to open this draft.");
     } finally {
       setBusy(false);
     }
@@ -681,25 +674,8 @@ function CreateSummaryPageInner() {
     }
   }
 
-  async function startAnotherSummary() {
-    setBusy(true);
-    try {
-      await clearQueuedFiles();
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "The selected upload could not be removed.");
-      setBusy(false);
-      return;
-    }
-    setEncounter(null);
-    setStoredUploads([]);
-    setNotes("");
-    setStep(1);
-    setNotice("");
-    setBusy(false);
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  }
 
-  const steps = ["Patient", "Documents, Audio & Notes", "Review"];
+  const steps = ["Patient", "Documents", "Audio & Notes", "Review"];
 
   return (
     <main className="patient-workspace create-summary-page">
@@ -726,49 +702,39 @@ function CreateSummaryPageInner() {
           {notice && <div className="intake-feedback" role="status">{notice}</div>}
           {patientError && <div className="intake-feedback intake-feedback-error" role="alert"><span>{patientError}</span><button className="secondary-button" type="button" onClick={() => window.location.reload()}>Retry</button></div>}
 
-          {/* Drafts preview section */}
-          {drafts.length > 0 && (
-            <section className="drafts-preview-section">
-              <div className="drafts-preview-header">
-                <div className="drafts-preview-title">
-                  <p className="eyebrow">SAVED WORK</p>
-                  <h3>Continue an existing draft</h3>
-                </div>
-                <Link href="/drafts" className="drafts-preview-link">See all drafts <Icon name="arrow-right" size={14} /></Link>
-              </div>
-              <div className="drafts-preview-list">
-                {drafts.slice(0, 2).map((draft) => (
-                  <div className="draft-preview-row" key={draft.id}>
-                    <div>
-                      <strong>{draft.patient.name}</strong>
-                      <small>{draft.patient.patient_code} · {draft.encounter_number}</small>
-                    </div>
-                    <span className="status-badge slate">{draft.summary?.status || draft.status}</span>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
           {/* 4-step workflow stepper */}
           <nav className="workflow-stepper" aria-label="Discharge summary workflow" role="tablist">
             {steps.map((label, index) => (
-              <div
-                className={`workflow-step ${(index === 1 && step === 3) || step === index + 1 ? "current" : (index === 2 && step === 4) || step > index + 1 ? "complete" : ""}`}
-                key={label}
-                role="tab"
-                aria-selected={step === index + 1}
-                aria-current={step === index + 1 ? "step" : undefined}
-              >
-                <span className="workflow-step-indicator">
-                  {(index === 2 && step > 4) || (index === 1 && step > 3) || (index === 0 && step > 1) ? <Icon name="check" size={16} /> : index + 1}
-                </span>
-                <span className="workflow-step-label">{label}</span>
-              </div>
+              <>
+                <div
+                  className={`workflow-step ${
+                    index === 0 && step === 1
+                      || index === 1 && step === 2
+                      || index === 2 && step === 3
+                      || index === 3 && step === 4
+                        ? "current"
+                      : index === 0 && step > 1
+                      || index === 1 && step > 2
+                      || index === 2 && step > 3
+                        ? "complete" : ""
+                  }`}
+                  key={label}
+                  role="tab"
+                  aria-selected={step === index + 1}
+                  aria-current={step === index + 1 ? "step" : undefined}
+                >
+                  <span className="workflow-step-indicator">
+                    {(index === 0 && step > 1) || (index === 1 && step > 2) || (index === 2 && step > 3) ? <Icon name="check" size={14} /> : index + 1}
+                  </span>
+                  <span className="workflow-step-label">{label}</span>
+                </div>
+                {index < steps.length - 1 && <div className={`workflow-connector ${step > index + 1 ? "connected" : ""}`} />}
+              </>
             ))}
           </nav>
 
           {/* Main content panel */}
+          <div className="create-summary-workspace-grid">
           <section className="summary-panel">
             {step === 1 && (
               <div>
@@ -904,8 +870,8 @@ function CreateSummaryPageInner() {
                 <p className="summary-help">Each file is uploaded privately, checksum and file validated, then held in quarantine until scanning completes.</p>
                 <div className="create-actions">
                   <button className="secondary-button" type="button" onClick={() => setStep(1)}>Back</button>
-                  <button className="primary-button" type="button" disabled={acceptedDocumentCount === 0 || busy || documentQueue.some((item) => item.state !== "uploaded")} onClick={() => void saveNotesAndReview()}>
-                    Continue to review <Icon name="arrow-right" size={16} />
+                  <button className="primary-button" type="button" disabled={acceptedDocumentCount === 0 || busy || documentQueue.some((item) => item.state !== "uploaded")} onClick={() => setStep(3)}>
+                    Continue to audio & notes <Icon name="arrow-right" size={16} />
                   </button>
                 </div>
                 {acceptedDocumentCount === 0 && <p className="summary-inline-error" role="status">Upload at least one document to continue. Files rejected by validation do not count.</p>}
@@ -913,16 +879,16 @@ function CreateSummaryPageInner() {
             </div>
           )}
 
-          {(step === 2 || step === 3) && encounter && (
+          {step === 3 && encounter && (
             <div>
-              {step === 3 && <header className="summary-panel-header">
+              <header className="summary-panel-header">
                 <div className="summary-panel-title">
                   <p className="summary-panel-eyebrow eyebrow">STEP 3 · AUDIO & NOTES</p>
-                  <h2>Audio and additional notes</h2>
+                  <h2>Audio recording and clinical notes</h2>
                   <p className="summary-panel-subtitle">Both sections are optional. Continue without either when you are ready.</p>
                 </div>
                 <span className="summary-panel-patient-tag">{selectedPatient?.name || encounter.patient.name}</span>
-              </header>}
+              </header>
               <div className="summary-panel-body">
                 <section className="summary-optional-section">
                   <div className="summary-optional-heading">
@@ -1042,13 +1008,13 @@ function CreateSummaryPageInner() {
                   <textarea rows={5} maxLength={100000} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Add context for the clinician reviewing this discharge summary." />
                   <small>Notes are saved to this encounter. Do not add unverified clinical information.</small>
                 </label>
-                {step === 3 && <div className="create-actions">
-                  <button className="secondary-button" type="button" onClick={() => setStep(2)}>Back to documents</button>
+                <div className="create-actions">
+                  <button className="secondary-button" type="button" onClick={() => setStep(2)}>Back</button>
                   <button className="primary-button" type="button" onClick={() => void saveNotesAndReview()} disabled={busy || audioQueue.length > 0}>
-                    {busy ? "Saving…" : "Review intake"} <Icon name="arrow-right" size={16} />
+                    {busy ? "Saving…" : "Continue to review"} <Icon name="arrow-right" size={16} />
                   </button>
-                </div>}
-                {step === 3 && audioQueue.length > 0 && <p className="summary-inline-error">Upload or remove selected audio before continuing, or remove it to skip audio.</p>}
+                </div>
+                {audioQueue.length > 0 && <p className="summary-inline-error">Upload or remove selected audio before continuing, or remove it to skip audio.</p>}
               </div>
               {/* Confirmation dialog for audio deletion */}
               {confirmAudioId && (
@@ -1079,7 +1045,7 @@ function CreateSummaryPageInner() {
                         {deletingAudioId !== null ? "Removing…" : <><Icon name="trash-2" size={16} /> Remove audio</>}
                       </button>
                     </div>
-                  </section>
+                    </section>
                 </div>
               )}
             </div>
@@ -1123,25 +1089,6 @@ function CreateSummaryPageInner() {
                   <button className="secondary-button" type="button" onClick={() => setStep(2)}>Change documents</button>
                   <button className="secondary-button" type="button" onClick={() => setStep(3)}>Change audio or notes</button>
                 </div>
-                <div className="create-actions">
-                  <button className="secondary-button" type="button" onClick={() => setStep(3)}>Back</button>
-                  <button className="primary-button" type="button" onClick={() => setStep(5)}>
-                    Create summary draft <Icon name="arrow-right" size={16} />
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {step === 5 && encounter && (
-            <div>
-              <header className="summary-panel-header">
-                <div className="summary-panel-title">
-                  <p className="summary-panel-eyebrow eyebrow">SUMMARY DRAFT · CLINICIAN REVIEW</p>
-                  <h2>Intake saved for review</h2>
-                </div>
-              </header>
-              <div className="summary-panel-body">
                 <div className="summary-generation-notice">
                   <Icon name="shield-check" size={20} />
                   <div>
@@ -1149,22 +1096,100 @@ function CreateSummaryPageInner() {
                     <p>Automated document extraction, OCR, transcription and AI drafting are not connected yet. The encounter and its source files are saved as a draft; a clinician must review the source material and enter or approve any clinical content.</p>
                   </div>
                 </div>
-                <div className="summary-review-block">
-                  <span>Encounter</span>
-                  <strong>{encounter.encounter_number}</strong>
-                  <small>{selectedPatient?.name || encounter.patient.name} · Draft status: {encounter.summary?.status || "draft"}</small>
-                </div>
                 <div className="create-actions">
-                  <button className="secondary-button" type="button" onClick={() => setStep(4)}>Back to intake review</button>
-                  <button className="primary-button" type="button" onClick={startAnotherSummary}>
-                    <Icon name="plus" size={16} /> Start another summary
+                  <button className="secondary-button" type="button" onClick={() => setStep(3)}>Back</button>
+                  <button className="primary-button" type="button" onClick={() => {
+                    void saveDraft();
+                    addToast("Draft saved. Encounter " + encounter.encounter_number + " is ready for clinician review.", "success");
+                    setTimeout(() => { router.push("/drafts"); }, 1200);
+                  }}>
+                    Finish <Icon name="arrow-right" size={16} />
                   </button>
                 </div>
               </div>
             </div>
           )}
         </section>
+        {encounter && (
+          <aside className="create-summary-details" aria-label="Patient and workflow details">
+            <section className="summary-details-card">
+              <header>
+                <Icon name="user-round" size={16} />
+                <h3>Patient Details</h3>
+              </header>
+              <div className="summary-details-body">
+                <div className="summary-details-patient">
+                  <span className="summary-details-patient-avatar">
+                    {selectedPatient?.photo_url ? (
+                      <img src={API + selectedPatient.photo_url} alt="" />
+                    ) : (
+                      (selectedPatient?.name || encounter.patient.name).split(/\s+/).map(part => part[0]).slice(0, 2).join("").toUpperCase()
+                    )}
+                  </span>
+                  <div className="summary-details-patient-info">
+                    <strong>{selectedPatient?.name || encounter.patient.name}</strong>
+                    <small>{selectedPatient?.patient_code || encounter.patient.patient_code}</small>
+                  </div>
+                </div>
+                <div className="summary-details-fields">
+                  <div className="summary-details-row">
+                    <span className="summary-details-row-icon"><Icon name="clock" size={14} /></span>
+                    <div className="summary-details-row-content">
+                      <span className="summary-details-row-label">Phone</span>
+                      <span className="summary-details-row-value">{selectedPatient?.phone || "Not provided"}</span>
+                    </div>
+                  </div>
+                  <div className="summary-details-row">
+                    <span className="summary-details-row-icon"><Icon name="mail" size={14} /></span>
+                    <div className="summary-details-row-content">
+                      <span className="summary-details-row-label">Email</span>
+                      <span className="summary-details-row-value">{selectedPatient?.email || "Not provided"}</span>
+                    </div>
+                  </div>
+                  <div className="summary-details-row">
+                    <span className="summary-details-row-icon"><Icon name="file-text" size={14} /></span>
+                    <div className="summary-details-row-content">
+                      <span className="summary-details-row-label">Encounter</span>
+                      <span className="summary-details-row-value">{encounter.encounter_number}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+            <section className="summary-details-card summary-details-progress">
+              <header>
+                <div>
+                  <Icon name="activity" size={16} />
+                  <h3>Progress</h3>
+                  <small>{step === 4 ? "Step 4 of 4 (Review)" : step === 3 ? "Step 3 of 4 (Audio & Notes)" : step === 2 ? "Step 2 of 4 (Documents)" : "Step 1 of 4 (Patient)"}</small>
+                </div>
+              </header>
+              <div className="summary-progress-track">
+                <span style={{ width: `${step === 4 ? 100 : step === 3 ? 75 : step === 2 ? 50 : 25}%` }} />
+              </div>
+              <ol className="summary-details-checklist">
+                <li className={`step-item ${step >= 2 ? "complete" : step === 1 ? "current" : "pending"}`}>
+                  <span className="check-icon">{step >= 2 ? <Icon name="check" size={12} /> : 1}</span>
+                  <div className="step-text"><strong>Patient selected</strong><em>Chosen and encounter created</em></div>
+                </li>
+                <li className={`step-item ${step >= 3 ? "complete" : step === 2 ? "current" : "pending"}`}>
+                  <span className="check-icon">{step >= 3 ? <Icon name="check" size={12} /> : 2}</span>
+                  <div className="step-text"><strong>Documents uploaded</strong><em>Patient files added and scanned</em></div>
+                </li>
+                <li className={`step-item ${step >= 4 ? "complete" : step === 3 ? "current" : "pending"}`}>
+                  <span className="check-icon">{step >= 4 ? <Icon name="check" size={12} /> : 3}</span>
+                  <div className="step-text"><strong>Audio & notes</strong><em>Recording and clinical context added</em></div>
+                </li>
+                <li className={`step-item ${step === 4 ? "current" : "pending"}`}>
+                  <span className="check-icon">4</span>
+                  <div className="step-text"><strong>Review and save draft</strong><em>Final check before submission</em></div>
+                </li>
+              </ol>
+            </section>
+          </aside>
+        )}
         </div>
+      </div>
       </section>
     </main>
   );

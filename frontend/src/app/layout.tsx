@@ -9,7 +9,6 @@ const inter = Inter({
   display: "swap",
 });
 
-
 export const metadata: Metadata = {
   title: "Discharge Summary | Clinical Documentation Workspace",
   description: "Prepare source-linked hospital discharge summary drafts for clinician review and approval.",

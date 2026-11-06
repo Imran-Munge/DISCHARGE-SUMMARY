@@ -23,6 +23,7 @@ export default function LoginPage() {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [agreeTerms, setAgreeTerms] = useState(false);
   const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
   const googleButtonRef = useRef<HTMLDivElement>(null);
   const googleInitialized = useRef(false);
@@ -57,17 +58,21 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (choice === "admin") void initializeGoogleSignIn();
-    // Google Identity Services is loaded by next/script; re-run when the Admin panel mounts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [choice]);
 
   async function signIn(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setNotice("");
+    if (!agreeTerms) {
+      setNotice("Please accept the Terms &amp; Conditions and Privacy Policy before signing in.");
+      setBusy(false);
+      return;
+    }
     try {
       await authApi.passwordLogin(username.trim(), password);
       setPassword("");
       setUsername("");
-      window.location.assign("/patients");
+      window.location.assign("/dashboard");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Username or password is incorrect.");
     } finally { setBusy(false); }
@@ -131,7 +136,11 @@ export default function LoginPage() {
                     <button type="button" onClick={() => setShowPassword(value => !value)} aria-label={showPassword ? "Hide password" : "Show password"}>{showPassword ? "◉" : "○"}</button>
                   </span>
                 </label>
-                <button className="auth-submit ds-submit" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign In"} <Icon name="arrow-up-right" size={18}/></button>
+                <label className="auth-field ds-field legal-agreement">
+                  <input type="checkbox" checked={agreeTerms} onChange={(e) => setAgreeTerms(e.target.checked)} required />
+                  <span>I agree to the <Link href="/terms" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</Link> and acknowledge the <Link href="/privacy-policy" target="_blank" rel="noopener noreferrer">Privacy Policy</Link>.</span>
+                </label>
+                <button className="auth-submit ds-submit" type="submit" disabled={busy || !agreeTerms}>{busy ? "Signing in…" : "Sign In"} <Icon name="arrow-up-right" size={18}/></button>
               </form>
               <div className="ds-auth-divider"><span>or continue with</span></div>
               <div ref={googleButtonRef} className="auth-google auth-google-button ds-google-button" aria-label="Continue with Google">
@@ -150,12 +159,20 @@ export default function LoginPage() {
                   <button type="button" onClick={() => setShowPassword(value => !value)} aria-label={showPassword ? "Hide password" : "Show password"}>{showPassword ? "◉" : "○"}</button>
                 </span>
               </label>
-              <button className="auth-submit ds-submit" type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign In"} <Icon name="arrow-up-right" size={18}/></button>
+                <label className="auth-field ds-field legal-agreement">
+                  <input type="checkbox" checked={agreeTerms} onChange={(e) => setAgreeTerms(e.target.checked)} required />
+                  <span>I agree to the <Link href="/terms" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</Link> and acknowledge the <Link href="/privacy-policy" target="_blank" rel="noopener noreferrer">Privacy Policy</Link>.</span>
+                </label>
+              <button className="auth-submit ds-submit" type="submit" disabled={busy || !agreeTerms}>{busy ? "Signing in…" : "Sign In"} <Icon name="arrow-up-right" size={18}/></button>
             </form>
           )}
 
           <AuthNotice message={notice}/>
           <div className="ds-security-note"><span>♙</span> Secure access <i/> Private by design <i/> Clinician-led decisions</div>
+          <div className="ds-login-legal">
+            <Link href="/privacy-policy" target="_blank" rel="noopener noreferrer">Privacy Policy</Link>
+            <Link href="/terms" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</Link>
+          </div>
         </div>
       </section>
       <footer className="ds-login-footer"><span>© 2026 Discharge Summary</span><a href="mailto:blackmintlabs@gmail.com">Need help? Contact support ↗</a></footer>

@@ -5,6 +5,7 @@ from sqlalchemy import text
 from fastapi.responses import JSONResponse
 
 from app.api.auth import router as auth_router
+from app.api.dashboard import router as dashboard_router
 from app.api.platform_admins import router as platform_admins_router
 from app.api.tenants import router as tenants_router
 from app.api.uploads import router as uploads_router
@@ -29,6 +30,7 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(dashboard_router)
 app.include_router(platform_admins_router)
 app.include_router(tenants_router)
 app.include_router(uploads_router)

@@ -223,3 +223,15 @@ class PatientResponse(BaseModel):
     email: str | None
     photo_url: str | None = None
     created_at: datetime
+
+
+class LegalAcceptanceResponse(BaseModel):
+    terms_accepted_at: datetime | None
+    terms_version: str | None
+    privacy_accepted_at: datetime | None
+    privacy_version: str | None
+
+
+class LegalAcceptanceRequest(BaseModel):
+    terms_version: str = Field(min_length=1, max_length=64)
+    privacy_version: str = Field(min_length=1, max_length=64)
