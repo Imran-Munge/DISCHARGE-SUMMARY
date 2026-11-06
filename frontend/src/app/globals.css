@@ -3754,7 +3754,7 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
   background: #145438;
   box-shadow: 0 2px 0 #0c3e29, 0 5px 12px rgba(15, 75, 45, .12);
 }
-.ds-admin-auth { min-height: 148px; }
+.ds-admin-auth { min-height: 0; }
 .ds-admin-intro { margin: 0 0 17px; }
 .ds-admin-intro strong { color: #283b30; font-size: 14px; }
 .ds-admin-intro span { color: #849087; font-size: 12px; line-height: 1.5; }
