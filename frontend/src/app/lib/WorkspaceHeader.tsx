@@ -50,7 +50,8 @@ export function WorkspaceHeader({ active }: { active: "dashboard" | "patients" |
   return (
     <header className="workspace-header workspace-sidebar">
       <Link className="brand workspace-brand" href="/patients" aria-label="Discharge Summary workspace">
-        <span className="workspace-brand-name">DischargeSummary AI</span>
+        <span className="workspace-brand-mark"><Icon name="activity" size={19}/></span>
+        <span className="workspace-brand-copy"><span className="workspace-brand-name">DischargeSummary AI</span><small>CLINICAL WORKSPACE</small></span>
       </Link>
       <nav className="workspace-nav" aria-label="Workspace navigation">
         <Link href="/dashboard" className={active === "dashboard" ? "workspace-nav-link active" : "workspace-nav-link"} aria-current={active === "dashboard" ? "page" : undefined}>
