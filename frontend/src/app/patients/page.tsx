@@ -172,7 +172,8 @@ export default function PatientsPage() {
     finally { setBusy(false); }
   }
 
-  const normalizedSearch = search.trim().toLowerCase();
+  const normalizeSearchValue = (value: string) => value.toLocaleLowerCase().replace(/[^a-z0-9]/g, "");
+  const normalizedSearch = normalizeSearchValue(search);
   const isActive = (patient: Patient) => (encountersByPatient[patient.id] || []).some(encounter =>
     !["discharged", "closed", "cancelled"].includes(encounter.status.toLowerCase()));
   const hasSummary = (patient: Patient) => (encountersByPatient[patient.id] || []).some(encounter => Boolean(encounter.summary));
@@ -187,13 +188,11 @@ export default function PatientsPage() {
     if (filter === "drafts") return hasDraft(patient);
     return true;
   };
-  const visiblePatients = patients.filter(patient => filterMatches(patient) && (
-    !normalizedSearch ||
-    patient.name.toLowerCase().includes(normalizedSearch) ||
-    patient.patient_code.toLowerCase().includes(normalizedSearch) ||
-    patient.phone.includes(normalizedSearch) ||
-    (patient.email || "").toLowerCase().includes(normalizedSearch)
-  ));
+  const visiblePatients = patients.filter(patient => {
+    if (!filterMatches(patient) || !normalizedSearch) return filterMatches(patient);
+    const searchable = normalizeSearchValue([patient.name, patient.patient_code, patient.phone, patient.email || ""].join(" "));
+    return searchable.includes(normalizedSearch);
+  });
 
   return <main className="patient-workspace patient-directory">
     <WorkspaceHeader active="patients"/>
@@ -201,7 +200,7 @@ export default function PatientsPage() {
       <div className="patient-directory-heading">
         <div><p className="patient-directory-kicker">HOSPITAL WORKSPACE</p><h1>Patient Directory</h1><p className="patient-workspace-lead">Manage patient records and discharge summaries.</p></div>
         <div className="patient-directory-tools">
-          <label className="patient-directory-search"><Icon name="search" size={17}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search patients..." aria-label="Search patients"/></label>
+          <label className="patient-directory-search"><Icon name="search" size={17}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search by name, ID, phone, or email..." aria-label="Search patients"/>{search && <button type="button" className="patient-directory-search-clear" onClick={() => setSearch("")} aria-label="Clear patient search"><Icon name="x" size={15}/></button>}</label>
           <button type="button" className="patient-directory-notification" aria-label="Notifications"><Icon name="bell" size={18}/></button>
         </div>
       </div>
