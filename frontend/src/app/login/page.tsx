@@ -137,10 +137,10 @@ export default function LoginPage() {
           <p className="ds-card-subtitle">Sign in to access your hospital workspace</p>
 
           <div className="ds-role-tabs" role="tablist" aria-label="Choose account type">
-            <button type="button" role="tab" aria-selected={choice === "admin"} className={choice === "admin" ? "active" : ""} onClick={() => switchRole("admin")}>
+            <button type="button" role="tab" aria-selected={choice === "admin"} className={choice === "admin" ? "active" : ""} onClick={() => switchRole("admin")} disabled={busy}>
               <Icon name="hospital" size={19}/> Admin
             </button>
-            <button type="button" role="tab" aria-selected={choice === "user"} className={choice === "user" ? "active" : ""} onClick={() => switchRole("user")}>
+            <button type="button" role="tab" aria-selected={choice === "user"} className={choice === "user" ? "active" : ""} onClick={() => switchRole("user")} disabled={busy}>
               <Icon name="user-round" size={19}/> User
             </button>
           </div>
