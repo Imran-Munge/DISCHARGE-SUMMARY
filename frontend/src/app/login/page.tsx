@@ -17,7 +17,7 @@ type GoogleIdentityServices = {
 };
 
 export default function LoginPage() {
-  const [choice, setChoice] = useState<"choose" | "admin" | "user">("admin");
+  const [choice, setChoice] = useState<"admin" | "user">("admin");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [notice, setNotice] = useState("");
@@ -50,7 +50,7 @@ export default function LoginPage() {
         error_callback: () => setNotice("Google sign-in was not completed."),
       });
       button.replaceChildren();
-      google.accounts.id.renderButton(button, { type: "standard", theme: "outline", size: "large", shape: "rectangular", text: "continue_with", width: button.clientWidth || 360 });
+      google.accounts.id.renderButton(button, { type: "standard", theme: "outline", size: "large", shape: "rectangular", text: "continue_with", width: Math.min(button.clientWidth || 360, 400) });
     } catch (error) { setNotice(error instanceof Error ? error.message : "Google sign-in is unavailable."); }
   }
 
