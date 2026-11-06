@@ -3846,3 +3846,400 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
 @media (prefers-reduced-motion: reduce) {
   .ds-role-tabs button, .ds-submit { transition: none; }
 }
+
+
+/* Workspace polish — soft glass surfaces, crisp 2D controls, and restrained motion */
+.patient-directory,
+.dashboard-page,
+.drafts-page,
+.create-summary-page,
+.settings-page {
+  background:
+    radial-gradient(ellipse at 88% 2%, rgba(218, 232, 218, .48), transparent 34%),
+    #f4f7f3;
+}
+
+.workspace-sidebar,
+.patient-directory > .workspace-header {
+  background: rgba(23, 63, 42, .94);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  backdrop-filter: blur(18px) saturate(135%);
+  border-right: 1px solid rgba(255,255,255,.13);
+  box-shadow: 8px 0 28px rgba(24,48,34,.09);
+}
+
+.workspace-sidebar .workspace-brand {
+  align-items: center;
+  gap: 11px;
+  padding-bottom: 32px;
+}
+
+.workspace-brand-mark {
+  display: grid;
+  place-items: center;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border: 1px solid rgba(255,255,255,.2);
+  border-radius: 11px;
+  background: linear-gradient(145deg, rgba(255,255,255,.2), rgba(255,255,255,.07));
+  color: #e9f4e9;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.16);
+}
+
+.workspace-brand-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.workspace-sidebar .workspace-brand .workspace-brand-name {
+  font-size: 17px;
+  letter-spacing: -.45px;
+}
+
+.workspace-brand-copy small {
+  color: rgba(225,239,227,.58);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: .16em;
+}
+
+.workspace-sidebar .workspace-nav {
+  gap: 7px;
+}
+
+.workspace-sidebar .workspace-nav-link {
+  position: relative;
+  min-height: 46px;
+  gap: 12px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: rgba(232,241,233,.76);
+  transition: color .2s ease, background .2s ease, border-color .2s ease, transform .2s ease;
+}
+
+.workspace-sidebar .workspace-nav-link svg {
+  flex: 0 0 19px;
+  width: 19px;
+  height: 19px;
+  color: rgba(221,238,223,.72);
+  transition: color .2s ease, transform .2s ease;
+}
+
+.workspace-sidebar .workspace-nav-link:hover {
+  transform: translateX(2px);
+  border-color: rgba(255,255,255,.1);
+  background: rgba(255,255,255,.085);
+  color: #fff;
+}
+
+.workspace-sidebar .workspace-nav-link:hover svg {
+  color: #fff;
+  transform: scale(1.06);
+}
+
+.workspace-sidebar .workspace-nav-link.active {
+  border-color: rgba(224,244,225,.14);
+  background: linear-gradient(105deg, rgba(108,157,116,.32), rgba(255,255,255,.075));
+  color: #fff;
+  box-shadow: inset 3px 0 0 #a8d0a9, inset 0 1px 0 rgba(255,255,255,.08);
+}
+
+.workspace-sidebar .workspace-nav-link.active svg {
+  color: #d4ead3;
+}
+
+.workspace-sidebar .workspace-signout {
+  min-height: 43px;
+  border: 1px solid rgba(255,255,255,.17);
+  border-radius: 10px;
+  background: rgba(255,255,255,.075);
+  color: #f0f5ef;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.08);
+  transition: background .2s ease, border-color .2s ease, transform .2s ease;
+}
+
+.workspace-sidebar .workspace-signout:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: rgba(255,255,255,.28);
+  background: rgba(255,255,255,.13);
+}
+
+.patient-directory > .workspace-header .workspace-brand {
+  padding-bottom: 32px;
+}
+
+.patient-directory > .workspace-header .workspace-nav-link.active {
+  border-color: rgba(224,244,225,.14);
+  background: linear-gradient(105deg, rgba(108,157,116,.32), rgba(255,255,255,.075));
+  box-shadow: inset 3px 0 0 #a8d0a9, inset 0 1px 0 rgba(255,255,255,.08);
+}
+
+.patient-directory > .workspace-header .workspace-nav-link svg {
+  flex: 0 0 19px;
+  color: rgba(221,238,223,.72);
+}
+
+.patient-directory > .workspace-header .workspace-nav-link.active svg {
+  color: #d4ead3;
+}
+
+.patient-directory .patient-workspace-content,
+.dashboard-page .patient-workspace-content,
+.drafts-page .patient-workspace-content,
+.create-summary-page .patient-workspace-content,
+.settings-page .patient-workspace-content {
+  animation: workspace-content-in .42s cubic-bezier(.2,.7,.2,1) both;
+}
+
+@keyframes workspace-content-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.patient-stat-card,
+.patient-directory .patient-record-card,
+.dashboard-stat-card,
+.dashboard-card,
+.dashboard-action-link,
+.dashboard-recent-patients,
+.directory-panel,
+.create-main-panel,
+.create-aside > *,
+.summary-workflow-panel,
+.drafts-table-wrap,
+.drafts-empty,
+.settings-card {
+  border: 1px solid rgba(218,228,218,.88);
+  border-radius: 15px;
+  background: rgba(255,255,255,.76);
+  -webkit-backdrop-filter: blur(14px) saturate(125%);
+  backdrop-filter: blur(14px) saturate(125%);
+  box-shadow: 0 8px 24px rgba(31,67,43,.045), inset 0 1px 0 rgba(255,255,255,.82);
+}
+
+.patient-stat-card,
+.dashboard-stat-card,
+.dashboard-card,
+.dashboard-action-link,
+.patient-directory .patient-record-card {
+  transition: transform .22s ease, border-color .22s ease, box-shadow .22s ease, background .22s ease;
+}
+
+.patient-stat-card:hover,
+.dashboard-stat-card:hover,
+.dashboard-card:hover,
+.dashboard-action-link:hover,
+.patient-directory .patient-record-card:hover {
+  transform: translateY(-2px);
+  border-color: #cbdccb;
+  box-shadow: 0 13px 28px rgba(31,67,43,.075), inset 0 1px 0 rgba(255,255,255,.9);
+}
+
+.primary-button,
+.secondary-button,
+.patient-card-view,
+.patient-card-create,
+.workspace-signout,
+.patient-add-button,
+.filter-button,
+.patient-filter-tabs button,
+.patient-filter-tabs button span,
+.draft-action-clear,
+.draft-action-continue,
+.confirm-actions > button,
+.drawer-close,
+.patient-card-menu-button,
+.patient-directory-search-clear {
+  transition: transform .16s ease, background-color .18s ease, border-color .18s ease, color .18s ease, box-shadow .18s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.primary-button,
+.patient-card-create,
+.draft-action-continue {
+  border: 1px solid #234d34;
+  border-radius: 9px;
+  background: #2e6041;
+  color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.17), 0 2px 0 #1e482e;
+  font-weight: 700;
+}
+
+.primary-button:hover:not(:disabled),
+.patient-card-create:hover,
+.draft-action-continue:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: #1e4a30;
+  background: #27583a;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 3px 0 #1e482e;
+}
+
+.primary-button:active:not(:disabled),
+.patient-card-create:active,
+.draft-action-continue:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.12), 0 0 0 #1e482e;
+}
+
+.secondary-button,
+.patient-card-view,
+.draft-action-clear {
+  border: 1px solid #d5e1d5;
+  border-radius: 9px;
+  background: rgba(255,255,255,.82);
+  color: #3e6549;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.95), 0 2px 0 rgba(41,83,53,.06);
+}
+
+.secondary-button:hover:not(:disabled),
+.patient-card-view:hover,
+.draft-action-clear:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: #b8cfba;
+  background: #f2f7f1;
+  box-shadow: inset 0 1px 0 #fff, 0 3px 0 rgba(41,83,53,.07);
+}
+
+.primary-button:focus-visible,
+.secondary-button:focus-visible,
+.patient-card-view:focus-visible,
+.patient-card-create:focus-visible,
+.workspace-nav-link:focus-visible,
+.workspace-signout:focus-visible,
+.patient-filter-tabs button:focus-visible,
+.patient-card-menu-button:focus-visible {
+  outline: 3px solid rgba(106,157,113,.34);
+  outline-offset: 3px;
+}
+
+.patient-directory-search,
+.search-box,
+.create-field select,
+.create-field textarea,
+.patient-simple-form .form-field input,
+.settings-card input {
+  border-color: #dce6dc;
+  border-radius: 10px;
+  background: rgba(255,255,255,.82);
+  transition: border-color .18s ease, box-shadow .18s ease, background .18s ease;
+}
+
+.patient-directory-search:focus-within,
+.search-box:focus-within,
+.create-field select:focus,
+.create-field textarea:focus,
+.patient-simple-form .form-field input:focus,
+.settings-card input:focus {
+  border-color: #86ad8b;
+  background: #fff;
+  box-shadow: 0 0 0 3px rgba(75,126,82,.11);
+  outline: 0;
+}
+
+.patient-filter-tabs button {
+  position: relative;
+  border-radius: 9px 9px 0 0;
+}
+
+.patient-filter-tabs button.active {
+  color: #214b33;
+}
+
+.patient-filter-tabs button.active span {
+  background: #dcebdd;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.7);
+}
+
+.patient-card-menu {
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  background: rgba(255,255,255,.94);
+  border-color: #dce6dc;
+  box-shadow: 0 14px 32px rgba(25,57,35,.14);
+}
+
+.dashboard-page .dashboard-filter,
+.dashboard-page .dashboard-filter button {
+  border-radius: 9px;
+}
+
+.dashboard-page .dashboard-filter {
+  padding: 3px;
+  border: 1px solid #dfe8df;
+  background: rgba(247,250,246,.88);
+}
+
+.dashboard-page .dashboard-filter button {
+  border: 0;
+  padding: 7px 12px;
+}
+
+.dashboard-page .dashboard-filter button:hover {
+  background: rgba(224,237,224,.72);
+}
+
+.dashboard-page .dashboard-filter button.filter-button-active,
+.dashboard-page .dashboard-filter button[aria-pressed="true"] {
+  background: #fff;
+  color: #28583a;
+  box-shadow: inset 0 1px 0 #fff, 0 1px 3px rgba(31,67,43,.12);
+}
+
+@media (max-width: 760px) {
+  .workspace-sidebar .workspace-brand {
+    gap: 9px;
+  }
+  .workspace-brand-mark {
+    flex-basis: 32px;
+    width: 32px;
+    height: 32px;
+  }
+  .workspace-sidebar .workspace-brand .workspace-brand-name {
+    font-size: 15px;
+  }
+  .workspace-brand-copy small {
+    font-size: 7px;
+  }
+  .workspace-sidebar .workspace-nav-link {
+    min-height: 42px;
+    flex-direction: column;
+    gap: 3px;
+    padding: 5px 3px;
+    font-size: 10px;
+  }
+  .workspace-sidebar .workspace-nav-link svg {
+    width: 17px;
+    height: 17px;
+  }
+  .workspace-sidebar .workspace-nav-link.active {
+    box-shadow: inset 0 -2px 0 #a8d0a9;
+  }
+  .patient-directory > .workspace-header .workspace-nav-link {
+    flex-direction: column;
+    gap: 3px;
+    min-height: 42px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .patient-directory .patient-workspace-content,
+  .dashboard-page .patient-workspace-content,
+  .drafts-page .patient-workspace-content,
+  .create-summary-page .patient-workspace-content,
+  .settings-page .patient-workspace-content {
+    animation: none;
+  }
+  .workspace-sidebar *,
+  .patient-directory > .workspace-header *,
+  .patient-stat-card,
+  .dashboard-stat-card,
+  .dashboard-card,
+  .dashboard-action-link,
+  .patient-directory .patient-record-card {
+    transition: none !important;
+  }
+}
