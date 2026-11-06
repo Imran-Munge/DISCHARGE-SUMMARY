@@ -44,6 +44,8 @@ protobuf==7.36.2
 pycparser==3.12
 psycopg==3.3.8
 psycopg-binary==3.3.8
+pypdf==5.4.0
+python-docx==1.2.0
 pydantic==2.14.2
 pydantic-extra-types==2.11.1
 phonenumbers==9.0.20
