@@ -26,7 +26,6 @@ export default function LoginPage() {
   const [agreeTerms, setAgreeTerms] = useState(false);
   const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
   const googleButtonRef = useRef<HTMLDivElement>(null);
-  const googleInitialized = useRef(false);
 
   async function initializeGoogleSignIn() {
     const google = (window as Window & { google?: GoogleIdentityServices }).google;
@@ -52,7 +51,6 @@ export default function LoginPage() {
       });
       button.replaceChildren();
       google.accounts.id.renderButton(button, { type: "standard", theme: "outline", size: "large", shape: "rectangular", text: "continue_with", width: button.clientWidth || 360 });
-      googleInitialized.current = true;
     } catch (error) { setNotice(error instanceof Error ? error.message : "Google sign-in is unavailable."); }
   }
 
@@ -64,7 +62,7 @@ export default function LoginPage() {
   async function signIn(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setNotice("");
     if (!agreeTerms) {
-      setNotice("Please accept the Terms &amp; Conditions and Privacy Policy before signing in.");
+      setNotice("Please accept the Terms & Conditions and Privacy Policy before signing in.");
       setBusy(false);
       return;
     }
@@ -78,6 +76,15 @@ export default function LoginPage() {
     } finally { setBusy(false); }
   }
 
+  function switchRole(nextChoice: "admin" | "user") {
+    setChoice(nextChoice);
+    setUsername("");
+    setPassword("");
+    setShowPassword(false);
+    setAgreeTerms(false);
+    setNotice("");
+  }
+
   return (
     <main className="ds-login-page">
       {googleClientId && <Script src="https://accounts.google.com/gsi/client" strategy="afterInteractive" onLoad={() => void initializeGoogleSignIn()} onError={() => setNotice("Google sign-in could not load.")} />}
@@ -86,10 +93,7 @@ export default function LoginPage() {
           <span className="brand-mark"><span/><span/><span/><span/></span>
           <span className="brand-name">discharge<span>summary</span></span>
         </Link>
-        <div className="ds-login-header-actions">
-          <span className="ds-header-note">A calmer way to close the care journey</span>
-          <button type="button" className="ds-theme-toggle" aria-label="Toggle theme" onClick={() => document.documentElement.classList.toggle("login-dark")}>☾</button>
-        </div>
+
       </header>
 
       <section className="ds-login-layout">
@@ -115,34 +119,20 @@ export default function LoginPage() {
           <p className="ds-card-subtitle">Sign in to access your hospital workspace</p>
 
           <div className="ds-role-tabs" role="tablist" aria-label="Choose account type">
-            <button type="button" role="tab" aria-selected={choice === "admin"} className={choice === "admin" ? "active" : ""} onClick={() => { setChoice("admin"); setNotice(""); }}>
+            <button type="button" role="tab" aria-selected={choice === "admin"} className={choice === "admin" ? "active" : ""} onClick={() => switchRole("admin")}>
               <Icon name="hospital" size={19}/> Admin
             </button>
-            <button type="button" role="tab" aria-selected={choice === "user"} className={choice === "user" ? "active" : ""} onClick={() => { setChoice("user"); setNotice(""); }}>
+            <button type="button" role="tab" aria-selected={choice === "user"} className={choice === "user" ? "active" : ""} onClick={() => switchRole("user")}>
               <Icon name="user-round" size={19}/> User
             </button>
           </div>
 
           {choice === "admin" ? (
-            <div className="ds-auth-content">
-              <form className="auth-form ds-user-form" onSubmit={signIn}>
-                <label className="auth-field ds-field">Email address
-                  <input required type="email" autoComplete="email" value={username} onChange={e=>setUsername(e.target.value)} placeholder="Enter your email address" autoCapitalize="none" spellCheck={false}/>
-                </label>
-                <label className="auth-field ds-field">
-                  <span className="ds-password-label"><span>Password</span><Link href="/forgot-password">Forgot password?</Link></span>
-                  <span className="ds-password-input">
-                    <input required type={showPassword ? "text" : "password"} autoComplete="current-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Enter your password"/>
-                    <button type="button" onClick={() => setShowPassword(value => !value)} aria-label={showPassword ? "Hide password" : "Show password"}>{showPassword ? "◉" : "○"}</button>
-                  </span>
-                </label>
-                <label className="auth-field ds-field legal-agreement">
-                  <input type="checkbox" checked={agreeTerms} onChange={(e) => setAgreeTerms(e.target.checked)} required />
-                  <span>I agree to the <Link href="/terms" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</Link> and acknowledge the <Link href="/privacy-policy" target="_blank" rel="noopener noreferrer">Privacy Policy</Link>.</span>
-                </label>
-                <button className="auth-submit ds-submit" type="submit" disabled={busy || !agreeTerms}>{busy ? "Signing in…" : "Sign In"} <Icon name="arrow-up-right" size={18}/></button>
-              </form>
-              <div className="ds-auth-divider"><span>or continue with</span></div>
+            <div className="ds-auth-content ds-admin-auth">
+              <p className="ds-admin-intro">
+                <strong>Platform administrator</strong>
+                <span>Continue with your authorised Google account.</span>
+              </p>
               <div ref={googleButtonRef} className="auth-google auth-google-button ds-google-button" aria-label="Continue with Google">
                 {!googleClientId && <span>Google sign-in is not configured</span>}
               </div>
