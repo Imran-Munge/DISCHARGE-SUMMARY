@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Literal
+from typing import Literal, Optional
 from uuid import UUID
 
 from app.services.ai.extraction_contracts import (
@@ -9,6 +9,7 @@ from app.services.ai.extraction_contracts import (
     ExtractionStatus,
     PageExtraction,
 )
+from app.services.ai.ocr_interface import OcrServiceInterface
 
 SUPPORTED_DOCUMENT_CONTENT_TYPES = frozenset({
     "application/pdf",
@@ -33,14 +34,17 @@ class DocumentExtractorService(DocumentExtractorInterface):
 
     Supported formats: PDF, DOCX. Unsupported formats return an
     "unsupported" status result without attempting extraction.
+
+    PDF extraction can optionally use an OCR service for scanned pages.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, ocr_service: Optional[OcrServiceInterface] = None) -> None:
         from app.services.ai.docx_extractor import DocxExtractor
         from app.services.ai.pdf_extractor import PdfExtractor
 
+        self._ocr_service = ocr_service
         self._extractors: dict[str, DocumentExtractorInterface] = {
-            "application/pdf": PdfExtractor(),
+            "application/pdf": PdfExtractor(ocr_service=ocr_service),
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document": DocxExtractor(),
         }
 

@@ -12,6 +12,8 @@ from docx import Document
 
 from app.services.ai.document_extractor import DocumentExtractorService
 from app.services.ai.extraction_contracts import DocumentExtractionResult, ExtractionStatus
+from app.services.ai.ocr_contracts import OcrResult
+from app.services.ai.ocr_interface import OcrServiceInterface
 
 
 def make_docx_bytes(paragraphs: list[str]) -> bytes:
@@ -308,6 +310,253 @@ class TestUnsupportedAndEdgeCases(unittest.TestCase):
         ref = result.pages[0].source_reference
         self.assertTrue(ref.startswith(f"upload:{UPLOAD_ID}"))
         self.assertIn("#page:1", ref)
+
+
+class MockOcrService(OcrServiceInterface):
+    """Mock OCR service for testing PDF OCR integration without tesseract."""
+
+    def __init__(self, page_texts: dict[int, str] | None = None, fail_pages: set[int] | None = None):
+        self.page_texts = page_texts or {}
+        self.fail_pages = fail_pages or set()
+        self.call_count = 0
+
+    def ocr_image(self, *, image_bytes: bytes, image_format: str = "PNG") -> OcrResult:
+        self.call_count += 1
+        # Use call count as page index proxy (each call = one page)
+        page_idx = self.call_count
+        if page_idx in self.fail_pages:
+            return OcrResult(success=False, error="OCR engine failure on this page")
+        text = self.page_texts.get(page_idx, "")
+        if not text:
+            return OcrResult(success=True, text="", warnings=["OCR returned empty text"])
+        return OcrResult(success=True, text=text, confidence=85.0)
+
+    def is_available(self) -> bool:
+        return True
+
+
+class TestOcrContracts(unittest.TestCase):
+    """Tests for the OcrResult contract."""
+
+    def test_success_ocr_result(self):
+        result = OcrResult(
+            success=True,
+            text="Recognized text",
+            confidence=92.5,
+        )
+        self.assertTrue(result.success)
+        self.assertEqual(result.text, "Recognized text")
+        self.assertEqual(result.confidence, 92.5)
+        self.assertIsNone(result.error)
+        self.assertEqual(result.warnings, [])
+
+    def test_failed_ocr_result(self):
+        result = OcrResult(
+            success=False,
+            error="Tesseract not found",
+            warnings=["Install tesseract-ocr"],
+        )
+        self.assertFalse(result.success)
+        self.assertEqual(result.text, "")
+        self.assertEqual(result.error, "Tesseract not found")
+
+    def test_empty_ocr_result(self):
+        result = OcrResult(
+            success=True,
+            text="",
+            warnings=["OCR returned no text"],
+        )
+        self.assertTrue(result.success)
+        self.assertEqual(result.text, "")
+        self.assertTrue(result.warnings)
+
+
+class TestPdfOcrIntegration(unittest.TestCase):
+    """Tests for PDF OCR integration with mock OCR service."""
+
+    def setUp(self):
+        self.upload_id = uuid4()
+
+    def test_scanned_pdf_with_ocr(self):
+        """Scanned PDF (no native text) with mock OCR returning text."""
+        pdf_bytes = make_empty_pdf_bytes()
+        mock_ocr = MockOcrService(page_texts={1: "Scanned page one text", 2: "Scanned page two text"})
+        service = DocumentExtractorService(ocr_service=mock_ocr)
+
+        result = service.extract(
+            upload_id=self.upload_id,
+            filename="scanned.pdf",
+            content_type="application/pdf",
+            body=pdf_bytes,
+        )
+
+        self.assertEqual(result.status, "success")
+        self.assertEqual(result.page_count, 2)
+        self.assertEqual(len(result.pages), 2)
+        # Both pages should have OCR applied
+        self.assertTrue(result.pages[0].ocr_applied)
+        self.assertTrue(result.pages[1].ocr_applied)
+        self.assertEqual(result.pages[0].text, "Scanned page one text")
+        self.assertEqual(result.pages[1].text, "Scanned page two text")
+        self.assertIn("Scanned page one text", result.full_text)
+        self.assertIn("Scanned page two text", result.full_text)
+        # OCR warnings should be present
+        self.assertTrue(any("OCR" in w for w in result.warnings))
+
+    def test_mixed_pdf_selectable_and_scanned(self):
+        """Mixed PDF: page 1 has selectable text, page 2 needs OCR."""
+        # Page 1 has native text, page 2 is blank (scanned)
+        pdf_bytes = make_pdf_with_text(["Selectable page text", ""])
+        mock_ocr = MockOcrService(page_texts={1: "OCR extracted text from page 2"})
+        service = DocumentExtractorService(ocr_service=mock_ocr)
+
+        result = service.extract(
+            upload_id=self.upload_id,
+            filename="mixed.pdf",
+            content_type="application/pdf",
+            body=pdf_bytes,
+        )
+
+        self.assertEqual(result.status, "success")
+        self.assertEqual(result.page_count, 2)
+        # Page 1: native text, no OCR
+        self.assertFalse(result.pages[0].ocr_applied)
+        self.assertEqual(result.pages[0].text, "Selectable page text")
+        # Page 2: OCR text
+        self.assertTrue(result.pages[1].ocr_applied)
+        self.assertEqual(result.pages[1].text, "OCR extracted text from page 2")
+        self.assertIn("Selectable page text", result.full_text)
+        self.assertIn("OCR extracted text from page 2", result.full_text)
+
+    def test_ocr_returning_empty_text(self):
+        """OCR service returns empty text for a page."""
+        pdf_bytes = make_empty_pdf_bytes()
+        mock_ocr = MockOcrService(page_texts={})  # All pages empty
+        service = DocumentExtractorService(ocr_service=mock_ocr)
+
+        result = service.extract(
+            upload_id=self.upload_id,
+            filename="empty-ocr.pdf",
+            content_type="application/pdf",
+            body=pdf_bytes,
+        )
+
+        self.assertEqual(result.status, "empty")
+        self.assertEqual(result.full_text, "")
+        # Pages should still be present but with no text
+        self.assertEqual(len(result.pages), 2)
+        self.assertTrue(result.pages[0].ocr_applied)
+        self.assertTrue(result.pages[1].ocr_applied)
+
+    def test_ocr_engine_failure_on_page(self):
+        """OCR engine fails on a specific page."""
+        pdf_bytes = make_empty_pdf_bytes()
+        mock_ocr = MockOcrService(fail_pages={1})  # Fail on first page
+        service = DocumentExtractorService(ocr_service=mock_ocr)
+
+        result = service.extract(
+            upload_id=self.upload_id,
+            filename="ocr-fail.pdf",
+            content_type="application/pdf",
+            body=pdf_bytes,
+        )
+
+        # Page 1: OCR failed, stays empty with error warning
+        self.assertFalse(result.pages[0].ocr_applied)
+        self.assertEqual(result.pages[0].text, "")
+        self.assertTrue(any("OCR failed" in w for w in result.warnings))
+        # Page 2: OCR succeeded with empty text
+        self.assertTrue(result.pages[1].ocr_applied)
+
+    def test_ocr_service_unavailable(self):
+        """PDF extraction when OCR service is not available."""
+        pdf_bytes = make_empty_pdf_bytes()
+        service = DocumentExtractorService(ocr_service=None)
+
+        result = service.extract(
+            upload_id=self.upload_id,
+            filename="no-ocr.pdf",
+            content_type="application/pdf",
+            body=pdf_bytes,
+        )
+
+        self.assertEqual(result.status, "empty")
+        self.assertEqual(result.full_text, "")
+        self.assertEqual(len(result.pages), 2)
+        # No pages should have OCR applied
+        for page in result.pages:
+            self.assertFalse(page.ocr_applied)
+        # Warnings should mention no extractable text
+        self.assertTrue(any("no extractable text" in w for w in result.warnings))
+
+    def test_normal_pdf_no_ocr_needed(self):
+        """Normal PDF with selectable text should not trigger OCR."""
+        pdf_bytes = make_pdf_with_text(["Page one text", "Page two text"])
+        mock_ocr = MockOcrService()
+        service = DocumentExtractorService(ocr_service=mock_ocr)
+
+        result = service.extract(
+            upload_id=self.upload_id,
+            filename="normal.pdf",
+            content_type="application/pdf",
+            body=pdf_bytes,
+        )
+
+        self.assertEqual(result.status, "success")
+        self.assertEqual(result.page_count, 2)
+        # No pages should have OCR applied
+        for page in result.pages:
+            self.assertFalse(page.ocr_applied)
+        # OCR service should not have been called
+        self.assertEqual(mock_ocr.call_count, 0)
+
+    def test_ocr_page_count_limit(self):
+        """OCR is limited to MAX_OCR_PAGES_PER_DOCUMENT pages."""
+        # Create a PDF with many blank pages
+        writer = PdfWriter()
+        for _ in range(60):
+            writer.add_blank_page(width=612, height=792)
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        pdf_bytes = buffer.getvalue()
+
+        mock_ocr = MockOcrService(page_texts={i: f"OCR text page {i}" for i in range(1, 61)})
+        service = DocumentExtractorService(ocr_service=mock_ocr)
+
+        result = service.extract(
+            upload_id=self.upload_id,
+            filename="many-pages.pdf",
+            content_type="application/pdf",
+            body=pdf_bytes,
+        )
+
+        # All 60 pages should be present
+        self.assertEqual(result.page_count, 60)
+        # Pages beyond the limit should remain empty (no OCR applied)
+        ocr_pages = [p for p in result.pages if p.ocr_applied]
+        self.assertEqual(len(ocr_pages), 50)  # Limited to 50
+        non_ocr_pages = [p for p in result.pages if not p.ocr_applied]
+        self.assertEqual(len(non_ocr_pages), 10)
+
+
+class TestTesseractOcrServiceAvailability(unittest.TestCase):
+    """Tests for TesseractOcrService availability detection."""
+
+    def test_is_available_returns_bool(self):
+        from app.services.ai.tesseract_ocr import TesseractOcrService
+
+        service = TesseractOcrService()
+        self.assertIsInstance(service.is_available(), bool)
+
+    def test_ocr_image_when_unavailable(self):
+        from app.services.ai.tesseract_ocr import TesseractOcrService
+
+        service = TesseractOcrService()
+        result = service.ocr_image(image_bytes=b"fake image data")
+        if not service.is_available():
+            self.assertFalse(result.success)
+            self.assertIsNotNone(result.error)
+            self.assertIn("tesseract", result.error.lower())
 
 
 if __name__ == "__main__":

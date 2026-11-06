@@ -17,6 +17,7 @@ class PageExtraction(BaseModel):
     page_number: int = Field(ge=1, description="1-indexed page number within the document")
     text: str = Field(default="", description="Extracted text for this page")
     source_reference: str = Field(..., description="Reference to the source upload and page")
+    ocr_applied: bool = Field(default=False, description="Whether OCR was used to extract this page")
 
 
 class DocumentExtractionResult(BaseModel):
