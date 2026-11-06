@@ -1,6 +1,6 @@
 "use client";
 
-import { DragEvent, FormEvent, useEffect, useRef, useState } from "react";
+import { DragEvent, FormEvent, Fragment, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Icon } from "../lib/Icon";
@@ -347,8 +347,7 @@ function CreateSummaryPageInner() {
   }
 
   function addFiles(fileList: FileList | null, kind: FileKind) {
-    if (!fileList) return;
-    const incoming = Array.from(fileList);
+    if (!fileList) return;    const incoming = Array.from(fileList);
     if (kind === "document") {
       const candidate = incoming[0];
       if (incoming.length > 1) setNotice("Choose one document at a time. The first selected file will be used.");
@@ -698,14 +697,13 @@ function CreateSummaryPageInner() {
               </div>
             )}
           </div>
-
           {notice && <div className="intake-feedback" role="status">{notice}</div>}
           {patientError && <div className="intake-feedback intake-feedback-error" role="alert"><span>{patientError}</span><button className="secondary-button" type="button" onClick={() => window.location.reload()}>Retry</button></div>}
 
           {/* 4-step workflow stepper */}
           <nav className="workflow-stepper" aria-label="Discharge summary workflow" role="tablist">
             {steps.map((label, index) => (
-              <>
+              <Fragment key={label}>
                 <div
                   className={`workflow-step ${
                     index === 0 && step === 1
@@ -729,7 +727,7 @@ function CreateSummaryPageInner() {
                   <span className="workflow-step-label">{label}</span>
                 </div>
                 {index < steps.length - 1 && <div className={`workflow-connector ${step > index + 1 ? "connected" : ""}`} />}
-              </>
+              </Fragment>
             ))}
           </nav>
 
@@ -1047,8 +1045,7 @@ function CreateSummaryPageInner() {
                     </div>
                     </section>
                 </div>
-              )}
-            </div>
+              )}            </div>
           )}
 
           {step === 4 && encounter && (
