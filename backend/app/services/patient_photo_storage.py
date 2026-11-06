@@ -58,6 +58,7 @@ class CloudinaryPatientPhotoStorage:
                 public_id=public_id,
                 overwrite=False,
                 unique_filename=False,
+                transformation={"width": 512, "height": 512, "crop": "limit", "quality": "auto:good"},
                 timeout=30,
             )
         except cloudinary.exceptions.Error as exc:
