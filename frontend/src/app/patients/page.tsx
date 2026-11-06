@@ -189,7 +189,8 @@ export default function PatientsPage() {
     return true;
   };
   const visiblePatients = patients.filter(patient => {
-    if (!filterMatches(patient) || !normalizedSearch) return filterMatches(patient);
+    if (!filterMatches(patient)) return false;
+    if (!normalizedSearch) return true;
     const searchable = normalizeSearchValue([patient.name, patient.patient_code, patient.phone, patient.email || ""].join(" "));
     return searchable.includes(normalizedSearch);
   });
