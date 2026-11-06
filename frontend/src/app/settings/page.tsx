@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Icon } from "@/app/lib/Icon";
 import { WorkspaceHeader } from "@/app/lib/WorkspaceHeader";
 import { authApi } from "@/app/lib/auth-api";
 import { AuthNotice } from "@/app/lib/AuthNotice";
 
 export default function SettingsPage() {
+  const router = useRouter();
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [legal, setLegal] = useState<{
@@ -120,8 +122,13 @@ export default function SettingsPage() {
                   <span className="settings-session-label">Authentication cookie</span>
                   <span className="settings-session-value">discharge_session (HttpOnly, SameSite=Lax)</span>
                 </div>
-                <button className="settings-button secondary-button" type="button" onClick={() => {
-                  void authApi.logout().then(() => { window.location.assign("/login"); }).catch(() => { window.location.assign("/login"); });
+                <button className="settings-button secondary-button" type="button" onClick={async () => {
+                  try {
+                    await authApi.logout();
+                  } catch {
+                    // Continue to login if the session has already expired.
+                  }
+                  router.push("/login");
                 }}>
                   Sign Out
                 </button>
