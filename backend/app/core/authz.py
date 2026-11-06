@@ -1,9 +1,10 @@
 from dataclasses import dataclass
+from collections.abc import Generator
 from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -110,3 +111,185 @@ def require_trusted_origin(request: Request) -> None:
                 detail={"code": "ORIGIN_NOT_ALLOWED", "message": "Request origin not allowed"},
             )
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Request origin not allowed")
+
+
+# ---------------------------------------------------------------------------
+# Tenant context dependencies
+# ---------------------------------------------------------------------------
+
+def get_user_active_memberships(
+    db: Session,
+    user_id: UUID,
+) -> list[TenantMembership]:
+    """Return the user's active tenant memberships, ordered by creation date."""
+    return list(
+        db.scalars(
+            select(TenantMembership)
+            .join(Tenant, Tenant.id == TenantMembership.tenant_id)
+            .where(
+                TenantMembership.user_id == user_id,
+                TenantMembership.status == "active",
+                Tenant.status == "active",
+            )
+            .order_by(TenantMembership.created_at.asc())
+        ).all()
+    )
+
+
+def resolve_tenant_id(
+    memberships: list[TenantMembership],
+) -> UUID:
+    """Resolve the active tenant from the user's memberships.
+
+    If the user has exactly one active membership, return it.
+    If multiple, raise an error asking the user to specify which tenant
+    via an explicit tenant-scoped route (e.g. /v1/tenants/{tenant_id}/...).
+    If none, raise an error.
+    """
+    if not memberships:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No active tenant workspace",
+        )
+    if len(memberships) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="User belongs to multiple tenants. Please specify which tenant to access.",
+        )
+    return memberships[0].tenant_id
+
+
+def get_tenant_db(
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+) -> Generator[Session, None, None]:
+    """Yield a database session with tenant context established via SET LOCAL.
+
+    The tenant is derived from the authenticated user's active memberships.
+    Users with exactly one active membership are resolved automatically.
+    Users with multiple memberships must specify which tenant via an explicit
+    tenant-scoped route (e.g. /v1/tenants/{tenant_id}/...).
+
+    Uses set_config(..., true) so the setting is transaction-local and is
+    automatically reverted when the transaction ends. An explicit reset is
+    also issued in the finally block as defense-in-depth against connection
+    pool reuse.
+    """
+    is_postgresql = (
+        getattr(getattr(db, 'bind', None), 'dialect', None) is not None
+        and getattr(db.bind.dialect, 'name', None) == 'postgresql'
+    )
+    if is_postgresql:
+        # Set user context FIRST so tenant_memberships RLS policy can match
+        # when we query the user's memberships below.
+        db.execute(
+            text("SELECT set_config('myapp.user_id', :uid, true)"),
+            {"uid": str(identity.user.id)},
+        )
+    memberships = get_user_active_memberships(db, identity.user.id)
+    tenant_id = resolve_tenant_id(memberships)
+    if is_postgresql:
+        db.execute(
+            text("SELECT set_config('myapp.tenant_id', :tid, true)"),
+            {"tid": str(tenant_id)},
+        )
+    # Store tenant_id in session info for application-level tenant filtering
+    # on databases that do not support RLS (e.g. SQLite in tests).
+    db.info["tenant_id"] = tenant_id
+    try:
+        yield db
+    finally:
+        if is_postgresql:
+            db.execute(text("SELECT set_config('myapp.tenant_id', NULL, true)"))
+            db.execute(text("SELECT set_config('myapp.user_id', NULL, true)"))
+        db.info.pop("tenant_id", None)
+
+
+def get_tenant_id_from_db(
+    db: Session,
+    user_id: UUID,
+) -> UUID | None:
+    """Get the tenant_id for the current database session.
+
+    First checks db.info["tenant_id"] (set by get_tenant_db dependency),
+    then falls back to querying the user's active memberships. This allows
+    route functions called directly (e.g. in tests) to still resolve the
+    tenant context.
+
+    Returns the tenant_id if found, None otherwise.
+    """
+    tenant_id = db.info.get("tenant_id")
+    if tenant_id is not None:
+        return tenant_id
+    memberships = get_user_active_memberships(db, user_id)
+    return resolve_tenant_id(memberships)
+
+
+def get_tenant_db_for_path(
+    request: Request,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+) -> Generator[Session, None, None]:
+    """Yield a database session with tenant context from the URL path parameter.
+
+    Extracts tenant_id from request.path_params (set by FastAPI route matching),
+    verifies the user has active membership in that tenant, then sets the
+    PostgreSQL session-local context.
+
+    Used by routes with tenant_id in the URL path (e.g. /v1/tenants/{tenant_id}/...).
+    """
+    tenant_id_str = request.path_params.get("tenant_id")
+    if not tenant_id_str:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Missing tenant_id")
+    try:
+        tenant_id = UUID(tenant_id_str)
+    except (ValueError, AttributeError):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid tenant_id")
+
+    is_postgresql = (
+        getattr(getattr(db, 'bind', None), 'dialect', None) is not None
+        and getattr(db.bind.dialect, 'name', None) == 'postgresql'
+    )
+    if is_postgresql:
+        # Set user context FIRST so tenant_memberships RLS policy can match
+        # when require_tenant_membership queries the table below.
+        db.execute(
+            text("SELECT set_config('myapp.user_id', :uid, true)"),
+            {"uid": str(identity.user.id)},
+        )
+    require_tenant_membership(db, identity, tenant_id)
+    if is_postgresql:
+        db.execute(
+            text("SELECT set_config('myapp.tenant_id', :tid, true)"),
+            {"tid": str(tenant_id)},
+        )
+    # Store tenant_id in session info for application-level tenant filtering
+    # on databases that do not support RLS (e.g. SQLite in tests).
+    db.info["tenant_id"] = tenant_id
+    try:
+        yield db
+    finally:
+        if is_postgresql:
+            db.execute(text("SELECT set_config('myapp.tenant_id', NULL, true)"))
+            db.execute(text("SELECT set_config('myapp.user_id', NULL, true)"))
+        db.info.pop("tenant_id", None)
+
+
+def get_tenant_id_from_db(
+    db: Session,
+    user_id: UUID,
+) -> UUID | None:
+    """Get the tenant_id for the current database session.
+
+    First checks db.info["tenant_id"] (set by get_tenant_db dependency),
+    then falls back to querying the user's active memberships. This allows
+    route functions called directly (e.g. in tests) to still resolve the
+    tenant context.
+
+    Returns the tenant_id if found, None otherwise.
+    """
+    tenant_id = db.info.get("tenant_id")
+    if tenant_id is not None:
+        return tenant_id
+    memberships = get_user_active_memberships(db, user_id)
+    return resolve_tenant_id(memberships)

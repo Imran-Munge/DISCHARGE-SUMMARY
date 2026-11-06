@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
-from app.core.authz import AuthenticatedUser, get_authenticated_user, require_tenant_membership, require_trusted_origin
+from app.core.authz import AuthenticatedUser, get_authenticated_user, get_tenant_db_for_path, require_trusted_origin
 from app.db.dependencies import get_db
 from app.models import AuditEvent, HospitalProfile, PlatformAdmin, Tenant, TenantInvitation, TenantMembership, User
 from app.schemas.auth import (
@@ -40,8 +40,6 @@ class TeamMemberResponse(BaseModel):
     status: str
 
 
-
-
 def _send_invitation_email(email: str, tenant_name: str, pin: str, expires_at: datetime) -> bool:
     """Deliver the short-lived invitation PIN through the configured transactional email provider."""
     if settings.EMAIL_PROVIDER == "test":
@@ -51,15 +49,15 @@ def _send_invitation_email(email: str, tenant_name: str, pin: str, expires_at: d
         return False
     subject = f"Your invitation to {tenant_name}"
     text_body = (
-        f"You have been invited to join {tenant_name} on Discharge Summary.\n\n"
+        f"You are invited to join {tenant_name} on Discharge Summary.\n\n"
         f"Your one-time setup PIN is: {pin}\n\n"
         f"Enter this PIN with {email} on the sign-in page to create your password. "
         f"The PIN expires at {expires_at.isoformat()} and can be used once."
     )
     html_body = (
-        f"<p>You have been invited to join <strong>{tenant_name}</strong> on Discharge Summary.</p>"
+        f"<p>You are invited to join <strong>{tenant_name}</strong> on Discharge Summary.</p>"
         f"<p>Your one-time setup PIN is:</p><p style='font-size:28px;font-weight:700;letter-spacing:8px'>{pin}</p>"
-        f"<p>Use the invited email address <strong>{email}</strong>. This PIN expires at {expires_at.isoformat()} and can be used once.</p>"
+        f"<p>Use the invited email address <strong>{email}</strong>. The PIN expires at {expires_at.isoformat()} and can be used once.</p>"
     )
     try:
         if settings.EMAIL_PROVIDER == "resend":
@@ -71,7 +69,7 @@ def _send_invitation_email(email: str, tenant_name: str, pin: str, expires_at: d
                 "https://api.resend.com/emails",
                 headers={"Authorization": f"Bearer {settings.RESEND_API_KEY}", "Content-Type": "application/json"},
                 json={"from": settings.EMAIL_FROM, "to": [email], "subject": subject, "text": text_body, "html": html_body},
-                timeout=15.0,
+                timeout=15,
             )
             response.raise_for_status()
             return True
@@ -87,7 +85,6 @@ def _send_invitation_email(email: str, tenant_name: str, pin: str, expires_at: d
     except Exception:
         logger.exception("Invitation PIN email delivery failed")
         return False
-
 
 
 @router.get("/tenants", response_model=list[TenantResponse])
@@ -214,9 +211,8 @@ def update_tenant_status(
 def get_tenant(
     tenant_id: UUID,
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db_for_path),
 ) -> TenantResponse:
-    require_tenant_membership(db, identity, tenant_id)
     tenant = db.get(Tenant, tenant_id)
     return TenantResponse(id=tenant.id, name=tenant.name, status=tenant.status, timezone=tenant.timezone)
 
@@ -233,9 +229,8 @@ def create_invitation(
     response: Response,
     _origin: None = Depends(require_trusted_origin),
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db_for_path),
 ) -> InvitationCreateResponse:
-    require_tenant_membership(db, identity, tenant_id, {"hospital_admin"})
     code = secrets.token_urlsafe(32)
     pin = generate_otp()
     now = datetime.now(timezone.utc)
@@ -269,14 +264,12 @@ def create_invitation(
     return InvitationCreateResponse(invitation_id=invitation.id, invitation_pin=pin if settings.APP_ENV.lower() in {"development", "test"} else None, email_sent=email_sent, pin_expires_at=invitation.setup_pin_expires_at, expires_at=invitation.expires_at)
 
 
-
 @router.get("/tenants/{tenant_id}/members", response_model=list[TeamMemberResponse])
 def list_tenant_members(
     tenant_id: UUID,
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db_for_path),
 ) -> list[TeamMemberResponse]:
-    require_tenant_membership(db, identity, tenant_id, {"hospital_admin"})
     rows = db.execute(
         select(TenantMembership, User.email)
         .join(User, User.id == TenantMembership.user_id)
@@ -295,9 +288,8 @@ def get_audit_events(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db_for_path),
 ) -> AuditEventPage:
-    require_tenant_membership(db, identity, tenant_id, {"hospital_admin"})
     rows = db.scalars(
         select(AuditEvent)
         .where(AuditEvent.tenant_id == tenant_id)

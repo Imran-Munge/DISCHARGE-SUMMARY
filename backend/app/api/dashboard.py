@@ -4,39 +4,22 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from app.core.authz import AuthenticatedUser, get_authenticated_user
-from app.db.dependencies import get_db
-from app.models import DischargeSummary, Patient, Tenant, TenantMembership
+from app.core.authz import AuthenticatedUser, get_authenticated_user, get_tenant_db, get_tenant_id_from_db
+from app.models import DischargeSummary, Patient
 from app.schemas.dashboard import DashboardStats, RecentPatient, TrendPoint
 
 router = APIRouter(prefix="/v1/dashboard", tags=["dashboard"])
 
 
-def _tenant_id(db: Session, identity: AuthenticatedUser) -> UUID:
-    membership = db.scalar(
-        select(TenantMembership)
-        .join(Tenant, Tenant.id == TenantMembership.tenant_id)
-        .where(
-            TenantMembership.user_id == identity.user.id,
-            TenantMembership.status == "active",
-        )
-        .where(Tenant.status == "active")
-        .order_by(TenantMembership.created_at.asc())
-    )
-    if membership is None:
-        raise HTTPException(status_code=403, detail="No active hospital workspace")
-    return membership.tenant_id
-
-
 @router.get("/stats", response_model=DashboardStats)
 def dashboard_stats(
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db),
 ) -> DashboardStats:
-    tenant_id = _tenant_id(db, identity)
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
 
     total_patients = db.scalar(
         select(func.count(Patient.id)).where(Patient.tenant_id == tenant_id)
@@ -44,15 +27,15 @@ def dashboard_stats(
 
     reports_generated = db.scalar(
         select(func.count(DischargeSummary.id)).where(
-            DischargeSummary.tenant_id == tenant_id,
             DischargeSummary.status == "approved",
+            DischargeSummary.tenant_id == tenant_id,
         )
     ) or 0
 
     saved_drafts = db.scalar(
         select(func.count(DischargeSummary.id)).where(
-            DischargeSummary.tenant_id == tenant_id,
             DischargeSummary.status == "draft",
+            DischargeSummary.tenant_id == tenant_id,
         )
     ) or 0
 
@@ -61,9 +44,9 @@ def dashboard_stats(
 
     reports_this_month = db.scalar(
         select(func.count(DischargeSummary.id)).where(
-            DischargeSummary.tenant_id == tenant_id,
             DischargeSummary.status == "approved",
             DischargeSummary.created_at >= month_start,
+            DischargeSummary.tenant_id == tenant_id,
         )
     ) or 0
 
@@ -77,16 +60,17 @@ def dashboard_stats(
 
 def _trend_rows(
     db: Session,
-    tenant_id: UUID,
     model,
     start_date: datetime,
+    tenant_id: str | None,
 ) -> list[TrendPoint]:
     rows = db.execute(
         select(
             func.date(model.created_at).label("day"),
             func.count(model.id).label("count"),
         )
-        .where(model.tenant_id == tenant_id, model.created_at >= start_date)
+        .where(model.created_at >= start_date)
+        .where(model.tenant_id == tenant_id)
         .group_by(func.date(model.created_at))
         .order_by(func.date(model.created_at))
     ).all()
@@ -97,32 +81,30 @@ def _trend_rows(
 def patient_registration_trend(
     days: int = Query(30, ge=1, le=365),
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db),
 ) -> list[TrendPoint]:
-    tenant_id = _tenant_id(db, identity)
     start_date = datetime.now(timezone.utc) - timedelta(days=days)
-    return _trend_rows(db, tenant_id, Patient, start_date)
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    return _trend_rows(db, Patient, start_date, tenant_id)
 
 
 @router.get("/report-generation-trend", response_model=list[TrendPoint])
 def report_generation_trend(
     days: int = Query(30, ge=1, le=365),
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db),
 ) -> list[TrendPoint]:
-    tenant_id = _tenant_id(db, identity)
     start_date = datetime.now(timezone.utc) - timedelta(days=days)
-    return _trend_rows(
-        db, tenant_id, DischargeSummary, start_date
-    )
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    return _trend_rows(db, DischargeSummary, start_date, tenant_id)
 
 
 @router.get("/recent-patients", response_model=list[RecentPatient])
 def recent_patients(
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db),
 ) -> list[RecentPatient]:
-    tenant_id = _tenant_id(db, identity)
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
     rows = db.execute(
         select(
             Patient.id,

@@ -1,13 +1,12 @@
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import Response as RawResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.authz import AuthenticatedUser, get_authenticated_user, require_tenant_membership, require_trusted_origin
+from app.core.authz import AuthenticatedUser, get_authenticated_user, get_tenant_db_for_path, require_trusted_origin
 from app.core.config import settings
-from app.db.dependencies import get_db
 from app.models import Encounter, UploadObject
 from app.schemas.auth import EncounterUploadResponse, UploadCreateRequest, UploadCreateResponse, UploadResponse
 from app.services.audit import record_event
@@ -25,9 +24,8 @@ def create_upload(
     response: Response,
     _origin: None = Depends(require_trusted_origin),
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db_for_path),
 ) -> UploadCreateResponse:
-    require_tenant_membership(db, identity, tenant_id)
     encounter = db.scalar(select(Encounter).where(
         Encounter.id == payload.encounter_id,
         Encounter.tenant_id == tenant_id,
@@ -77,9 +75,8 @@ async def upload_content(
     request: Request,
     _origin: None = Depends(require_trusted_origin),
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db_for_path),
 ) -> UploadResponse:
-    require_tenant_membership(db, identity, tenant_id)
     upload = db.scalar(select(UploadObject).where(UploadObject.id == upload_id, UploadObject.tenant_id == tenant_id))
     if upload is None:
         raise HTTPException(status_code=404, detail="Upload not found")
@@ -116,9 +113,8 @@ def list_encounter_uploads(
     tenant_id: UUID,
     encounter_id: UUID = Query(),
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db_for_path),
 ) -> list[EncounterUploadResponse]:
-    require_tenant_membership(db, identity, tenant_id)
     encounter = db.scalar(select(Encounter).where(
         Encounter.id == encounter_id,
         Encounter.tenant_id == tenant_id,
@@ -150,9 +146,8 @@ def complete_upload(
     request: Request,
     _origin: None = Depends(require_trusted_origin),
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db_for_path),
 ) -> UploadResponse:
-    require_tenant_membership(db, identity, tenant_id)
     upload = db.scalar(
         select(UploadObject).where(UploadObject.id == upload_id, UploadObject.tenant_id == tenant_id)
     )
@@ -193,9 +188,8 @@ def get_upload(
     tenant_id: UUID,
     upload_id: UUID,
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db_for_path),
 ) -> UploadResponse:
-    require_tenant_membership(db, identity, tenant_id)
     upload = db.scalar(
         select(UploadObject).where(UploadObject.id == upload_id, UploadObject.tenant_id == tenant_id)
     )
@@ -211,9 +205,8 @@ def download_upload(
     request: Request,
     response: Response,
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db_for_path),
 ) -> RawResponse:
-    require_tenant_membership(db, identity, tenant_id)
     upload = db.scalar(
         select(UploadObject).where(UploadObject.id == upload_id, UploadObject.tenant_id == tenant_id)
     )
@@ -246,9 +239,8 @@ def delete_upload(
     request: Request,
     _origin: None = Depends(require_trusted_origin),
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db_for_path),
 ) -> Response:
-    require_tenant_membership(db, identity, tenant_id)
     upload = db.scalar(select(UploadObject).where(UploadObject.id == upload_id, UploadObject.tenant_id == tenant_id))
     if upload is None:
         raise HTTPException(status_code=404, detail="Upload not found")

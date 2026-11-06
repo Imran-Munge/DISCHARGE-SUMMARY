@@ -4,6 +4,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.models import DischargeSummary, Encounter, UploadObject
 from app.services.ai.contracts import EncounterContext, SourceArtifact
+from app.services.ai.transcription_service import TranscriptionService
+from app.services.cloudinary_upload_storage import CloudinaryUploadStorage
+from app.services.storage import StorageUnavailable
 
 DOCUMENT_PREFIXES = (
     "application/pdf",
@@ -20,11 +23,24 @@ def _artifact_kind(content_type: str) -> str | None:
         return "document"
     return None
 
-def build_encounter_context(db: Session, *, tenant_id: UUID, encounter_id: UUID) -> EncounterContext:
+def build_encounter_context(
+    db: Session, *, tenant_id: UUID, encounter_id: UUID,
+    transcription_service: TranscriptionService | None = None,
+) -> EncounterContext:
     """Metadata-only context; tenant and encounter scope are mandatory.
 
-    Only clean uploads are included. Private file reads, extraction, OCR and
-    transcription are separate pipeline stages.
+    Only clean uploads are included. Clean audio uploads are optionally
+    transcribed via the injected TranscriptionService; transcription results
+    are appended to EncounterContext.transcripts. Private file reads,
+    extraction, OCR are separate pipeline stages.
+
+    Args:
+        db: SQLAlchemy session.
+        tenant_id: Tenant scope (mandatory).
+        encounter_id: Encounter scope (mandatory).
+        transcription_service: Optional transcription service for audio
+            uploads. When None, audio uploads are still listed as artifacts
+            but are not transcribed.
     """
     encounter = db.scalar(select(Encounter).where(
         Encounter.id == encounter_id, Encounter.tenant_id == tenant_id
@@ -43,7 +59,11 @@ def build_encounter_context(db: Session, *, tenant_id: UUID, encounter_id: UUID)
     ).order_by(UploadObject.created_at.asc())).all()
 
     artifacts = []
+    transcripts = []
     warnings = []
+    storage = None
+    storage_unavailable = False
+
     for upload in uploads:
         kind = _artifact_kind(upload.content_type)
         if kind is None:
@@ -57,6 +77,46 @@ def build_encounter_context(db: Session, *, tenant_id: UUID, encounter_id: UUID)
             status=upload.status,
             source_reference=f"upload:{upload.id}",
         ))
+
+        # Transcribe clean audio uploads when a transcription service is provided.
+        if kind == "audio" and transcription_service is not None and not storage_unavailable:
+            if storage is None:
+                try:
+                    storage = CloudinaryUploadStorage()
+                except StorageUnavailable:
+                    storage_unavailable = True
+                    warnings.append("Audio transcription unavailable: storage is not configured.")
+                    continue
+                except Exception:
+                    storage_unavailable = True
+                    warnings.append("Audio transcription unavailable: storage initialization failed.")
+                    continue
+            try:
+                body = storage.read_private_object(upload.storage_key, upload.content_type)
+            except StorageUnavailable:
+                warnings.append(f"Audio transcription skipped for upload {upload.id}: storage read unavailable.")
+                continue
+            except Exception:
+                warnings.append(f"Audio transcription skipped for upload {upload.id}: unable to read audio.")
+                continue
+
+            result = transcription_service.transcribe(
+                upload_id=upload.id,
+                filename=upload.original_filename or "Uploaded file",
+                content_type=upload.content_type,
+                body=body,
+            )
+
+            if result.status == "success" and result.text.strip():
+                transcripts.append(result.text)
+                if result.warnings:
+                    warnings.extend(result.warnings)
+            else:
+                if result.errors:
+                    warnings.extend(result.errors)
+                if result.warnings:
+                    warnings.extend(result.warnings)
+
     if not artifacts:
         warnings.append("No clean, supported encounter artifacts are available.")
 
@@ -65,5 +125,5 @@ def build_encounter_context(db: Session, *, tenant_id: UUID, encounter_id: UUID)
         encounter_number=encounter.encounter_number,
         template_type=summary.template_type if summary else "standard",
         clinical_notes=summary.clinical_notes if summary else None,
-        artifacts=artifacts, warnings=warnings,
+        artifacts=artifacts, transcripts=transcripts, warnings=warnings,
     )

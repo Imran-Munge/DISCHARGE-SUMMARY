@@ -3,34 +3,23 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Response, UploadFile, status
 from fastapi.responses import Response as RawResponse
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from app.core.authz import AuthenticatedUser, get_authenticated_user, require_trusted_origin
-from app.db.dependencies import get_db
-from app.models import Patient, Tenant, TenantMembership
+from app.core.authz import (
+    AuthenticatedUser,
+    get_authenticated_user,
+    get_tenant_db,
+    get_tenant_id_from_db,
+    require_trusted_origin,
+)
+from app.models import Patient
 from app.schemas.auth import PatientCreateRequest, PatientResponse
 from app.services.otp import InvalidPhoneNumber, normalize_phone
 from app.services.patient_photo_storage import CloudinaryPatientPhotoStorage, PATIENT_PHOTO_MAX_BYTES
 from app.services.storage import InvalidUpload, StorageUnavailable
 
 router = APIRouter(prefix="/v1/patients", tags=["patients"])
-
-
-def _tenant_for_user(db: Session, identity: AuthenticatedUser) -> UUID:
-    membership = db.scalar(
-        select(TenantMembership)
-        .join(Tenant, Tenant.id == TenantMembership.tenant_id)
-        .where(
-            TenantMembership.user_id == identity.user.id,
-            TenantMembership.status == "active",
-            Tenant.status == "active",
-        )
-        .order_by(TenantMembership.created_at.asc())
-    )
-    if membership is None:
-        raise HTTPException(status_code=403, detail="No active user workspace")
-    return membership.tenant_id
 
 
 def _response(patient: Patient) -> PatientResponse:
@@ -44,9 +33,9 @@ def _response(patient: Patient) -> PatientResponse:
 @router.get("", response_model=list[PatientResponse])
 def list_patients(
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db),
 ):
-    tenant_id = _tenant_for_user(db, identity)
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
     rows = db.scalars(
         select(Patient)
         .where(Patient.tenant_id == tenant_id)
@@ -60,9 +49,9 @@ def create_patient(
     payload: PatientCreateRequest,
     _origin: None = Depends(require_trusted_origin),
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db),
 ):
-    tenant_id = _tenant_for_user(db, identity)
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
     try:
         phone = normalize_phone(payload.phone)
     except InvalidPhoneNumber as exc:
@@ -85,20 +74,28 @@ def create_patient(
 def get_patient(
     patient_id: UUID,
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db),
 ):
-    tenant_id = _tenant_for_user(db, identity)
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
     patient = db.scalar(
-        select(Patient).where(Patient.id == patient_id, Patient.tenant_id == tenant_id)
+        select(Patient).where(
+            Patient.id == patient_id,
+            Patient.tenant_id == tenant_id,
+        )
     )
     if patient is None:
         raise HTTPException(status_code=404, detail="Patient not found")
     return _response(patient)
 
 
-def _tenant_patient(db: Session, identity: AuthenticatedUser, patient_id: UUID) -> Patient:
-    tenant_id = _tenant_for_user(db, identity)
-    patient = db.scalar(select(Patient).where(Patient.id == patient_id, Patient.tenant_id == tenant_id))
+def _tenant_patient(db: Session, patient_id: UUID, identity: AuthenticatedUser) -> Patient:
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    patient = db.scalar(
+        select(Patient).where(
+            Patient.id == patient_id,
+            Patient.tenant_id == tenant_id,
+        )
+    )
     if patient is None:
         raise HTTPException(status_code=404, detail="Patient not found")
     return patient
@@ -110,9 +107,9 @@ async def upload_patient_photo(
     photo: UploadFile = File(...),
     _origin: None = Depends(require_trusted_origin),
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db),
 ):
-    patient = _tenant_patient(db, identity, patient_id)
+    patient = _tenant_patient(db, patient_id, identity)
     content_type = (photo.content_type or "").lower().split(";", 1)[0].strip()
     if content_type not in {"image/jpeg", "image/png", "image/webp"}:
         raise HTTPException(status_code=422, detail="Use a JPEG, PNG, or WebP image")
@@ -143,10 +140,10 @@ async def upload_patient_photo(
 def get_patient_photo(
     patient_id: UUID,
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db),
     if_none_match: str | None = Header(default=None, alias="If-None-Match"),
 ):
-    patient = _tenant_patient(db, identity, patient_id)
+    patient = _tenant_patient(db, patient_id, identity)
     if not patient.photo_asset_id:
         raise HTTPException(status_code=404, detail="Patient photo not found")
 
@@ -157,11 +154,15 @@ def get_patient_photo(
         "Vary": "Cookie",
         "X-Content-Type-Options": "nosniff",
     }
-    if if_none_match and any(
-        value.strip() in {etag, "*", f"W/{etag}"}
-        for value in if_none_match.split(",")
-    ):
-        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+    if if_none_match:
+        if_none_match_str = (
+            if_none_match if isinstance(if_none_match, str) else str(if_none_match)
+        )
+        if any(
+            value.strip() in {etag, "*", f"W/{etag}"}
+            for value in if_none_match_str.split(",")
+        ):
+            return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
 
     try:
         body, content_type = CloudinaryPatientPhotoStorage().read_private_object(patient.photo_asset_id)
@@ -177,9 +178,9 @@ def delete_patient_photo(
     patient_id: UUID,
     _origin: None = Depends(require_trusted_origin),
     identity: AuthenticatedUser = Depends(get_authenticated_user),
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_tenant_db),
 ):
-    patient = _tenant_patient(db, identity, patient_id)
+    patient = _tenant_patient(db, patient_id, identity)
     if not patient.photo_asset_id:
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     try:

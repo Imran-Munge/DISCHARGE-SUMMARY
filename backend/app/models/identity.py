@@ -382,3 +382,438 @@ class DischargeSummary(UUIDPrimaryKey, Timestamped, Base):
     created_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     updated_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     encounter: Mapped[Encounter] = relationship(back_populates="summary")
+
+
+# ---------------------------------------------------------------------------
+# Document extraction and OCR
+# ---------------------------------------------------------------------------
+
+
+class DocumentExtraction(UUIDPrimaryKey, Timestamped, Base):
+    """Result of extracting text from a single uploaded document."""
+
+    __tablename__ = "document_extractions"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('success', 'empty', 'corrupted', 'unsupported', 'error')",
+            name="ck_document_extractions_status",
+        ),
+        Index("ix_document_extractions_upload", "upload_id"),
+        Index("ix_document_extractions_tenant_created", "tenant_id", "created_at"),
+        ForeignKeyConstraint(
+            ["upload_id"],
+            ["upload_objects.id"],
+            name="fk_document_extractions_upload_tenant",
+            ondelete="CASCADE",
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    upload_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    page_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    full_text: Mapped[str | None] = mapped_column(Text)
+    warnings: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
+    errors: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
+    ocr_applied_pages: Mapped[list[int] | None] = mapped_column(JSONValue, nullable=True)
+
+    pages: Mapped[list["ExtractionPage"]] = relationship(
+        back_populates="extraction", cascade="all, delete-orphan"
+    )
+
+
+class ExtractionPage(UUIDPrimaryKey, Timestamped, Base):
+    """Single page-level extraction result within a document extraction."""
+
+    __tablename__ = "extraction_pages"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["extraction_id"],
+            ["document_extractions.id"],
+            name="fk_extraction_pages_extraction",
+            ondelete="CASCADE",
+        ),
+        Index("ix_extraction_pages_extraction_page", "extraction_id", "page_number"),
+    )
+
+    extraction_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    page_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    text: Mapped[str] = mapped_column(Text, default="", server_default="")
+    source_reference: Mapped[str] = mapped_column(String(255), nullable=False)
+    ocr_applied: Mapped[bool] = mapped_column(default=False, nullable=False, server_default="false")
+
+    extraction: Mapped[DocumentExtraction] = relationship(back_populates="pages")
+
+
+# ---------------------------------------------------------------------------
+# Audio transcription
+# ---------------------------------------------------------------------------
+
+
+class AudioTranscription(UUIDPrimaryKey, Timestamped, Base):
+    """Result of transcribing a single uploaded audio file."""
+
+    __tablename__ = "audio_transcriptions"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('success', 'empty', 'unsupported', 'error', 'timeout')",
+            name="ck_audio_transcriptions_status",
+        ),
+        Index("ix_audio_transcriptions_upload", "upload_id"),
+        Index("ix_audio_transcriptions_tenant_created", "tenant_id", "created_at"),
+        ForeignKeyConstraint(
+            ["upload_id"],
+            ["upload_objects.id"],
+            name="fk_audio_transcriptions_upload_tenant",
+            ondelete="CASCADE",
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    upload_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    text: Mapped[str] = mapped_column(Text, default="", server_default="")
+    language: Mapped[str | None] = mapped_column(String(16))
+    duration_seconds: Mapped[float | None] = mapped_column(Integer)
+    confidence: Mapped[float | None] = mapped_column(Integer)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str | None] = mapped_column(String(128))
+    warnings: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
+    errors: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
+
+    segments: Mapped[list["TranscriptionSegment"]] = relationship(
+        back_populates="transcription", cascade="all, delete-orphan"
+    )
+
+
+class TranscriptionSegment(UUIDPrimaryKey, Timestamped, Base):
+    """Single timestamped segment within an audio transcription."""
+
+    __tablename__ = "transcription_segments"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["transcription_id"],
+            ["audio_transcriptions.id"],
+            name="fk_transcription_segments_transcription",
+            ondelete="CASCADE",
+        ),
+        Index("ix_transcription_segments_transcription_start", "transcription_id", "start_time"),
+    )
+
+    transcription_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    start_time: Mapped[float] = mapped_column(Integer, nullable=False)
+    end_time: Mapped[float] = mapped_column(Integer, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    confidence: Mapped[float | None] = mapped_column(Integer)
+
+    transcription: Mapped[AudioTranscription] = relationship(back_populates="segments")
+
+
+# ---------------------------------------------------------------------------
+# Clinical normalization
+# ---------------------------------------------------------------------------
+
+
+class NormalizationRun(UUIDPrimaryKey, Timestamped, Base):
+    """Result of normalizing clinical information from an encounter context."""
+
+    __tablename__ = "normalization_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('success', 'partial', 'empty', 'error')",
+            name="ck_normalization_runs_status",
+        ),
+        Index("ix_normalization_runs_encounter", "encounter_id"),
+        Index("ix_normalization_runs_tenant_created", "tenant_id", "created_at"),
+        ForeignKeyConstraint(
+            ["tenant_id", "encounter_id"],
+            ["encounters.tenant_id", "encounters.id"],
+            name="fk_normalization_runs_encounter_tenant",
+            ondelete="CASCADE",
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    encounter_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    normalized_data: Mapped[dict[str, Any] | None] = mapped_column(JSONValue, nullable=True)
+    missing_fields: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
+    conflicting_fields: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
+    source_references: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
+    warnings: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
+    errors: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str | None] = mapped_column(String(128))
+
+
+# ---------------------------------------------------------------------------
+# Discharge-summary generation
+# ---------------------------------------------------------------------------
+
+
+class GenerationRun(UUIDPrimaryKey, Timestamped, Base):
+    """Result of generating a structured discharge-summary draft."""
+
+    __tablename__ = "generation_runs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('success', 'partial', 'empty', 'error')",
+            name="ck_generation_runs_status",
+        ),
+        Index("ix_generation_runs_encounter", "encounter_id"),
+        Index("ix_generation_runs_tenant_created", "tenant_id", "created_at"),
+        ForeignKeyConstraint(
+            ["tenant_id", "encounter_id"],
+            ["encounters.tenant_id", "encounters.id"],
+            name="fk_generation_runs_encounter_tenant",
+            ondelete="CASCADE",
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    encounter_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    draft_sections: Mapped[dict[str, Any] | None] = mapped_column(JSONValue, nullable=True)
+    global_warnings: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
+    input_artifact_ids: Mapped[list[UUID] | None] = mapped_column(JSONValue, nullable=True)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str | None] = mapped_column(String(128))
+
+    sections: Mapped[list["DraftSection"]] = relationship(
+        back_populates="generation", cascade="all, delete-orphan"
+    )
+    versions: Mapped[list["DraftVersion"]] = relationship(
+        back_populates="generation", cascade="all, delete-orphan"
+    )
+
+
+class DraftSection(UUIDPrimaryKey, Timestamped, Base):
+    """Single structured section within a generation run."""
+
+    __tablename__ = "draft_sections"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["generation_id"],
+            ["generation_runs.id"],
+            name="fk_draft_sections_generation",
+            ondelete="CASCADE",
+        ),
+        Index("ix_draft_sections_generation_section", "generation_id", "section_key"),
+    )
+
+    generation_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    section_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    text: Mapped[str] = mapped_column(Text, default="", server_default="")
+    source_references: Mapped[list[str]] = mapped_column(JSONValue, nullable=False, default=list, server_default="[]")
+    missing_information: Mapped[list[str]] = mapped_column(JSONValue, nullable=False, default=list, server_default="[]")
+    conflicts: Mapped[list[str]] = mapped_column(JSONValue, nullable=False, default=list, server_default="[]")
+
+    generation: Mapped[GenerationRun] = relationship(back_populates="sections")
+
+
+class DraftVersion(UUIDPrimaryKey, Timestamped, Base):
+    """Immutable snapshot of a discharge summary version.
+
+    Approved versions are never modified; corrections create a new version.
+    """
+
+    __tablename__ = "draft_versions"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('draft', 'in_review', 'approved', 'superseded')",
+            name="ck_draft_versions_status",
+        ),
+        Index("ix_draft_versions_generation", "generation_id"),
+        Index("ix_draft_versions_encounter_status", "encounter_id", "status"),
+        ForeignKeyConstraint(
+            ["tenant_id", "encounter_id"],
+            ["encounters.tenant_id", "encounters.id"],
+            name="fk_draft_versions_encounter_tenant",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["generation_id"],
+            ["generation_runs.id"],
+            name="fk_draft_versions_generation",
+            ondelete="CASCADE",
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    encounter_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    generation_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    version_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft", server_default="draft")
+    content: Mapped[dict[str, Any]] = mapped_column(JSONValue, nullable=False, default=dict, server_default="{}")
+    source_references: Mapped[list[str]] = mapped_column(JSONValue, nullable=False, default=list, server_default="[]")
+    approved_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_comments: Mapped[str | None] = mapped_column(Text)
+
+    generation: Mapped[GenerationRun] = relationship(back_populates="versions")
+
+
+# ---------------------------------------------------------------------------
+# Clinical validation
+# ---------------------------------------------------------------------------
+
+
+class ValidationResult(UUIDPrimaryKey, Timestamped, Base):
+    """Result of validating a discharge-summary draft before clinician review."""
+
+    __tablename__ = "validation_results"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('valid', 'info_only', 'warnings', 'errors', 'critical')",
+            name="ck_validation_results_status",
+        ),
+        Index("ix_validation_results_encounter", "encounter_id"),
+        Index("ix_validation_results_tenant_created", "tenant_id", "created_at"),
+        ForeignKeyConstraint(
+            ["tenant_id", "encounter_id"],
+            ["encounters.tenant_id", "encounters.id"],
+            name="fk_validation_results_encounter_tenant",
+            ondelete="CASCADE",
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    encounter_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    generation_run_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("generation_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    can_proceed_to_review: Mapped[bool] = mapped_column(default=False, nullable=False, server_default="false")
+    summary: Mapped[str | None] = mapped_column(Text)
+    issues: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONValue, nullable=True)
+
+    issues_detail: Mapped[list["ValidationIssue"]] = relationship(
+        back_populates="validation_result", cascade="all, delete-orphan"
+    )
+
+
+class ValidationIssue(UUIDPrimaryKey, Timestamped, Base):
+    """Single validation issue found during draft validation."""
+
+    __tablename__ = "validation_issues"
+    __table_args__ = (
+        CheckConstraint(
+            "severity IN ('info', 'warning', 'error', 'critical')",
+            name="ck_validation_issues_severity",
+        ),
+        ForeignKeyConstraint(
+            ["validation_result_id"],
+            ["validation_results.id"],
+            name="fk_validation_issues_result",
+            ondelete="CASCADE",
+        ),
+        Index("ix_validation_issues_result_severity", "validation_result_id", "severity"),
+    )
+
+    validation_result_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)
+    field: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    source_references: Mapped[list[str]] = mapped_column(JSONValue, nullable=False, default=list, server_default="[]")
+    section: Mapped[str | None] = mapped_column(String(64))
+
+    validation_result: Mapped[ValidationResult] = relationship(back_populates="issues_detail")
+
+
+# ---------------------------------------------------------------------------
+# Doctor review and approval
+# ---------------------------------------------------------------------------
+
+
+class DoctorReview(UUIDPrimaryKey, Timestamped, Base):
+    """Record of a doctor's review and approval/rejection decision."""
+
+    __tablename__ = "doctor_reviews"
+    __table_args__ = (
+        CheckConstraint(
+            "decision IN ('approved', 'rejected', 'requested_changes')",
+            name="ck_doctor_reviews_decision",
+        ),
+        Index("ix_doctor_reviews_encounter", "encounter_id"),
+        Index("ix_doctor_reviews_reviewer", "reviewer_user_id"),
+        Index("ix_doctor_reviews_decision", "decision"),
+        ForeignKeyConstraint(
+            ["tenant_id", "encounter_id"],
+            ["encounters.tenant_id", "encounters.id"],
+            name="fk_doctor_reviews_encounter_tenant",
+            ondelete="CASCADE",
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    encounter_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    draft_version_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("draft_versions.id", ondelete="RESTRICT"), nullable=False
+    )
+    reviewer_user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    decision: Mapped[str] = mapped_column(String(24), nullable=False)
+    comments: Mapped[str | None] = mapped_column(Text)
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    draft_version: Mapped[DraftVersion] = relationship()
+
+
+# ---------------------------------------------------------------------------
+# Processing operations
+# ---------------------------------------------------------------------------
+
+
+class ProcessingJob(UUIDPrimaryKey, Timestamped, Base):
+    """Generic tracker for background processing jobs (extraction, OCR, transcription, etc.)."""
+
+    __tablename__ = "processing_jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
+            name="ck_processing_jobs_status",
+        ),
+        CheckConstraint("retry_count >= 0", name="ck_processing_jobs_retry_count"),
+        Index("ix_processing_jobs_status_created", "status", "created_at"),
+        Index("ix_processing_jobs_type_status", "job_type", "status"),
+        Index("ix_processing_jobs_tenant", "tenant_id"),
+        ForeignKeyConstraint(
+            ["tenant_id"],
+            ["tenants.id"],
+            name="fk_processing_jobs_tenant",
+            ondelete="CASCADE",
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True
+    )
+    job_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="queued", server_default="queued")
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    max_retries: Mapped[int] = mapped_column(Integer, nullable=False, default=3, server_default="3")
+    failure_details: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+

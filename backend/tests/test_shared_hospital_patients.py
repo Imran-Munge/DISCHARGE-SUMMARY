@@ -56,6 +56,9 @@ class SharedHospitalPatientTests(unittest.TestCase):
             db.add(patient)
             db.commit()
 
+            # Set tenant context for application-level filtering (mirrors WorkspaceHeader dependency)
+            db.info["tenant_id"] = tenant.id
+
             self.assertEqual([item.id for item in list_patients(self.identity(colleague), db)], [patient.id])
             self.assertEqual(get_patient(patient.id, self.identity(colleague), db).id, patient.id)
 
@@ -77,6 +80,8 @@ class SharedHospitalPatientTests(unittest.TestCase):
             db.add(patient)
             db.commit()
 
+            # Outsider is in Hospital Two, trying to access Hospital One's patient
+            db.info["tenant_id"] = second.id
             self.assertEqual(list_patients(self.identity(outsider), db), [])
             with self.assertRaises(HTTPException) as caught:
                 get_patient(patient.id, self.identity(outsider), db)

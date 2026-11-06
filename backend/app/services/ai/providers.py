@@ -1,11 +1,27 @@
 from __future__ import annotations
 from abc import ABC, abstractmethod
 from app.services.ai.contracts import EncounterContext, GenerationResult, StructuredDischargeDraft
+from app.services.ai.transcription_contracts import ProviderTranscriptionResult
+
 
 class AudioTranscriptionProvider(ABC):
-    """Future audio-to-text boundary; implementation must document privacy/retention."""
+    """Provider boundary for audio-to-text transcription.
+
+    Implementations must document privacy, retention, and any external API usage.
+    """
+
     @abstractmethod
-    def transcribe(self, audio_bytes: bytes, content_type: str) -> str:
+    def transcribe(self, audio_bytes: bytes, content_type: str) -> ProviderTranscriptionResult:
+        """Transcribe audio bytes into text with optional timestamps and language.
+
+        Args:
+            audio_bytes: Raw audio file bytes.
+            content_type: MIME type of the audio (e.g. "audio/wav", "audio/mpeg").
+
+        Returns:
+            ProviderTranscriptionResult with recognized text, segments, language,
+            and any provider-specific warnings.
+        """
         raise NotImplementedError
 
 class DischargeSummaryProvider(ABC):
