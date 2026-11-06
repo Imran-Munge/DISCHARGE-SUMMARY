@@ -24,43 +24,56 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [agreeTerms, setAgreeTerms] = useState(false);
+  const [googleReady, setGoogleReady] = useState(false);
   const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
   const googleButtonRef = useRef<HTMLDivElement>(null);
+  const authAttemptRef = useRef(0);
 
   async function initializeGoogleSignIn() {
+    const attempt = authAttemptRef.current;
     const google = (window as Window & { google?: GoogleIdentityServices }).google;
     const button = googleButtonRef.current;
     if (!googleClientId || !google?.accounts?.id || !button) return;
     try {
       const challenge = await authApi.googleChallenge();
+      if (attempt !== authAttemptRef.current) return;
       google.accounts.id.initialize({
         client_id: googleClientId, nonce: challenge.nonce, auto_select: false,
         context: "signin", cancel_on_tap_outside: false,
         callback: async ({ credential }) => {
+          if (attempt !== authAttemptRef.current) return;
           if (!credential) { setNotice("Google did not return a sign-in credential."); return; }
           setBusy(true); setNotice("");
           try {
             const result = await authApi.googleLogin(credential, challenge.challenge_id, challenge.state);
+            if (attempt !== authAttemptRef.current) return;
             if (!result.user?.is_platform_admin) throw new Error("This Google account is not the configured platform owner.");
             window.location.assign("/admin");
           } catch (error) {
-            setNotice(error instanceof Error ? error.message : "Google sign-in failed.");
-          } finally { setBusy(false); }
+            if (attempt === authAttemptRef.current) setNotice(error instanceof Error ? error.message : "Google sign-in failed.");
+          } finally {
+            if (attempt === authAttemptRef.current) setBusy(false);
+          }
         },
-        error_callback: () => setNotice("Google sign-in was not completed."),
+        error_callback: () => {
+          if (attempt === authAttemptRef.current) setNotice("Google sign-in was not completed.");
+        },
       });
       button.replaceChildren();
       google.accounts.id.renderButton(button, { type: "standard", theme: "outline", size: "large", shape: "rectangular", text: "continue_with", width: Math.min(button.clientWidth || 360, 400) });
-    } catch (error) { setNotice(error instanceof Error ? error.message : "Google sign-in is unavailable."); }
+    } catch (error) {
+      if (attempt === authAttemptRef.current) setNotice(error instanceof Error ? error.message : "Google sign-in is unavailable.");
+    }
   }
 
   useEffect(() => {
-    if (choice === "admin") void initializeGoogleSignIn();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [choice]);
+    if (choice === "admin" && googleReady) void initializeGoogleSignIn();
+  }, [choice, googleReady]);
 
   async function signIn(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setNotice("");
+    event.preventDefault();
+    const attempt = authAttemptRef.current;
+    setBusy(true); setNotice("");
     if (!agreeTerms) {
       setNotice("Please accept the Terms & Conditions and Privacy Policy before signing in.");
       setBusy(false);
@@ -68,15 +81,20 @@ export default function LoginPage() {
     }
     try {
       await authApi.passwordLogin(username.trim(), password);
+      if (attempt !== authAttemptRef.current) return;
       setPassword("");
       setUsername("");
       window.location.assign("/dashboard");
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Username or password is incorrect.");
-    } finally { setBusy(false); }
+      if (attempt === authAttemptRef.current) setNotice(error instanceof Error ? error.message : "Username or password is incorrect.");
+    } finally {
+      if (attempt === authAttemptRef.current) setBusy(false);
+    }
   }
 
   function switchRole(nextChoice: "admin" | "user") {
+    authAttemptRef.current += 1;
+    setBusy(false);
     setChoice(nextChoice);
     setUsername("");
     setPassword("");
@@ -87,7 +105,7 @@ export default function LoginPage() {
 
   return (
     <main className="ds-login-page">
-      {googleClientId && <Script src="https://accounts.google.com/gsi/client" strategy="afterInteractive" onLoad={() => void initializeGoogleSignIn()} onError={() => setNotice("Google sign-in could not load.")} />}
+      {googleClientId && <Script src="https://accounts.google.com/gsi/client" strategy="afterInteractive" onLoad={() => setGoogleReady(true)} onError={() => setNotice("Google sign-in could not load.")} />}
       <header className="ds-login-header">
         <Link className="brand auth-brand" href="/" aria-label="Discharge Summary home">
           <span className="brand-mark"><span/><span/><span/><span/></span>
@@ -129,10 +147,6 @@ export default function LoginPage() {
 
           {choice === "admin" ? (
             <div className="ds-auth-content ds-admin-auth">
-              <p className="ds-admin-intro">
-                <strong>Platform administrator</strong>
-                <span>Continue with your authorised Google account.</span>
-              </p>
               <div ref={googleButtonRef} className="auth-google auth-google-button ds-google-button" aria-label="Continue with Google">
                 {!googleClientId && <span>Google sign-in is not configured</span>}
               </div>
