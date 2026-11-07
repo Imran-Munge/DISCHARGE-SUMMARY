@@ -48,7 +48,7 @@ def upgrade() -> None:
             ['draft_version_id'],
             ['draft_versions.id'],
             name='fk_generated_pdfs_draft_version',
-            ondelete='CASCADE',
+            ondelete='RESTRICT',
         ),
         sa.PrimaryKeyConstraint('id'),
     )

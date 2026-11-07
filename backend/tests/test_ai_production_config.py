@@ -20,6 +20,7 @@ from app.services.ai.dependencies import (
     get_normalization_service,
     get_transcription_service,
 )
+from app.services.ai.mock_transcription_provider import MockTranscriptionProvider
 
 
 def _set_env(**kwargs) -> None:

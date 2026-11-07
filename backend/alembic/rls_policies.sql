@@ -53,6 +53,7 @@ ALTER TABLE hospital_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tenant_memberships ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tenant_invitations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE upload_objects ENABLE ROW LEVEL SECURITY;
+ALTER TABLE upload_scan_jobs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE audit_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE patients ENABLE ROW LEVEL SECURITY;
 ALTER TABLE encounters ENABLE ROW LEVEL SECURITY;
@@ -124,6 +125,39 @@ CREATE POLICY upload_objects_tenant_isolation ON upload_objects
         current_setting('myapp.is_platform_admin', true) = 'true'
         OR current_setting('myapp.tenant_id', true)::uuid = tenant_id
     );
+
+-- The dedicated NO BYPASSRLS worker may inspect only quarantined upload
+-- metadata. Its database grants restrict it to the scanner-required columns.
+DROP POLICY IF EXISTS upload_objects_scan_worker_select ON upload_objects;
+CREATE POLICY upload_objects_scan_worker_select ON upload_objects
+    FOR SELECT
+    USING (current_user = 'upload_scan_worker' AND status = 'quarantined');
+
+DROP POLICY IF EXISTS upload_objects_scan_worker_update ON upload_objects;
+CREATE POLICY upload_objects_scan_worker_update ON upload_objects
+    FOR UPDATE
+    USING (current_user = 'upload_scan_worker' AND status = 'quarantined')
+    WITH CHECK (current_user = 'upload_scan_worker' AND status IN ('clean', 'rejected'));
+
+-- Scan job access is tenant-scoped for application requests. The worker role
+-- has access only to this queue plus scanner metadata and restricted audit inserts.
+DROP POLICY IF EXISTS upload_scan_jobs_tenant_isolation ON upload_scan_jobs;
+CREATE POLICY upload_scan_jobs_tenant_isolation ON upload_scan_jobs
+    FOR ALL
+    USING (
+        current_setting('myapp.is_platform_admin', true) = 'true'
+        OR current_setting('myapp.tenant_id', true) = tenant_id::text
+    )
+    WITH CHECK (
+        current_setting('myapp.is_platform_admin', true) = 'true'
+        OR current_setting('myapp.tenant_id', true) = tenant_id::text
+    );
+
+DROP POLICY IF EXISTS upload_scan_jobs_worker_access ON upload_scan_jobs;
+CREATE POLICY upload_scan_jobs_worker_access ON upload_scan_jobs
+    FOR ALL
+    USING (current_user = 'upload_scan_worker')
+    WITH CHECK (current_user = 'upload_scan_worker');
 
 -- audit_events: tenant users see only their tenant's events; platform admins see all.
 --   tenant_id IS NULL rows are system/bootstrap events and are NOT visible to
@@ -392,6 +426,35 @@ CREATE POLICY audit_events_insert_tenant ON audit_events
         (tenant_id IS NULL AND current_setting('myapp.tenant_id', true) IS NULL)
         OR current_setting('myapp.tenant_id', true)::uuid = tenant_id
         OR current_setting('myapp.is_platform_admin', true) = 'true'
+    );
+
+DROP POLICY IF EXISTS audit_events_scan_worker_insert ON audit_events;
+CREATE POLICY audit_events_scan_worker_insert ON audit_events
+    FOR INSERT
+    WITH CHECK (
+        current_user = 'upload_scan_worker'
+        AND tenant_id IS NOT NULL
+        AND actor_user_id IS NULL
+        AND actor_type = 'system'
+        AND resource_type = 'upload'
+        AND action IN (
+            'upload.scan_queued', 'upload.scan_started', 'upload.scan_retry',
+            'upload.scan_requeued', 'upload.scan_job_failed', 'upload.malware_scan'
+        )
+    );
+
+DROP POLICY IF EXISTS audit_events_scan_worker_select ON audit_events;
+CREATE POLICY audit_events_scan_worker_select ON audit_events
+    FOR SELECT
+    USING (
+        current_user = 'upload_scan_worker'
+        AND actor_type = 'system'
+        AND actor_user_id IS NULL
+        AND resource_type = 'upload'
+        AND action IN (
+            'upload.scan_queued', 'upload.scan_started', 'upload.scan_retry',
+            'upload.scan_requeued', 'upload.scan_job_failed', 'upload.malware_scan'
+        )
     );
 
 -- ---------------------------------------------------------------------------

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import io
+import os
+import shutil
 import unittest
 from uuid import uuid4
 
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DictionaryObject, NameObject, StreamObject
 from docx import Document
+from PIL import Image, ImageDraw, ImageFont
 
 from app.services.ai.document_extractor import DocumentExtractorService
 from app.services.ai.extraction_contracts import DocumentExtractionResult, ExtractionStatus
@@ -557,6 +560,29 @@ class TestTesseractOcrServiceAvailability(unittest.TestCase):
             self.assertFalse(result.success)
             self.assertIsNotNone(result.error)
             self.assertIn("tesseract", result.error.lower())
+
+
+@unittest.skipUnless(shutil.which("tesseract") and shutil.which("pdftoppm"), "Tesseract and Poppler are required")
+class TestConfiguredTesseractPdfFallback(unittest.TestCase):
+    def test_scanned_pdf_uses_configured_tesseract_fallback(self):
+        from app.services.ai.dependencies import get_document_extractor
+
+        image = Image.new("RGB", (1700, 420), "white")
+        draw = ImageDraw.Draw(image)
+        font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        font = ImageFont.truetype(font_path, 62) if os.path.exists(font_path) else ImageFont.load_default()
+        draw.text((60, 145), "SYNTHETIC CLINICAL REPORT", fill="black", font=font)
+        image_pdf = io.BytesIO()
+        image.save(image_pdf, format="PDF", resolution=150)
+
+        result = get_document_extractor().extract(
+            upload_id=uuid4(), filename="synthetic-scan.pdf",
+            content_type="application/pdf", body=image_pdf.getvalue(),
+        )
+
+        self.assertEqual(result.status, "success")
+        self.assertTrue(result.pages[0].ocr_applied)
+        self.assertIn("SYNTHETIC CLINICAL REPORT", result.full_text.upper())
 
 
 if __name__ == "__main__":

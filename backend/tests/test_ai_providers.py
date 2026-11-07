@@ -231,7 +231,7 @@ def test_anthropic_normalization_malformed_json():
 
     assert result.status == "error"
     assert len(result.errors) > 0
-    assert "no JSON object" in result.errors[0]
+    assert "Anthropic clinical normalization failed" in result.errors[0]
 
 
 def test_anthropic_normalization_missing_api_key():
@@ -295,7 +295,7 @@ def test_anthropic_generation_successful():
 
 
 def test_anthropic_generation_malformed_json():
-    """Malformed JSON from the generation provider returns an error draft."""
+    """Malformed JSON from the generation provider raises instead of returning fake draft content."""
     provider = AnthropicGenerationProvider(api_key="test-anthropic-key")
 
     norm_data = NormalizedClinicalData(encounter_id=uuid4())
@@ -317,11 +317,8 @@ def test_anthropic_generation_malformed_json():
 
     with provider._client as client:
         client._transport = _mock_transport(response_json)
-        result = provider.generate(norm_result)
-
-    assert result.draft.status == "draft"
-    assert len(result.draft.global_warnings) > 0
-    assert "Generation failed" in result.draft.global_warnings[0]
+        with pytest.raises(ProviderError, match="summary generation failed"):
+            provider.generate(norm_result)
 
 
 def test_anthropic_generation_missing_api_key():
@@ -404,8 +401,11 @@ def test_gemini_normalization_successful():
 
     context = _make_encounter_context()
 
-    upload_id = uuid4()
+    upload_id = context.artifacts[0].upload_id
     page_ref = f"upload:{upload_id}#page:1"
+    context.document_page_sources = {
+        upload_id: [(page_ref, "Synthetic page contains DOB 01/15/1980 and diagnosis Pneumonia.")]
+    }
 
     response_json = {
         "candidates": [
@@ -479,10 +479,12 @@ def test_gemini_normalization_successful():
 
         provider = GeminiNormalizationProvider(api_key="test-gemini-key")
         result = provider.normalize(context)
+        request_contents = mock_client.models.generate_content.call_args.kwargs["contents"]
+        assert "Synthetic page contains DOB" in str(request_contents)
 
     assert result.status == "partial"
     assert result.provider == "gemini"
-    assert result.model == "gemini-2.5-flash"
+    assert result.model == "gemini-3.5-flash"
     assert result.data.encounter_id == context.encounter_id
     assert result.data.patient_demographics.date_of_birth.status == "present"
     assert result.data.patient_demographics.date_of_birth.selected_value == "01/15/1980"
@@ -585,7 +587,7 @@ def test_gemini_generation_successful():
         result = provider.generate(norm_result)
 
     assert result.provider == "gemini"
-    assert result.model == "gemini-2.5-flash"
+    assert result.model == "gemini-3.5-flash"
     assert result.draft.status == "draft"
     assert result.draft.requires_clinician_review is True
     assert "patient_and_encounter_details" in result.draft.sections
@@ -595,7 +597,7 @@ def test_gemini_generation_successful():
 
 
 def test_gemini_generation_malformed_json():
-    """Malformed JSON from Gemini returns an error draft."""
+    """Malformed JSON from Gemini raises instead of returning fake draft content."""
     from app.services.ai.providers_real import GeminiGenerationProvider
 
     provider = GeminiGenerationProvider(api_key="test-gemini-key")
@@ -633,11 +635,8 @@ def test_gemini_generation_malformed_json():
         mock_response.text = response_json["candidates"][0]["content"]["parts"][0]["text"]
 
         provider = GeminiGenerationProvider(api_key="test-gemini-key")
-        result = provider.generate(norm_result)
-
-    assert result.draft.status == "draft"
-    assert len(result.draft.global_warnings) > 0
-    assert "Generation failed" in result.draft.global_warnings[0]
+        with pytest.raises(ProviderError, match="summary generation failed"):
+            provider.generate(norm_result)
 
 
 def test_gemini_generation_missing_api_key():
@@ -799,3 +798,115 @@ def test_independent_provider_selection() -> None:
 
     assert isinstance(normalization_service, MockNormalizationService)
 
+
+
+def test_production_gemini_normalization_with_google_key() -> None:
+    """Gemini normalization works with only AI_GOOGLE_API_KEY."""
+    _reset_env()
+    setattr(settings, "APP_ENV", "production")
+    setattr(settings, "AI_NORMALIZATION_PROVIDER", "gemini")
+    setattr(settings, "AI_GOOGLE_API_KEY", "AI-test-key-1234567890abcdef")
+    # AI_ANTHROPIC_API_KEY and AI_OPENAI_API_KEY remain empty
+
+    svc = get_normalization_service()
+    from app.services.ai.providers_real import GeminiNormalizationProvider
+
+    assert isinstance(svc, GeminiNormalizationProvider)
+
+
+def test_production_gemini_generation_with_google_key() -> None:
+    """Gemini generation works with only AI_GOOGLE_API_KEY."""
+    _reset_env()
+    setattr(settings, "APP_ENV", "production")
+    setattr(settings, "AI_GENERATION_PROVIDER", "gemini")
+    setattr(settings, "AI_GOOGLE_API_KEY", "AI-test-key-1234567890abcdef")
+
+    svc = get_generation_service()
+    from app.services.ai.providers_real import GeminiGenerationProvider
+
+    assert isinstance(svc, GeminiGenerationProvider)
+
+
+def test_production_anthropic_without_key_raises() -> None:
+    """Anthropic provider without AI_ANTHROPIC_API_KEY raises ValueError."""
+    _reset_env()
+    setattr(settings, "APP_ENV", "production")
+    setattr(settings, "AI_NORMALIZATION_PROVIDER", "anthropic")
+    # AI_ANTHROPIC_API_KEY remains ""
+
+    with pytest.raises(ValueError, match="API key is not set"):
+        get_normalization_service()
+
+
+def test_production_openai_without_key_raises() -> None:
+    """OpenAI transcription without AI_OPENAI_API_KEY raises ValueError."""
+    _reset_env()
+    setattr(settings, "APP_ENV", "production")
+    setattr(settings, "AI_TRANSCRIPTION_PROVIDER", "openai")
+    # AI_OPENAI_API_KEY remains ""
+
+    with pytest.raises(ValueError, match="API key is not set"):
+        get_transcription_service()
+
+
+def test_production_gemini_without_key_raises() -> None:
+    """Gemini without AI_GOOGLE_API_KEY raises ValueError."""
+    _reset_env()
+    setattr(settings, "APP_ENV", "production")
+    setattr(settings, "AI_GENERATION_PROVIDER", "gemini")
+    # AI_GOOGLE_API_KEY remains ""
+
+    with pytest.raises(ValueError, match="API key is not set"):
+        get_generation_service()
+
+
+def test_development_with_flag_gemini_with_key() -> None:
+    """Development with AI_ENABLE_REAL_PROVIDERS=True and Gemini works."""
+    _reset_env()
+    setattr(settings, "APP_ENV", "development")
+    setattr(settings, "AI_ENABLE_REAL_PROVIDERS", True)
+    setattr(settings, "AI_GENERATION_PROVIDER", "gemini")
+    setattr(settings, "AI_GOOGLE_API_KEY", "AI-test-key-1234567890abcdef")
+
+    svc = get_generation_service()
+    from app.services.ai.providers_real import GeminiGenerationProvider
+
+    assert isinstance(svc, GeminiGenerationProvider)
+
+
+def test_development_with_flag_gemini_without_key_raises() -> None:
+    """Development with AI_ENABLE_REAL_PROVIDERS=True but no Gemini key raises."""
+    _reset_env()
+    setattr(settings, "APP_ENV", "development")
+    setattr(settings, "AI_ENABLE_REAL_PROVIDERS", True)
+    setattr(settings, "AI_GENERATION_PROVIDER", "gemini")
+    # AI_GOOGLE_API_KEY remains ""
+
+    with pytest.raises(ValueError, match="API key is not set"):
+        get_generation_service()
+
+
+def test_mixed_providers_independent() -> None:
+    """Each provider can be independently selected with its own credentials."""
+    _reset_env()
+    setattr(settings, "APP_ENV", "production")
+    setattr(settings, "AI_TRANSCRIPTION_PROVIDER", "openai")
+    setattr(settings, "AI_OPENAI_API_KEY", "sk-openai-test1234567890abcdef")
+    setattr(settings, "AI_NORMALIZATION_PROVIDER", "gemini")
+    setattr(settings, "AI_GOOGLE_API_KEY", "AI-test-google-1234567890abcdef")
+    # AI_GENERATION_PROVIDER stays "mock"
+
+    transcription_service = get_transcription_service()
+    from app.services.ai.providers_real import OpenAITranscriptionProvider
+
+    assert isinstance(transcription_service._provider, OpenAITranscriptionProvider)
+
+    normalization_service = get_normalization_service()
+    from app.services.ai.providers_real import GeminiNormalizationProvider
+
+    assert isinstance(normalization_service, GeminiNormalizationProvider)
+
+    generation_service = get_generation_service()
+    from app.services.ai.generation_service import GenerationService
+
+    assert isinstance(generation_service, GenerationService)

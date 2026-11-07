@@ -7,11 +7,13 @@ from sqlalchemy.orm import Session
 
 from app.core.authz import AuthenticatedUser, get_authenticated_user, get_tenant_db_for_path, require_trusted_origin
 from app.core.config import settings
-from app.models import Encounter, UploadObject
+from app.models import Encounter, UploadObject, UploadScanJob
 from app.schemas.auth import EncounterUploadResponse, UploadCreateRequest, UploadCreateResponse, UploadResponse
 from app.services.audit import record_event
 from app.services.cloudinary_upload_storage import CloudinaryUploadStorage
 from app.services.storage import InvalidUpload, StorageUnavailable
+from app.services.upload_scan_jobs import enqueue_upload_scan
+from datetime import datetime, timezone
 
 router = APIRouter(prefix="/v1/tenants/{tenant_id}/uploads", tags=["uploads"])
 
@@ -125,6 +127,14 @@ def list_encounter_uploads(
         UploadObject.tenant_id == tenant_id,
         UploadObject.encounter_id == encounter_id,
     ).order_by(UploadObject.created_at.asc())).all()
+    upload_ids = [upload.id for upload in uploads]
+    scan_jobs = {
+        job.upload_id: job
+        for job in db.scalars(select(UploadScanJob).where(
+            UploadScanJob.tenant_id == tenant_id,
+            UploadScanJob.upload_id.in_(upload_ids),
+        )).all()
+    } if upload_ids else {}
     return [
         EncounterUploadResponse(
             upload_id=upload.id,
@@ -134,6 +144,10 @@ def list_encounter_uploads(
             expected_bytes=upload.expected_bytes,
             status=upload.status,
             created_at=upload.created_at,
+            scan_job_status=(scan_jobs[upload.id].status if upload.id in scan_jobs else None),
+            scan_attempt_count=(scan_jobs[upload.id].attempt_count if upload.id in scan_jobs else None),
+            scan_max_attempts=(scan_jobs[upload.id].max_attempts if upload.id in scan_jobs else None),
+            scan_error_code=(scan_jobs[upload.id].last_error_code if upload.id in scan_jobs else None),
         )
         for upload in uploads
     ]
@@ -179,6 +193,7 @@ def complete_upload(
         actor_user_id=identity.user.id, actor_type="user", tenant_id=tenant_id,
         resource_id=upload.id, request_id=request.headers.get("x-request-id"),
     )
+    enqueue_upload_scan(db, upload_id=upload.id, tenant_id=tenant_id)
     db.commit()
     return UploadResponse(upload_id=upload.id, status=upload.status)
 
@@ -195,6 +210,44 @@ def get_upload(
     )
     if upload is None:
         raise HTTPException(status_code=404, detail="Upload not found")
+    return UploadResponse(upload_id=upload.id, status=upload.status)
+
+
+@router.post("/{upload_id}/scan/retry", response_model=UploadResponse)
+def retry_upload_scan(
+    tenant_id: UUID,
+    upload_id: UUID,
+    request: Request,
+    _origin: None = Depends(require_trusted_origin),
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db_for_path),
+) -> UploadResponse:
+    """Requeue a quarantined upload after exhausted attempts; never clears quarantine."""
+    upload = db.scalar(select(UploadObject).where(
+        UploadObject.id == upload_id, UploadObject.tenant_id == tenant_id,
+    ))
+    if upload is None:
+        raise HTTPException(status_code=404, detail="Upload not found")
+    if upload.status != "quarantined":
+        raise HTTPException(status_code=409, detail="Only quarantined uploads can be rescanned")
+    job = db.scalar(select(UploadScanJob).where(UploadScanJob.upload_id == upload.id).with_for_update())
+    if job is None:
+        enqueue_upload_scan(db, upload_id=upload.id, tenant_id=tenant_id)
+    elif job.status == "failed":
+        previous = job.status
+        job.status = "queued"
+        job.attempt_count = 0
+        job.max_attempts = settings.MALWARE_SCAN_MAX_ATTEMPTS
+        job.next_attempt_at = datetime.now(timezone.utc)
+        job.locked_at = None
+        job.lease_token = None
+        job.last_error_code = None
+        job.finished_at = None
+        record_event(db, action="upload.scan_requeued", resource_type="upload", outcome="success",
+                     actor_user_id=identity.user.id, actor_type="user", tenant_id=tenant_id,
+                     resource_id=upload.id, previous_status=previous, new_status="queued",
+                     request_id=request.headers.get("x-request-id"))
+    db.commit()
     return UploadResponse(upload_id=upload.id, status=upload.status)
 
 

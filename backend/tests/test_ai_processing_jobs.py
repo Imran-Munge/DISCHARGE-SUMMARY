@@ -57,6 +57,7 @@ from app.services.ai.normalization_contracts import (
     SourceReference,
 )
 from app.services.ai.pipeline import PipelineOrchestrator
+from app.services.ai.normalization_service import MockNormalizationService
 from app.services.ai.repository import (
     save_audio_transcription,
     save_draft_version,
@@ -474,7 +475,11 @@ class ProcessingJobLifecycleTests(unittest.TestCase):
         with Session(self.engine) as db:
             tenant, user, patient, encounter = self._create_workspace(db)
 
-            upload_id = uuid4()
+            upload = self._create_upload(
+                db, tenant.id, encounter.id, user.id, "note.pdf", "application/pdf",
+                f"authenticated/{tenant.id}/{uuid4()}",
+            )
+            upload_id = upload.id
             pdf_bytes = b"%PDF-1.4 test document"
 
             artifact = SourceArtifact(
@@ -484,7 +489,7 @@ class ProcessingJobLifecycleTests(unittest.TestCase):
                 content_type="application/pdf",
                 status="clean",
                 source_reference=f"upload:{upload_id}",
-                storage_key=f"authenticated/{tenant.id}/{upload_id}",
+                storage_key=upload.storage_key,
             )
 
             extraction_result = DocumentExtractionResult(
@@ -524,9 +529,13 @@ class ProcessingJobLifecycleTests(unittest.TestCase):
             transcription_service = MagicMock(spec=TranscriptionService)
             transcription_service.transcribe.return_value = None
 
-            norm_service = MagicMock()
-            gen_service = MagicMock(spec=GenerationService)
+            norm_service = MockNormalizationService()
+            gen_service = GenerationService()
             val_service = MagicMock(spec=ValidationService)
+            val_service.validate.return_value = ValidationResult(
+                encounter_id=encounter.id, status="valid", issues=[],
+                summary="Synthetic test validation", can_proceed_to_review=True,
+            )
 
             orchestrator = PipelineOrchestrator(
                 transcription_service=transcription_service,
@@ -581,7 +590,7 @@ class ProcessingJobLifecycleTests(unittest.TestCase):
                 ProcessingJob.encounter_id == encounter.id
             ).all()
             self.assertEqual(len(jobs), 1)
-            self.assertEqual(jobs[0].status, "completed")
+            self.assertEqual(jobs[0].status, "completed", result.errors)
 
             # Verify pipeline result
             self.assertIsNotNone(result.normalization_result)

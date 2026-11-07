@@ -47,10 +47,15 @@ class PipelineResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
     stage_statuses: dict[str, str] = Field(default_factory=dict)
+    provider_modes: dict[str, str] = Field(default_factory=dict)
 
 
 def map_pipeline_result(result) -> PipelineResponse:
     """Map an internal PipelineResult to the public API response schema."""
+    def provider_name(value) -> str | None:
+        name = getattr(value, "provider", None)
+        return name if isinstance(name, str) and name else None
+
     draft_response = None
     if result.generation_result is not None:
         draft = result.generation_result.draft
@@ -92,4 +97,10 @@ def map_pipeline_result(result) -> PipelineResponse:
         warnings=list(result.warnings),
         errors=list(result.errors),
         stage_statuses=dict(result.stage_statuses),
+        provider_modes={key: name for key, name in (
+            ("normalization", provider_name(result.normalization_result)),
+            ("generation", provider_name(result.generation_result)),
+            ("transcription", next(iter(result.transcription_providers), None)
+             if isinstance(result.transcription_providers, list) else None),
+        ) if name is not None},
     )

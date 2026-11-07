@@ -80,7 +80,7 @@ def create_encounter(
     db: Session = Depends(get_tenant_db),
 ):
     tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
-    patient = _patient(db, payload.patient_id)
+    patient = _patient(db, payload.patient_id, tenant_id, active_only=True, lock=True)
     encounter = Encounter(
         tenant_id=tenant_id, patient_id=patient.id, encounter_number=_generate_number(db),
         admission_date=payload.admission_date, discharge_date=payload.discharge_date,
@@ -105,8 +105,15 @@ def create_encounter(
     return _response(encounter, patient)
 
 
-def _patient(db: Session, patient_id: UUID) -> Patient:
-    patient = db.scalar(select(Patient).where(Patient.id == patient_id))
+def _patient(
+    db: Session, patient_id: UUID, tenant_id: UUID, *, active_only: bool = False, lock: bool = False
+) -> Patient:
+    query = select(Patient).where(Patient.id == patient_id, Patient.tenant_id == tenant_id)
+    if active_only:
+        query = query.where(Patient.archived_at.is_(None))
+    if lock:
+        query = query.with_for_update()
+    patient = db.scalar(query)
     if patient is None:
         raise HTTPException(status_code=404, detail="Patient not found")
     return patient
@@ -118,9 +125,10 @@ def list_patient_encounters(
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_tenant_db),
 ):
-    patient = _patient(db, patient_id)
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    patient = _patient(db, patient_id, tenant_id)
     encounters = db.scalars(select(Encounter).where(
-        Encounter.patient_id == patient.id
+        Encounter.patient_id == patient.id, Encounter.tenant_id == tenant_id
     ).order_by(Encounter.created_at.desc())).all()
     return [_response(encounter, patient) for encounter in encounters]
 
@@ -170,6 +178,15 @@ def generate_ai_summary(
     """
     tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
     encounter = _get(db, encounter_id, tenant_id)
+    patient = db.scalar(
+        select(Patient)
+        .where(Patient.id == encounter.patient_id, Patient.tenant_id == tenant_id)
+        .with_for_update()
+    )
+    if patient is None:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    if patient.archived_at is not None:
+        raise HTTPException(status_code=409, detail="Archived patients cannot start new AI processing")
 
     # Never allow pipeline processing to overwrite an approved summary.
     if encounter.summary and encounter.summary.status == "approved":

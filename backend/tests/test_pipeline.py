@@ -373,6 +373,9 @@ class TestPipelineOrchestrator(unittest.TestCase):
     def setUp(self) -> None:
         self.encounter_id = ENCOUNTER_ID
         self.tenant_id = TENANT_ID
+        self._audio_persistence_patch = patch("app.services.ai.pipeline.save_audio_transcription")
+        self._audio_persistence_patch.start()
+        self.addCleanup(self._audio_persistence_patch.stop)
         self.upload_id_1 = uuid4()
         self.upload_id_2 = uuid4()
 
@@ -578,6 +581,7 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 template_type="standard",
                 artifacts=[artifact],
                 transcripts=["Patient reports chest pain for 2 days."],
+                transcript_sources={upload_id: "Patient reports chest pain for 2 days."},
                 warnings=[],
             )
             result = service.process_encounter(
@@ -634,7 +638,6 @@ class TestPipelineOrchestrator(unittest.TestCase):
                             values=["01/15/1980"],
                             selected_value="01/15/1980"),
                         ),
-                    ),
                     symptoms=[
                         Symptom(
                             name=NormalizedValue(
@@ -646,6 +649,7 @@ class TestPipelineOrchestrator(unittest.TestCase):
                     ],
                 ),
             )
+        )
         
         generation_service = _make_mock_generation_service(
             _make_generation_result(
@@ -695,6 +699,7 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 template_type="standard",
                 artifacts=[doc_artifact, audio_artifact],
                 transcripts=["Symptom: Chest pain."],
+                transcript_sources={audio_upload_id: "Symptom: Chest pain."},
                 warnings=[],
             )
             result = service.process_encounter(
@@ -778,7 +783,7 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 encounter_id=self.encounter_id,
             )
 
-        self.assertEqual(result.status, "success")
+        self.assertEqual(result.status, "partial")
         self.assertEqual(len(result.normalization_result.data.patient_demographics.date_of_birth.values), 1)
         self.assertIn("corrupted", result.warnings[0].lower() if result.warnings else "")
 
@@ -920,6 +925,31 @@ class TestPipelineOrchestrator(unittest.TestCase):
         self.assertEqual(result.status, "error")
         self.assertIsNone(result.generation_result)
         self.assertIsNone(result.validation_result)
+        self.assertEqual(result.stage_statuses["generate_provider"], "blocked")
+        service.generation_service.generate.assert_not_called()
+
+    def test_normalization_error_result_blocks_generation(self):
+        normalization = _make_mock_normalization_service(
+            _make_normalization_result(self.encounter_id, status="error")
+        )
+        service = PipelineOrchestrator(
+            transcription_service=_make_mock_transcription_service(),
+            document_extractor=_make_mock_extractor(),
+            normalization_service=normalization,
+            generation_service=_make_mock_generation_service(),
+            validation_service=_make_mock_validation_service(),
+        )
+        with patch("app.services.ai.pipeline.build_encounter_context") as mock_build:
+            mock_build.return_value = EncounterContext(
+                tenant_id=self.tenant_id, encounter_id=self.encounter_id, patient_id=uuid4(),
+                encounter_number="ENC-2026-TEST", template_type="standard",
+                artifacts=[_make_artifact(uuid4(), kind="document")], transcripts=[], warnings=[],
+            )
+            result = service.process_encounter(db=MagicMock(), tenant_id=self.tenant_id, encounter_id=self.encounter_id)
+        self.assertEqual(result.status, "error")
+        self.assertEqual(result.stage_statuses["normalize"], "error")
+        self.assertEqual(result.stage_statuses["generate_provider"], "blocked")
+        service.generation_service.generate.assert_not_called()
 
     def test_generation_failure(self):
         """Generation failure stops pipeline without validation."""
@@ -1028,17 +1058,18 @@ class TestPipelineOrchestrator(unittest.TestCase):
                         date_of_birth=NormalizedValue(
                             status="present",
                             values=["01/15/1980"],
-                            selected_value="01/15/1980"),
+                            selected_value="01/15/1980",
                             source_references=[
                                 SourceReference(
                                     source_reference=f"upload:{upload_id}",
                                     raw_text="Patient DOB: 01/15/1980.",
-                                )
+                                ),
                             ],
                         ),
                     ),
                 ),
             )
+        )
         
         generation_service = _make_mock_generation_service(
             _make_generation_result(
@@ -1093,6 +1124,14 @@ class TestPipelineOrchestrator(unittest.TestCase):
         self.assertEqual(result.status, "success")
         self.assertEqual(len(result.generation_result.input_artifact_ids), 1)
         self.assertEqual(result.generation_result.input_artifact_ids[0], upload_id)
+        self.assertEqual(
+            result.normalization_result.data.patient_demographics.date_of_birth.source_references[0].source_reference,
+            f"upload:{upload_id}",
+        )
+        self.assertIn(
+            f"upload:{upload_id}",
+            result.generation_result.draft.sections["patient_and_encounter_details"].source_references,
+        )
 
     def test_draft_remains_draft_not_approved(self):
         """Generated draft always has status 'draft' and requires clinician review."""
@@ -1343,7 +1382,8 @@ class TestPipelineOrchestrator(unittest.TestCase):
                     encounter_id=self.encounter_id,
                 )
 
-        self.assertEqual(result.status, "success")
+        self.assertEqual(result.status, "error")
+        self.assertIsNone(result.normalization_result)
         self.assertNotIn(upload_id, extractor.captured_bodies)  # type: ignore[attr-defined]
         self.assertTrue(any("storage" in w.lower() for w in result.warnings))
 
@@ -1404,7 +1444,7 @@ class TestPipelineOrchestrator(unittest.TestCase):
                     encounter_id=self.encounter_id,
                 )
 
-        self.assertEqual(result.status, "success")
+        self.assertEqual(result.status, "partial")
         self.assertNotIn(upload_id_1, extractor.captured_bodies)  # type: ignore[attr-defined]
         self.assertIn(upload_id_2, extractor.captured_bodies)  # type: ignore[attr-defined]
         self.assertEqual(extractor.captured_bodies[upload_id_2], bytes_2)  # type: ignore[attr-defined]
@@ -1455,8 +1495,9 @@ class TestPipelineOrchestrator(unittest.TestCase):
                     encounter_id=self.encounter_id,
                 )
 
-        self.assertEqual(result.status, "success")
-        self.assertEqual(result.errors, [])
+        self.assertEqual(result.status, "error")
+        self.assertIsNone(result.normalization_result)
+        self.assertTrue(result.errors)
         self.assertTrue(any("storage" in w.lower() for w in result.warnings))
 
     def test_audio_first_fails_second_succeeds(self):
@@ -1502,18 +1543,9 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 encounter_id=self.encounter_id,
             )
 
-        self.assertEqual(result.status, "success")
-        self.assertIsNotNone(result.normalization_result)
-        # Verify transcript_sources was passed through to combined context
-        # by checking normalization was called (mock records call)
-        norm_service = service.normalization_service
-        called_context = norm_service.normalize.call_args[0][0]
-        self.assertIn(audio_upload_2, called_context.transcript_sources)
-        self.assertNotIn(audio_upload_1, called_context.transcript_sources)
-        self.assertEqual(
-            called_context.transcript_sources[audio_upload_2],
-            "Transcript from second audio only.",
-        )
+        self.assertEqual(result.status, "error")
+        self.assertIsNone(result.normalization_result)
+        service.normalization_service.normalize.assert_not_called()
 
     def test_multiple_audio_transcriptions(self):
         """Multiple successful audio transcriptions are all preserved."""
@@ -1617,16 +1649,9 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 encounter_id=self.encounter_id,
             )
 
-        self.assertEqual(result.status, "success")
-        norm_service = service.normalization_service
-        called_context = norm_service.normalize.call_args[0][0]
-        self.assertEqual(
-            called_context.transcript_sources[upload_ids[0]], "First audio transcript."
-        )
-        self.assertEqual(
-            called_context.transcript_sources[upload_ids[2]], "Third audio transcript."
-        )
-        self.assertNotIn(upload_ids[1], called_context.transcript_sources)
+        self.assertEqual(result.status, "error")
+        self.assertIsNone(result.normalization_result)
+        service.normalization_service.normalize.assert_not_called()
 
     def test_mixed_audio_and_document_inputs(self):
         """Mixed audio and document inputs: each source keeps its upload_id mapping."""
@@ -1954,8 +1979,8 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 found_ref = True
         self.assertTrue(found_ref, "No validation finding references the source upload")
 
-    def test_one_source_failure_does_not_block_others(self):
-        """One source (audio or document) failing does not prevent others from processing."""
+    def test_audio_transcription_failure_blocks_normalization(self):
+        """A failed supplied audio file blocks normalization after extraction."""
         doc_upload = uuid4()
         audio_upload_1 = uuid4()
         audio_upload_2 = uuid4()
@@ -1978,8 +2003,17 @@ class TestPipelineOrchestrator(unittest.TestCase):
         )
 
         extractor = _make_body_capturing_extractor()
+        transcription_service = _make_mock_transcription_service()
+        transcription_service.transcribe.side_effect = lambda **kwargs: _make_transcription_result(
+            upload_id=kwargs["upload_id"], filename=kwargs["filename"],
+            content_type=kwargs["content_type"], status="error", text="",
+            errors=["Synthetic transcription failure"],
+        ) if kwargs["upload_id"] == audio_upload_1 else _make_transcription_result(
+            upload_id=kwargs["upload_id"], filename=kwargs["filename"],
+            content_type=kwargs["content_type"],
+        )
         service = PipelineOrchestrator(
-            transcription_service=_make_mock_transcription_service(),
+            transcription_service=transcription_service,
             document_extractor=extractor,
             normalization_service=_make_mock_normalization_service(),
             generation_service=_make_mock_generation_service(),
@@ -2012,12 +2046,10 @@ class TestPipelineOrchestrator(unittest.TestCase):
                     encounter_id=self.encounter_id,
                 )
 
-        self.assertEqual(result.status, "success")
+        self.assertEqual(result.status, "error")
+        self.assertIsNone(result.normalization_result)
         self.assertIn(doc_upload, extractor.captured_bodies)  # type: ignore[attr-defined]
-        norm_service = service.normalization_service
-        called_context = norm_service.normalize.call_args[0][0]
-        self.assertIn(audio_upload_2, called_context.transcript_sources)
-        self.assertNotIn(audio_upload_1, called_context.transcript_sources)
+        service.normalization_service.normalize.assert_not_called()
 
     def test_page_level_references_reach_normalized_values(self):
         """PDF page-level source references reach normalized values through the pipeline."""
@@ -2294,11 +2326,8 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 )
 
         self.assertIsNotNone(result.normalization_result)
-        norm_service = service.normalization_service
-        called_context = norm_service.normalize.call_args[0][0]
-        # No audio upload_id should appear in transcript_sources (none were mapped)
-        self.assertNotIn(audio_upload_1, called_context.transcript_sources)
-        self.assertNotIn(audio_upload_2, called_context.transcript_sources)
+        called_context = service.normalization_service.normalize.call_args[0][0]
+        self.assertEqual(set(called_context.transcript_sources), {audio_upload_1, audio_upload_2})
 
     def test_pure_document_context_compatible(self):
         """Pure-document contexts (no audio) remain compatible without transcript_sources."""

@@ -1955,13 +1955,16 @@ class RepositoryPersistenceTests(unittest.TestCase):
         with Session(self.engine) as db:
             tenant, user, patient, encounter = self._create_workspace(db)
 
-            upload_id = uuid4()
+            upload = self._create_upload(
+                db, tenant.id, encounter.id, user.id, "note.pdf", "application/pdf",
+                f"authenticated/{tenant.id}/{uuid4()}",
+            )
+            upload_id = upload.id
             pdf_bytes = b"%PDF-1.4 test document"
 
             artifact = self._make_artifact(
                 upload_id, kind="document", filename="note.pdf",
-                content_type="application/pdf",
-                storage_key=f"authenticated/{tenant.id}/{upload_id}",
+                content_type="application/pdf", storage_key=upload.storage_key,
             )
 
             extraction_result = DocumentExtractionResult(

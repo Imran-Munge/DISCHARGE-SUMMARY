@@ -252,6 +252,7 @@ class UploadObject(UUIDPrimaryKey, Timestamped, Base):
         Index("ix_upload_objects_tenant_created", "tenant_id", "created_at"),
         Index("ix_upload_objects_encounter", "encounter_id"),
         Index("ix_upload_objects_status", "status"),
+        UniqueConstraint("tenant_id", "id", name="uq_upload_objects_tenant_id_id"),
     )
 
     tenant_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
@@ -263,6 +264,38 @@ class UploadObject(UUIDPrimaryKey, Timestamped, Base):
     expected_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     checksum_sha256: Mapped[str] = mapped_column(String(44), nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending_upload", server_default="pending_upload")
+
+
+class UploadScanJob(UUIDPrimaryKey, Timestamped, Base):
+    """Durable outbox job for scanning one quarantined upload."""
+
+    __tablename__ = "upload_scan_jobs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued', 'running', 'clean', 'rejected', 'failed')",
+            name="ck_upload_scan_jobs_status",
+        ),
+        CheckConstraint("attempt_count >= 0", name="ck_upload_scan_jobs_attempt_count"),
+        CheckConstraint("max_attempts > 0", name="ck_upload_scan_jobs_max_attempts"),
+        UniqueConstraint("upload_id", name="uq_upload_scan_jobs_upload_id"),
+        Index("ix_upload_scan_jobs_due", "status", "next_attempt_at", "created_at"),
+        Index("ix_upload_scan_jobs_tenant", "tenant_id", "created_at"),
+        ForeignKeyConstraint(
+            ["tenant_id", "upload_id"], ["upload_objects.tenant_id", "upload_objects.id"],
+            name="fk_upload_scan_jobs_upload_tenant", ondelete="CASCADE",
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    upload_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued", server_default="queued")
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=8, server_default="8")
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_token: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    last_error_code: Mapped[str | None] = mapped_column(String(64))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class AuditEvent(Base):
@@ -317,6 +350,7 @@ class Patient(UUIDPrimaryKey, Timestamped, Base):
     email: Mapped[str | None] = mapped_column(String(320))
     # Keep the existing nullable database column while storing a Cloudinary asset ID.
     photo_asset_id: Mapped[str | None] = mapped_column("photo_storage_key", String(1024))
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Encounter(UUIDPrimaryKey, Timestamped, Base):
@@ -814,7 +848,7 @@ class GeneratedPDF(UUIDPrimaryKey, Timestamped, Base):
             ["draft_version_id"],
             ["draft_versions.id"],
             name="fk_generated_pdfs_draft_version",
-            ondelete="CASCADE",
+            ondelete="RESTRICT",
         ),
     )
 
@@ -823,7 +857,7 @@ class GeneratedPDF(UUIDPrimaryKey, Timestamped, Base):
     )
     encounter_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     draft_version_id: Mapped[UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("draft_versions.id", ondelete="RESTRICT"), nullable=False
+        Uuid(as_uuid=True), nullable=False
     )
     storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
     status: Mapped[str] = mapped_column(

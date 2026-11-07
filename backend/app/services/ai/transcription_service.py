@@ -57,6 +57,11 @@ class TranscriptionService(TranscriptionServiceInterface):
     def __init__(self, provider: AudioTranscriptionProvider) -> None:
         self._provider = provider
 
+    @property
+    def provider(self) -> AudioTranscriptionProvider:
+        """Expose the configured adapter for diagnostics without exposing credentials."""
+        return self._provider
+
     def transcribe(
         self,
         *,

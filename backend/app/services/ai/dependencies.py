@@ -13,6 +13,7 @@ from app.services.ai.providers_real import (
     OpenAITranscriptionProvider,
 )
 from app.services.ai.transcription_service import TranscriptionService
+from app.services.ai.tesseract_ocr import TesseractOcrService
 from app.services.ai.validation_service import ValidationService
 from app.core.config import settings
 
@@ -24,6 +25,23 @@ def _should_use_real_providers() -> bool:
     AI_ENABLE_REAL_PROVIDERS=True is set explicitly.
     """
     return settings.APP_ENV.lower() == "production" or settings.AI_ENABLE_REAL_PROVIDERS
+
+
+def _reset_env() -> None:
+    """Reset all AI provider settings to defaults (mock-only).
+
+    Used in tests to ensure a clean state regardless of environment variables
+    configured in .env (e.g., AI_ENABLE_REAL_PROVIDERS=true, AI_GOOGLE_API_KEY set).
+    """
+    settings.AI_PROVIDER = "mock"
+    settings.AI_TRANSCRIPTION_PROVIDER = "mock"
+    settings.AI_NORMALIZATION_PROVIDER = "mock"
+    settings.AI_GENERATION_PROVIDER = "mock"
+    setattr(settings, "AI_VALIDATION_PROVIDER", "mock")
+    setattr(settings, "AI_ENABLE_REAL_PROVIDERS", False)
+    setattr(settings, "AI_ANTHROPIC_API_KEY", "")
+    setattr(settings, "AI_OPENAI_API_KEY", "")
+    setattr(settings, "AI_GOOGLE_API_KEY", "")
 
 
 def _require_ai_credentials(provider_name: str, api_key: str | None) -> None:
@@ -58,10 +76,10 @@ def get_transcription_service() -> TranscriptionService:
 def get_document_extractor() -> DocumentExtractorService:
     """Provide a DocumentExtractorService for PDF and DOCX extraction.
 
-    No OCR service is wired by default; scanned PDFs will fall back to
-    native text extraction or report unsupported status.
+    Use Tesseract OCR when its system binary is available. OCR failures stay
+    in the extraction result and do not bypass clinical validation.
     """
-    return DocumentExtractorService()
+    return DocumentExtractorService(ocr_service=TesseractOcrService())
 
 
 def get_normalization_service():

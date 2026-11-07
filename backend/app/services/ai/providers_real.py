@@ -395,8 +395,10 @@ class AnthropicNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
 
             for artifact in context.artifacts:
                 if artifact.kind == "document":
-                    text_parts.append(f"[Document: {artifact.source_reference}]")
-                    source_refs.append(artifact.source_reference)
+                    for page_ref, page_text in context.document_page_sources.get(artifact.upload_id, []):
+                        if page_text.strip():
+                            text_parts.append(f"[Document: {page_ref}]\n{page_text}")
+                            source_refs.append(page_ref)
             for upload_id, transcript_text in context.transcript_sources.items():
                 text_parts.append(f"[Audio: upload:{upload_id}] {transcript_text}")
                 source_refs.append(f"upload:{upload_id}")
@@ -533,7 +535,7 @@ class AnthropicNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
                 provider="anthropic",
                 model="claude-3-sonnet-20240229",
                 warnings=[],
-                errors=[str(exc)],
+                errors=["Anthropic clinical normalization failed; check provider availability and configuration."],
             )
 
 
@@ -629,30 +631,9 @@ class AnthropicGenerationProvider(_BaseAIProvider, _JsonParseMixin):
             )
 
         except ProviderError as exc:
-            # Build a minimal draft on failure
-            from app.services.ai.contracts import DraftSection
-            return GenerationResult(
-                provider="anthropic",
-                model="claude-3-sonnet-20240229",
-                draft=StructuredDischargeDraft(
-                    status="draft",
-                    sections={
-                        "patient_and_encounter_details": DraftSection(
-                            text="Draft generation failed.",
-                            source_references=list(
-                                normalization_result.data.source_references
-                                if normalization_result.data
-                                else []
-                            ),
-                            missing_information=["draft generation failed"],
-                            conflicts=[],
-                        ),
-                    },
-                    global_warnings=[f"Generation failed: {exc}"],
-                    requires_clinician_review=True,
-                ),
-                input_artifact_ids=[],
-            )
+            raise ProviderError("Anthropic summary generation failed; check provider availability and configuration.") from exc
+        except Exception as exc:
+            raise ProviderError("Anthropic summary generation failed; check provider availability and configuration.") from exc
 
     def _summarize_normalized_data(self, data: NormalizedClinicalData) -> dict[str, Any]:
         """Create a concise summary of normalized data for the generation prompt."""
@@ -773,8 +754,10 @@ class GeminiNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
 
             for artifact in context.artifacts:
                 if artifact.kind == "document":
-                    text_parts.append(f"[Document: {artifact.source_reference}]")
-                    source_refs.append(artifact.source_reference)
+                    for page_ref, page_text in context.document_page_sources.get(artifact.upload_id, []):
+                        if page_text.strip():
+                            text_parts.append(f"[Document: {page_ref}]\n{page_text}")
+                            source_refs.append(page_ref)
             for upload_id, transcript_text in context.transcript_sources.items():
                 text_parts.append(f"[Audio: upload:{upload_id}] {transcript_text}")
                 source_refs.append(f"upload:{upload_id}")
@@ -817,7 +800,7 @@ class GeminiNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
             )
 
             response = self._client.models.generate_content(
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash",
                 contents=[
                     {"role": "system", "parts": [{"text": system_prompt}]},
                     {"role": "user", "parts": [{"text": user_prompt}]},
@@ -888,7 +871,7 @@ class GeminiNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
                 status=status,
                 data=norm_data,
                 provider="gemini",
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash",
                 warnings=norm_data.warnings,
                 errors=[],
             )
@@ -899,9 +882,9 @@ class GeminiNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
                 status="error",
                 data=NormalizedClinicalData(encounter_id=context.encounter_id),
                 provider="gemini",
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash",
                 warnings=[],
-                errors=[str(exc)],
+                errors=["Gemini clinical normalization failed; check provider availability and configuration."],
             )
         except Exception as exc:
             return NormalizationResult(
@@ -909,9 +892,9 @@ class GeminiNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
                 status="error",
                 data=NormalizedClinicalData(encounter_id=context.encounter_id),
                 provider="gemini",
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash",
                 warnings=[],
-                errors=[str(exc)],
+                errors=["Gemini clinical normalization failed; check provider availability and configuration."],
             )
 
 
@@ -962,7 +945,7 @@ class GeminiGenerationProvider(_BaseAIProvider, _JsonParseMixin):
             data_summary = self._summarize_normalized_data(data)
 
             response = self._client.models.generate_content(
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash",
                 contents=[
                     {"role": "system", "parts": [{"text": system_prompt}]},
                     {
@@ -1000,33 +983,12 @@ class GeminiGenerationProvider(_BaseAIProvider, _JsonParseMixin):
 
             return GenerationResult(
                 provider="gemini",
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash",
                 draft=draft,
                 input_artifact_ids=input_artifact_ids,
             )
 
         except ProviderError as exc:
-            # Build a minimal draft on failure
-            from app.services.ai.contracts import DraftSection
-            return GenerationResult(
-                provider="gemini",
-                model="gemini-2.5-flash",
-                draft=StructuredDischargeDraft(
-                    status="draft",
-                    sections={
-                        "patient_and_encounter_details": DraftSection(
-                            text="Draft generation failed.",
-                            source_references=list(
-                                normalization_result.data.source_references
-                                if normalization_result.data
-                                else []
-                            ),
-                            missing_information=["draft generation failed"],
-                            conflicts=[],
-                        ),
-                    },
-                    global_warnings=[f"Generation failed: {exc}"],
-                    requires_clinician_review=True,
-                ),
-                input_artifact_ids=[],
-            )
+            raise ProviderError("Gemini summary generation failed; check provider availability and configuration.") from exc
+        except Exception as exc:
+            raise ProviderError("Gemini summary generation failed; check provider availability and configuration.") from exc

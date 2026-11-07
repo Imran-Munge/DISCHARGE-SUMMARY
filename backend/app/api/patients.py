@@ -1,7 +1,8 @@
 import hashlib
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import Response as RawResponse
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -13,11 +14,12 @@ from app.core.authz import (
     get_tenant_id_from_db,
     require_trusted_origin,
 )
-from app.models import Patient
+from app.models import Encounter, Patient, ProcessingJob
 from app.schemas.auth import PatientCreateRequest, PatientResponse
 from app.services.otp import InvalidPhoneNumber, normalize_phone
 from app.services.patient_photo_storage import CloudinaryPatientPhotoStorage, PATIENT_PHOTO_MAX_BYTES
 from app.services.storage import InvalidUpload, StorageUnavailable
+from app.services.audit import record_event
 
 router = APIRouter(prefix="/v1/patients", tags=["patients"])
 
@@ -27,6 +29,7 @@ def _response(patient: Patient) -> PatientResponse:
         id=patient.id, patient_code=patient.patient_code, name=patient.name,
         phone=patient.phone, email=patient.email, created_at=patient.created_at,
         photo_url=f"/v1/patients/{patient.id}/photo" if patient.photo_asset_id else None,
+        archived_at=patient.archived_at,
     )
 
 
@@ -38,10 +41,93 @@ def list_patients(
     tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
     rows = db.scalars(
         select(Patient)
-        .where(Patient.tenant_id == tenant_id)
+        .where(Patient.tenant_id == tenant_id, Patient.archived_at.is_(None))
         .order_by(Patient.created_at.desc())
     ).all()
     return [_response(patient) for patient in rows]
+
+
+@router.get("/archived", response_model=list[PatientResponse])
+def list_archived_patients(
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+):
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    rows = db.scalars(
+        select(Patient)
+        .where(Patient.tenant_id == tenant_id, Patient.archived_at.is_not(None))
+        .order_by(Patient.archived_at.desc())
+    ).all()
+    return [_response(patient) for patient in rows]
+
+
+def _get_tenant_patient_record(db: Session, patient_id: UUID, tenant_id: UUID, *, lock: bool = False) -> Patient:
+    query = select(Patient).where(Patient.id == patient_id, Patient.tenant_id == tenant_id)
+    if lock:
+        query = query.with_for_update()
+    patient = db.scalar(query)
+    if patient is None:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    return patient
+
+
+@router.post("/{patient_id}/archive", response_model=PatientResponse)
+def archive_patient(
+    patient_id: UUID,
+    request: Request,
+    _origin: None = Depends(require_trusted_origin),
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+):
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    patient = _get_tenant_patient_record(db, patient_id, tenant_id, lock=True)
+    if patient.archived_at is None:
+        active_job = db.scalar(
+            select(ProcessingJob.id)
+            .join(Encounter, Encounter.id == ProcessingJob.encounter_id)
+            .where(
+                Encounter.patient_id == patient.id,
+                Encounter.tenant_id == tenant_id,
+                ProcessingJob.tenant_id == tenant_id,
+                ProcessingJob.status.in_(("queued", "running")),
+            )
+            .limit(1)
+        )
+        if active_job is not None:
+            raise HTTPException(status_code=409, detail="This patient has an encounter being processed. Try archiving again after processing finishes.")
+        patient.archived_at = datetime.now(timezone.utc)
+        record_event(
+            db, action="patient.archive", resource_type="patient", outcome="success",
+            actor_user_id=identity.user.id, actor_type="user", tenant_id=tenant_id,
+            resource_id=patient.id, previous_status="active", new_status="archived",
+            request_id=request.headers.get("x-request-id"),
+        )
+        db.commit()
+        db.refresh(patient)
+    return _response(patient)
+
+
+@router.post("/{patient_id}/restore", response_model=PatientResponse)
+def restore_patient(
+    patient_id: UUID,
+    request: Request,
+    _origin: None = Depends(require_trusted_origin),
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+):
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    patient = _get_tenant_patient_record(db, patient_id, tenant_id, lock=True)
+    if patient.archived_at is not None:
+        patient.archived_at = None
+        record_event(
+            db, action="patient.restore", resource_type="patient", outcome="success",
+            actor_user_id=identity.user.id, actor_type="user", tenant_id=tenant_id,
+            resource_id=patient.id, previous_status="archived", new_status="active",
+            request_id=request.headers.get("x-request-id"),
+        )
+        db.commit()
+        db.refresh(patient)
+    return _response(patient)
 
 
 @router.post("", response_model=PatientResponse, status_code=status.HTTP_201_CREATED)

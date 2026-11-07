@@ -159,6 +159,10 @@ class EncounterUploadResponse(BaseModel):
     expected_bytes: int
     status: str
     created_at: datetime
+    scan_job_status: str | None = None
+    scan_attempt_count: int | None = None
+    scan_max_attempts: int | None = None
+    scan_error_code: str | None = None
 
 
 class AuditEventResponse(BaseModel):
@@ -223,6 +227,7 @@ class PatientResponse(BaseModel):
     email: str | None
     photo_url: str | None = None
     created_at: datetime
+    archived_at: datetime | None = None
 
 
 class LegalAcceptanceResponse(BaseModel):

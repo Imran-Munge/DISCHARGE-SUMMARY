@@ -50,6 +50,17 @@ class Settings(BaseSettings):
     UPLOAD_MAX_BYTES: int = 20 * 1024 * 1024
     UPLOAD_URL_TTL_SECONDS: int = 300
 
+    MALWARE_SCANNER_HOST: str = ""
+    MALWARE_SCANNER_PORT: int = 3310
+    MALWARE_SCANNER_TIMEOUT_SECONDS: int = 90
+    MALWARE_SCAN_WORKER_POLL_SECONDS: float = 2.0
+    MALWARE_SCAN_BATCH_SIZE: int = 50
+    MALWARE_SCAN_LEASE_SECONDS: int = 600
+    MALWARE_SCAN_MAX_ATTEMPTS: int = 8
+    MALWARE_SCAN_RETRY_BASE_SECONDS: int = 15
+    MALWARE_SCAN_RETRY_MAX_SECONDS: int = 1800
+    UPLOAD_SCAN_DATABASE_URL: str = ""
+
     CLOUDINARY_CLOUD_NAME: str = ""
     CLOUDINARY_API_KEY: str = ""
     CLOUDINARY_API_SECRET: str = ""
@@ -82,16 +93,28 @@ class Settings(BaseSettings):
         if self.APP_ENV.lower() != "production" and not enable_real:
             return self
 
-        provider_map: dict[str, str] = {
-            "AI_TRANSCRIPTION_PROVIDER": "AI_OPENAI_API_KEY",
-            "AI_NORMALIZATION_PROVIDER": "AI_ANTHROPIC_API_KEY",
-            "AI_GENERATION_PROVIDER": "AI_ANTHROPIC_API_KEY",
+        # Map provider names to their required API key fields.
+        provider_api_key_fields: dict[str, str] = {
+            "openai": "AI_OPENAI_API_KEY",
+            "anthropic": "AI_ANTHROPIC_API_KEY",
+            "gemini": "AI_GOOGLE_API_KEY",
         }
 
+        # Map provider setting fields to their value for checking.
+        provider_fields: list[str] = [
+            "AI_TRANSCRIPTION_PROVIDER",
+            "AI_NORMALIZATION_PROVIDER",
+            "AI_GENERATION_PROVIDER",
+        ]
+
         missing: list[str] = []
-        for provider_field, key_field in provider_map.items():
+        for provider_field in provider_fields:
             provider_name = getattr(self, provider_field) or "mock"
             if provider_name == "mock":
+                continue
+            key_field = provider_api_key_fields.get(provider_name)
+            if key_field is None:
+                missing.append(f"{provider_field}={provider_name} but no API key field mapped")
                 continue
             api_key = getattr(self, key_field)
             if not api_key:

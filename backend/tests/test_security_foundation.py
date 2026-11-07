@@ -26,7 +26,7 @@ from app.models import (
     UploadObject,
     User,
 )
-from app.services.uploads import record_malware_scan_result
+from app.services.ai.repository import _get_upload
 
 
 class SecurityFoundationTests(unittest.TestCase):
@@ -97,7 +97,7 @@ class SecurityFoundationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 session.commit()
 
-    def test_upload_cannot_be_used_before_scan_and_scan_transition_is_audited(self):
+    def test_quarantined_upload_is_not_available_to_ai(self):
         with Session(self.engine) as session:
             user, tenant, _membership = self._user_tenant(session)
             upload = UploadObject(
@@ -111,9 +111,8 @@ class SecurityFoundationTests(unittest.TestCase):
             )
             session.add(upload)
             session.commit()
-            cleaned = record_malware_scan_result(session, upload_id=upload.id, is_clean=True)
-            self.assertEqual(cleaned.status, "clean")
-            self.assertEqual(session.query(AuditEvent).filter_by(action="upload.malware_scan").count(), 1)
+            self.assertIsNone(_get_upload(session, tenant_id=tenant.id, upload_id=upload.id))
+            self.assertEqual(upload.status, "quarantined")
 
     def test_user_sessions_store_hashes_and_have_revocation_fields(self):
         with Session(self.engine) as session:

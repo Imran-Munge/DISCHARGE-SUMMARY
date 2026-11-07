@@ -51,6 +51,7 @@ class PipelineResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
     stage_statuses: dict[str, str] = Field(default_factory=dict)
+    transcription_providers: list[str] = Field(default_factory=list)
 
 
 class PipelineOrchestrator:
@@ -105,54 +106,42 @@ class PipelineOrchestrator:
         result = PipelineResult(encounter_id=encounter_id)
 
         # ------------------------------------------------------------------
-        # Step 1: Build encounter context (uploads + audio transcriptions)
+        # Step 1: Build metadata-only context. Uploads are already tenant-scoped
+        # and clean-filtered by the context repository.
         # ------------------------------------------------------------------
         try:
             context = build_encounter_context(
                 db=db,
                 tenant_id=tenant_id,
                 encounter_id=encounter_id,
-                transcription_service=self.transcription_service,
+                transcription_service=None,
             )
             result.stage_statuses["build_context"] = "success"
+            result.stage_statuses["transcribe_audio"] = "waiting"
             result.warnings.extend(context.warnings)
         except LookupError:
             result.status = "error"
             result.errors.append(f"Encounter {encounter_id} not found")
             result.stage_statuses["build_context"] = "error"
+            result.stage_statuses.update({"extract_documents": "blocked", "ocr": "blocked", "transcribe_audio": "blocked", "normalize": "blocked", "generate_provider": "blocked", "generate": "blocked", "validate": "blocked"})
             return result
         except Exception as exc:
             result.status = "error"
             result.errors.append(f"Failed to build encounter context: {exc}")
             result.stage_statuses["build_context"] = "error"
+            result.stage_statuses.update({"extract_documents": "blocked", "ocr": "blocked", "transcribe_audio": "blocked", "normalize": "blocked", "generate_provider": "blocked", "generate": "blocked", "validate": "blocked"})
             return result
-
-        # ------------------------------------------------------------------
-        # Persist audio transcription results
-        # ------------------------------------------------------------------
-        transcription_persistence_failed = False
-        for upload_id, transcription_result in context.transcription_results.items():
-            try:
-                with db.begin_nested():
-                    save_audio_transcription(
-                        db=db,
-                        tenant_id=tenant_id,
-                        encounter_id=encounter_id,
-                        result=transcription_result,
-                    )
-            except Exception as exc:
-                result.warnings.append(
-                    f"Audio transcription persistence failed for upload {upload_id}: {exc}"
-                )
-                transcription_persistence_failed = True
 
         # If there are no clean uploads, there is nothing to process.
         if not context.artifacts:
             result.status = "empty"
             result.warnings.extend(context.warnings)
             result.stage_statuses["extract_documents"] = "skipped"
+            result.stage_statuses["ocr"] = "skipped"
+            result.stage_statuses["transcribe_audio"] = "skipped"
             result.stage_statuses["normalize"] = "skipped"
             result.stage_statuses["generate"] = "skipped"
+            result.stage_statuses["generate_provider"] = "skipped"
             result.stage_statuses["validate"] = "skipped"
             return result
 
@@ -161,7 +150,10 @@ class PipelineOrchestrator:
         # ------------------------------------------------------------------
         document_texts: dict[UUID, str] = {}  # upload_id -> extracted text
         document_page_sources: dict[UUID, list[tuple[str, str]]] = {}  # upload_id -> [(source_ref, page_text), ...]
+        successful_document_ids: set[UUID] = set()
         document_extraction_failed = False
+        ocr_attempted = False
+        ocr_failed = False
 
         document_artifacts = [a for a in context.artifacts if a.kind == "document"]
         audio_artifacts = [a for a in context.artifacts if a.kind == "audio"]
@@ -201,8 +193,18 @@ class PipelineOrchestrator:
                     body=body,
                 )
 
-                if extraction_result.status in ("corrupted", "unsupported", "error"):
-                    result.warnings.extend(extraction_result.errors)
+                if any(page.ocr_applied for page in extraction_result.pages):
+                    ocr_attempted = True
+                if any("OCR" in warning and ("failed" in warning.lower() or "not available" in warning.lower())
+                       for warning in extraction_result.warnings):
+                    ocr_failed = True
+
+                if extraction_result.status in ("corrupted", "unsupported", "error", "empty"):
+                    details = extraction_result.errors or ["No extraction details were provided."]
+                    result.warnings.extend(
+                        f"Document extraction {extraction_result.status}: {detail}"
+                        for detail in details
+                    )
                     document_extraction_failed = True
                     continue
 
@@ -220,6 +222,8 @@ class PipelineOrchestrator:
                     result.warnings.append(
                         f"Document extraction persistence failed for upload {artifact.upload_id}: {exc}"
                     )
+                    document_extraction_failed = True
+                    continue
 
                 if extraction_result.pages:
                     document_page_sources[artifact.upload_id] = [
@@ -232,6 +236,12 @@ class PipelineOrchestrator:
                         (artifact.source_reference, extraction_result.full_text)
                     ]
                     document_texts[artifact.upload_id] = extraction_result.full_text
+
+                if any(text.strip() for _, text in document_page_sources.get(artifact.upload_id, [])) or document_texts.get(artifact.upload_id, "").strip():
+                    successful_document_ids.add(artifact.upload_id)
+                else:
+                    document_extraction_failed = True
+                    result.warnings.append(f"Document extraction returned no usable text for upload {artifact.upload_id}.")
 
                 result.warnings.extend(extraction_result.warnings)
 
@@ -249,9 +259,85 @@ class PipelineOrchestrator:
                 continue
 
         result.stage_statuses["extract_documents"] = "failed" if document_extraction_failed else "success"
+        result.stage_statuses["ocr"] = "failed" if ocr_failed else "success" if ocr_attempted else "skipped"
+        document_artifacts = [artifact for artifact in document_artifacts if artifact.upload_id in successful_document_ids]
 
         # ------------------------------------------------------------------
-        # Step 3: Build combined context for normalization
+        # Step 3: Transcribe supplied clean audio only after document
+        # extraction/OCR has finished.
+        # ------------------------------------------------------------------
+        transcript_sources = dict(context.transcript_sources)
+        transcription_results = dict(context.transcription_results)
+        transcription_persistence_failed = False
+        audio_artifacts = [artifact for artifact in context.artifacts if artifact.kind == "audio"]
+        if not audio_artifacts:
+            result.stage_statuses["transcribe_audio"] = "skipped"
+        else:
+            for artifact in audio_artifacts:
+                if artifact.upload_id in transcript_sources:
+                    continue
+                try:
+                    if not artifact.storage_key:
+                        raise StorageUnavailable("private audio storage reference is missing")
+                    if storage is None:
+                        storage = CloudinaryUploadStorage()
+                    audio_body = storage.read_private_object(artifact.storage_key, artifact.content_type)
+                    transcription = self.transcription_service.transcribe(
+                        upload_id=artifact.upload_id,
+                        filename=artifact.filename,
+                        content_type=artifact.content_type,
+                        body=audio_body,
+                    )
+                    if transcription.status != "success" or not transcription.text.strip():
+                        result.warnings.extend(transcription.errors or transcription.warnings or [
+                            f"Audio transcription failed for upload {artifact.upload_id}."
+                        ])
+                        continue
+                    transcript_sources[artifact.upload_id] = transcription.text
+                    transcription_results[artifact.upload_id] = transcription
+                except Exception as exc:
+                    result.warnings.append(f"Audio transcription failed for upload {artifact.upload_id}: {exc}")
+
+            for upload_id, transcription in transcription_results.items():
+                try:
+                    with db.begin_nested():
+                        save_audio_transcription(
+                            db=db, tenant_id=tenant_id, encounter_id=encounter_id,
+                            result=transcription,
+                        )
+                except Exception as exc:
+                    result.warnings.append(f"Audio transcription persistence failed for upload {upload_id}: {exc}")
+                    transcription_persistence_failed = True
+
+            result.transcription_providers = sorted({item.provider for item in transcription_results.values()})
+            transcription_complete = len(transcript_sources) == len(audio_artifacts)
+            result.stage_statuses["transcribe_audio"] = (
+                "success" if transcription_complete and not transcription_persistence_failed else "failed"
+            )
+            if not transcription_complete or transcription_persistence_failed:
+                result.status = "error"
+                result.errors.append("Audio transcription or persistence did not complete for every clean audio upload; normalization and generation were not started.")
+                result.stage_statuses.update({"normalize": "blocked", "generate": "blocked", "validate": "blocked"})
+                return result
+
+        context = context.model_copy(update={
+            "transcript_sources": transcript_sources,
+            "transcription_results": transcription_results,
+            "transcripts": [*context.transcripts, *[
+                text for upload_id, text in transcript_sources.items()
+                if upload_id not in context.transcript_sources
+            ]],
+        })
+        transcribed_audio_ids = set(context.transcript_sources.keys())
+        if not document_artifacts and not transcribed_audio_ids:
+            result.status = "error"
+            result.errors.append("No clean source could be extracted or transcribed; normalization and generation were not started.")
+            result.stage_statuses.update({"normalize": "blocked", "generate": "blocked", "validate": "blocked"})
+            result.stage_statuses["generate_provider"] = "blocked"
+            return result
+
+        # ------------------------------------------------------------------
+        # Step 4: Build combined context for normalization
         # ------------------------------------------------------------------
         text_sources: list[tuple[str, str]] = []  # (source_reference, text)
 
@@ -275,7 +361,6 @@ class PipelineOrchestrator:
 
         # Build combined artifacts list: all documents plus audio artifacts
         # that have a successful transcript
-        transcribed_audio_ids = set(context.transcript_sources.keys())
         combined_artifacts = list(document_artifacts) + [
             a for a in audio_artifacts if a.upload_id in transcribed_audio_ids
         ]
@@ -295,7 +380,7 @@ class PipelineOrchestrator:
         )
 
         # ------------------------------------------------------------------
-        # Step 4: Normalize clinical data
+        # Step 5: Normalize clinical data
         # ------------------------------------------------------------------
         normalization_run = None
         try:
@@ -322,22 +407,33 @@ class PipelineOrchestrator:
             result.stage_statuses["normalize"] = "error"
             result.errors.append(f"Normalization failed: {exc}")
             result.status = "error"
+            result.stage_statuses.update({"generate_provider": "blocked", "generate": "blocked", "validate": "blocked"})
+            return result
+
+        if normalization_result.status == "error":
+            result.status = "error"
+            if not result.errors:
+                result.errors.append("Clinical normalization failed; generation and validation were not started.")
+            result.stage_statuses["normalize"] = "error"
+            result.stage_statuses.update({"generate_provider": "blocked", "generate": "blocked", "validate": "blocked"})
             return result
 
         # If there is no usable clinical data, stop here.
         if normalization_result.status == "empty":
             result.status = "empty"
+            result.stage_statuses["generate_provider"] = "skipped"
             result.stage_statuses["generate"] = "skipped"
             result.stage_statuses["validate"] = "skipped"
             return result
 
         # ------------------------------------------------------------------
-        # Step 5: Generate structured draft
+        # Step 6: Generate structured draft
         # ------------------------------------------------------------------
         generation_run = None
         try:
             generation_result = self.generation_service.generate(normalization_result)
             result.generation_result = generation_result
+            result.stage_statuses["generate_provider"] = "success"
             result.stage_statuses["generate"] = "success"
             result.warnings.extend(generation_result.draft.global_warnings)
 
@@ -364,14 +460,22 @@ class PipelineOrchestrator:
                 result.warnings.append(
                     f"Generation/draft persistence failed: {exc}"
                 )
+                result.stage_statuses["generate"] = "error"
+                result.stage_statuses["persist_draft"] = "failed"
+                result.errors.append("Generated draft could not be persisted; it will not be reported as complete.")
+                result.status = "error"
+                result.stage_statuses["validate"] = "blocked"
+                return result
+            result.stage_statuses["persist_draft"] = "success"
         except Exception as exc:
+            result.stage_statuses["generate_provider"] = "error"
             result.stage_statuses["generate"] = "error"
             result.errors.append(f"Draft generation failed: {exc}")
             result.status = "error"
             return result
 
         # ------------------------------------------------------------------
-        # Step 6: Validate draft
+        # Step 7: Validate draft
         # ------------------------------------------------------------------
         try:
             validation_result = self.validation_service.validate(
@@ -401,7 +505,7 @@ class PipelineOrchestrator:
             return result
 
         # ------------------------------------------------------------------
-        # Step 7: Determine overall status
+        # Step 8: Determine overall status
         # ------------------------------------------------------------------
         validation_status = validation_result.status
         if validation_status == "critical":
@@ -414,6 +518,9 @@ class PipelineOrchestrator:
             result.status = "partial"
         else:
             result.status = "success"
+
+        if document_extraction_failed or ocr_failed:
+            result.status = "partial"
 
         return result
 

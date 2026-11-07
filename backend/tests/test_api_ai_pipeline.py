@@ -27,6 +27,7 @@ from app.services.ai.dependencies import (
     get_pipeline_orchestrator,
     get_transcription_service,
     get_validation_service,
+    _reset_env,
 )
 from app.services.ai.document_extractor import DocumentExtractorService
 from app.services.ai.generation_service import GenerationService
@@ -49,10 +50,12 @@ class AiPipelineDependencyTests(unittest.TestCase):
         self.assertIsInstance(extractor, DocumentExtractorService)
 
     def test_get_normalization_service(self):
+        _reset_env()
         service = get_normalization_service()
         self.assertIsInstance(service, MockNormalizationService)
 
     def test_get_generation_service(self):
+        _reset_env()
         service = get_generation_service()
         self.assertIsInstance(service, GenerationService)
 
@@ -61,6 +64,7 @@ class AiPipelineDependencyTests(unittest.TestCase):
         self.assertIsInstance(service, ValidationService)
 
     def test_get_pipeline_orchestrator_defaults(self):
+        _reset_env()
         orchestrator = get_pipeline_orchestrator()
         self.assertIsInstance(orchestrator, PipelineOrchestrator)
         self.assertIsInstance(orchestrator.transcription_service, TranscriptionService)
@@ -102,6 +106,9 @@ class AiPipelineAPITests(unittest.TestCase):
             cursor.close()
 
         Base.metadata.create_all(self.engine)
+
+        # Reset settings to defaults so tests don't pick up .env AI provider config
+        _reset_env()
 
     def tearDown(self):
         Base.metadata.drop_all(self.engine)

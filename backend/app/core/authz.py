@@ -26,6 +26,24 @@ def token_digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def _reset_tenant_context(db: Session) -> None:
+    """Reset PostgreSQL tenant context without masking the original error.
+
+    A failed request leaves PostgreSQL in an aborted transaction; roll it back
+    so the context reset can run, and never let cleanup raise and mask the
+    original database exception.
+    """
+    try:
+        db.rollback()
+    except Exception:
+        pass
+    try:
+        db.execute(text("SELECT set_config('myapp.tenant_id', NULL, true)"))
+        db.execute(text("SELECT set_config('myapp.user_id', NULL, true)"))
+    except Exception:
+        pass
+
+
 def get_authenticated_user(
     request: Request,
     db: Session = Depends(get_db),
@@ -200,8 +218,7 @@ def get_tenant_db(
         yield db
     finally:
         if is_postgresql:
-            db.execute(text("SELECT set_config('myapp.tenant_id', NULL, true)"))
-            db.execute(text("SELECT set_config('myapp.user_id', NULL, true)"))
+            _reset_tenant_context(db)
         db.info.pop("tenant_id", None)
 
 
@@ -270,8 +287,7 @@ def get_tenant_db_for_path(
         yield db
     finally:
         if is_postgresql:
-            db.execute(text("SELECT set_config('myapp.tenant_id', NULL, true)"))
-            db.execute(text("SELECT set_config('myapp.user_id', NULL, true)"))
+            _reset_tenant_context(db)
         db.info.pop("tenant_id", None)
 
 
