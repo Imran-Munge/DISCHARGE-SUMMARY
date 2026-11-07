@@ -21,13 +21,16 @@ const userFormEnd = loginPage.indexOf("</form>", userFormStart);
 const userBranch = userFormStart >= 0 && userFormEnd >= 0
   ? loginPage.slice(userFormStart, userFormEnd + "</form>".length)
   : null;
+
+test("Admin login renders only the Google sign-in option", () => {
+  assert.ok(adminBranch, "Admin conditional branch should exist");
   assert.match(adminBranch, /ds-google-button/);
   assert.match(adminBranch, /Google sign-in is not configured/);
   assert.doesNotMatch(adminBranch, /ds-user-form|autoComplete="username"|type="password"/);
 });
 
 test("User login renders username and password credentials", () => {
-  assert.ok(userBranch, "User conditional branch should exist");
+  assert.ok(userBranch, "User form should exist");
   assert.match(userBranch, /className="auth-form ds-user-form"/);
   assert.match(userBranch, /autoComplete="username"/);
   assert.match(userBranch, /autoComplete="current-password"/);
