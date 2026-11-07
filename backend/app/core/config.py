@@ -1,5 +1,6 @@
-from typing import Literal
+from typing import Literal, Self
 
+from pydantic import ModelWrapValidatorHandler, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -52,6 +53,56 @@ class Settings(BaseSettings):
     CLOUDINARY_CLOUD_NAME: str = ""
     CLOUDINARY_API_KEY: str = ""
     CLOUDINARY_API_SECRET: str = ""
+
+    # AI provider configuration
+    AI_PROVIDER: str = "mock"
+    AI_TRANSCRIPTION_PROVIDER: str = "mock"
+    AI_NORMALIZATION_PROVIDER: str = "mock"
+    AI_GENERATION_PROVIDER: str = "mock"
+    AI_VALIDATION_PROVIDER: str = "mock"
+
+    AI_ANTHROPIC_API_KEY: str = ""
+    AI_OPENAI_API_KEY: str = ""
+    AI_GOOGLE_API_KEY: str = ""
+
+    AI_REQUEST_TIMEOUT_SECONDS: int = 30
+    AI_MAX_RETRIES: int = 3
+    AI_ENABLE_REAL_PROVIDERS: bool = False
+
+    @model_validator(mode="after")
+    def _validate_ai_provider_credentials(self: Self) -> Self:
+        """Validate AI provider credentials in production.
+
+        In production, if a real AI provider is configured but its API key
+        is missing, raise a clear configuration error instead of silently
+        falling back to mock providers. In development and test, mock
+        fallback is permitted unless AI_ENABLE_REAL_PROVIDERS is True.
+        """
+        enable_real = self.AI_ENABLE_REAL_PROVIDERS
+        if self.APP_ENV.lower() != "production" and not enable_real:
+            return self
+
+        provider_map: dict[str, str] = {
+            "AI_TRANSCRIPTION_PROVIDER": "AI_OPENAI_API_KEY",
+            "AI_NORMALIZATION_PROVIDER": "AI_ANTHROPIC_API_KEY",
+            "AI_GENERATION_PROVIDER": "AI_ANTHROPIC_API_KEY",
+        }
+
+        missing: list[str] = []
+        for provider_field, key_field in provider_map.items():
+            provider_name = getattr(self, provider_field) or "mock"
+            if provider_name == "mock":
+                continue
+            api_key = getattr(self, key_field)
+            if not api_key:
+                missing.append(f"{provider_field}={provider_name} but {key_field} is not set")
+
+        if missing:
+            raise ValueError(
+                "AI provider credentials missing: " + "; ".join(missing)
+            )
+
+        return self
 
     model_config = SettingsConfigDict(
         env_file=".env",

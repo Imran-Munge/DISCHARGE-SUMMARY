@@ -43,6 +43,7 @@ class ProviderTranscriptionResult(BaseModel):
         default=None, ge=0, le=100, description="Overall confidence score (0-100), if available"
     )
     warnings: list[str] = Field(default_factory=list, description="Non-fatal provider warnings")
+    errors: list[str] = Field(default_factory=list, description="Non-fatal provider errors")
     provider: str = Field(..., description="Provider name (e.g. 'mock', 'whisper', 'google')")
     model: str | None = Field(default=None, description="Model identifier used by the provider")
 

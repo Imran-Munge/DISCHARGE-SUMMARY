@@ -5,16 +5,53 @@ from app.services.ai.generation_service import GenerationService
 from app.services.ai.mock_transcription_provider import MockTranscriptionProvider
 from app.services.ai.normalization_service import MockNormalizationService
 from app.services.ai.pipeline import PipelineOrchestrator
+from app.services.ai.providers_real import (
+    AnthropicGenerationProvider,
+    AnthropicNormalizationProvider,
+    GeminiGenerationProvider,
+    GeminiNormalizationProvider,
+    OpenAITranscriptionProvider,
+)
 from app.services.ai.transcription_service import TranscriptionService
 from app.services.ai.validation_service import ValidationService
+from app.core.config import settings
+
+
+def _should_use_real_providers() -> bool:
+    """Return True when real AI providers should be activated.
+
+    Real providers are active when APP_ENV=production OR when
+    AI_ENABLE_REAL_PROVIDERS=True is set explicitly.
+    """
+    return settings.APP_ENV.lower() == "production" or settings.AI_ENABLE_REAL_PROVIDERS
+
+
+def _require_ai_credentials(provider_name: str, api_key: str | None) -> None:
+    """Raise a clear error when a real provider is configured but
+    its API key is missing. Applies when real providers are enabled
+    (APP_ENV=production or AI_ENABLE_REAL_PROVIDERS=True)."""
+    if _should_use_real_providers() and provider_name != "mock" and not api_key:
+        raise ValueError(
+            f"AI provider '{provider_name}' is configured but its API key "
+            "is not set. Set the corresponding AI_*_API_KEY environment variable, or "
+            "switch to the mock provider (AI_*_PROVIDER=mock)."
+        )
 
 
 def get_transcription_service() -> TranscriptionService:
-    """Provide a TranscriptionService backed by the mock transcription provider.
+    """Provide a TranscriptionService.
 
-    The mock provider makes no network calls and transcribes no real audio.
-    A configured, approved transcription provider is required for production.
+    Uses a real OpenAI Whisper provider when AI_TRANSCRIPTION_PROVIDER is
+    configured with credentials and real providers are enabled
+    (APP_ENV=production or AI_ENABLE_REAL_PROVIDERS=True); otherwise falls back
+    to the mock provider.
     """
+    if _should_use_real_providers():
+        provider_name = settings.AI_TRANSCRIPTION_PROVIDER or settings.AI_PROVIDER or "mock"
+        if provider_name == "openai":
+            _require_ai_credentials("openai", settings.AI_OPENAI_API_KEY)
+            if settings.AI_OPENAI_API_KEY:
+                return TranscriptionService(provider=OpenAITranscriptionProvider())
     return TranscriptionService(provider=MockTranscriptionProvider())
 
 
@@ -27,21 +64,51 @@ def get_document_extractor() -> DocumentExtractorService:
     return DocumentExtractorService()
 
 
-def get_normalization_service() -> MockNormalizationService:
-    """Provide the mock clinical normalization service.
+def get_normalization_service():
+    """Provide a clinical normalization service.
 
-    Uses deterministic regex extraction. Makes no network calls and contains
-    no clinical knowledge - safe for tests and local development.
+    Uses a real provider when configured with credentials and real providers
+    are enabled (APP_ENV=production or AI_ENABLE_REAL_PROVIDERS=True);
+    otherwise falls back to the mock service.
+    Supported provider names: "anthropic", "gemini", "mock".
+    When real providers are enabled, a configured real provider with missing
+    credentials raises an error instead of silently falling back to mock.
     """
+    if _should_use_real_providers():
+        provider_name = settings.AI_NORMALIZATION_PROVIDER or settings.AI_PROVIDER or "mock"
+        if provider_name == "anthropic":
+            _require_ai_credentials("anthropic", settings.AI_ANTHROPIC_API_KEY)
+            if settings.AI_ANTHROPIC_API_KEY:
+                return AnthropicNormalizationProvider()
+        if provider_name == "gemini":
+            _require_ai_credentials("gemini", settings.AI_GOOGLE_API_KEY)
+            if settings.AI_GOOGLE_API_KEY:
+                return GeminiNormalizationProvider()
     return MockNormalizationService()
 
 
-def get_generation_service() -> GenerationService:
-    """Provide the mock draft generation service.
 
-    Builds structured draft sections from normalized data. Always emits
-    status "draft" - never "approved" or "final".
+def get_generation_service():
+    """Provide a draft generation service.
+
+    Uses a real provider when configured with credentials and real providers
+    are enabled (APP_ENV=production or AI_ENABLE_REAL_PROVIDERS=True);
+    otherwise falls back to the mock service.
+    Supported provider names: "anthropic", "gemini", "mock".
+    Always emits status "draft" - never "approved" or "final".
+    When real providers are enabled, a configured real provider with missing
+    credentials raises an error instead of silently falling back to mock.
     """
+    if _should_use_real_providers():
+        provider_name = settings.AI_GENERATION_PROVIDER or settings.AI_PROVIDER or "mock"
+        if provider_name == "anthropic":
+            _require_ai_credentials("anthropic", settings.AI_ANTHROPIC_API_KEY)
+            if settings.AI_ANTHROPIC_API_KEY:
+                return AnthropicGenerationProvider()
+        if provider_name == "gemini":
+            _require_ai_credentials("gemini", settings.AI_GOOGLE_API_KEY)
+            if settings.AI_GOOGLE_API_KEY:
+                return GeminiGenerationProvider()
     return GenerationService()
 
 
