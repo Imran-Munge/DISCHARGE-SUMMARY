@@ -4242,3 +4242,103 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
     transition: none !important;
   }
 }
+
+
+/* Login page: compact checkbox and short-viewport layout corrections */
+.ds-field.legal-agreement input[type="checkbox"] {
+  width: 14px;
+  min-width: 14px;
+  max-width: 14px;
+  height: 14px;
+  min-height: 14px;
+  padding: 0;
+  margin: 0;
+  border-radius: 4px;
+  flex: 0 0 14px;
+  accent-color: #145438;
+}
+
+@media (max-height: 800px) and (min-width: 761px) {
+  .ds-login-header {
+    height: 60px;
+    min-height: 60px;
+    flex-basis: 60px;
+  }
+  .ds-login-layout {
+    min-height: 0;
+    padding: 10px 0 12px;
+  }
+  .ds-login-hero {
+    min-height: clamp(420px, calc(100svh - 140px), 620px);
+  }
+  .ds-hero-content {
+    padding-top: 24px;
+    padding-bottom: 64px;
+  }
+  .ds-hero-content h1 {
+    margin: 18px 0 12px;
+    font-size: clamp(38px, 3vw, 50px);
+  }
+  .ds-benefits { margin-top: 20px; }
+  .ds-login-card {
+    padding: 22px clamp(22px, 2.4vw, 34px);
+  }
+  .ds-card-mark { margin-bottom: 12px; }
+  .ds-card-subtitle { margin-bottom: 15px; }
+  .ds-role-tabs { margin-bottom: 15px; }
+  .ds-user-form { gap: 12px; }
+  .ds-field input { height: 46px; }
+  .ds-submit {
+    min-height: 46px;
+    height: 46px;
+  }
+  .ds-security-note {
+    margin-top: 14px;
+    padding-top: 12px;
+  }
+  .ds-login-legal {
+    margin-top: 12px;
+    padding-top: 10px;
+  }
+}
+
+@media (max-height: 740px) and (min-width: 761px) {
+  .ds-login-header {
+    height: 56px;
+    min-height: 56px;
+    flex-basis: 56px;
+  }
+  .ds-login-layout { padding: 6px 0 8px; }
+  .ds-login-hero {
+    min-height: clamp(390px, calc(100svh - 130px), 540px);
+  }
+  .ds-hero-content {
+    padding-top: 18px;
+    padding-bottom: 54px;
+  }
+  .ds-hero-content h1 {
+    margin: 14px 0 10px;
+    font-size: clamp(36px, 2.8vw, 46px);
+  }
+  .ds-benefits { margin-top: 14px; }
+  .ds-login-card {
+    padding: 16px clamp(20px, 2.2vw, 30px);
+  }
+  .ds-card-mark { margin-bottom: 9px; }
+  .ds-card-subtitle { margin: 8px 0 10px; }
+  .ds-role-tabs { margin-bottom: 10px; }
+  .ds-user-form { gap: 10px; }
+  .ds-field input { height: 42px; }
+  .ds-submit {
+    min-height: 42px;
+    height: 42px;
+  }
+  .ds-security-note {
+    margin-top: 10px;
+    padding-top: 9px;
+  }
+  .ds-login-legal {
+    margin-top: 8px;
+    padding-top: 8px;
+  }
+}
