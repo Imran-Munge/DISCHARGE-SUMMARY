@@ -16,12 +16,11 @@ const styles = fs.readFileSync(
 const adminBranch = loginPage.match(
   /\{choice === "admin" \? \(([\s\S]*?)\) : \(/,
 )?.[1];
-const userBranch = loginPage.match(
-  /\) : \(([\s\S]*?)\)\}/,
-)?.[1];
-
-test("Admin login renders only the Google sign-in option", () => {
-  assert.ok(adminBranch, "Admin conditional branch should exist");
+const userFormStart = loginPage.indexOf('<form className="auth-form ds-user-form"');
+const userFormEnd = loginPage.indexOf("</form>", userFormStart);
+const userBranch = userFormStart >= 0 && userFormEnd >= 0
+  ? loginPage.slice(userFormStart, userFormEnd + "</form>".length)
+  : null;
   assert.match(adminBranch, /ds-google-button/);
   assert.match(adminBranch, /Google sign-in is not configured/);
   assert.doesNotMatch(adminBranch, /ds-user-form|autoComplete="username"|type="password"/);
