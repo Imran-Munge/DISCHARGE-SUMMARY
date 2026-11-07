@@ -11,12 +11,20 @@ from app.core.authz import (
     get_tenant_db,
     get_tenant_id_from_db,
 )
-from app.models import DischargeSummary, DoctorReview, Encounter, Patient, UploadObject
+from app.models import (
+    DischargeSummary, DoctorReview, DraftVersion, Encounter, GeneratedPDF,
+    Patient, UploadObject, ValidationResult,
+)
 from app.schemas.ai_pipeline import PipelineResponse, map_pipeline_result
-from app.schemas.encounters import EncounterCreate, EncounterResponse, EncounterUpdate, SummaryResponse
+from app.schemas.encounters import (
+    DraftDetailsResponse, DraftSectionEditRequest, DraftSectionEditResponse,
+    EncounterCreate, EncounterResponse, EncounterUpdate, PDFDownloadResponse,
+    PDFGenerationResponse, SummaryResponse,
+)
 from app.services.ai.dependencies import get_pipeline_orchestrator
 from app.services.ai.pipeline import PipelineOrchestrator
 from app.services.audit import record_event
+from app.services.pdf import generate_discharge_summary_pdf, get_pdf_download_url
 
 router = APIRouter(prefix="/v1", tags=["encounters"])
 
@@ -380,6 +388,350 @@ def decide_doctor_review(
     db.commit()
     db.refresh(encounter)
     return _response(encounter, db.get(Patient, encounter.patient_id))
+
+
+@router.get(
+    "/encounters/{encounter_id}/draft",
+    response_model=DraftDetailsResponse,
+    tags=["encounters"],
+)
+def get_draft_details(
+    encounter_id: UUID,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+) -> DraftDetailsResponse:
+    """Retrieve draft details for doctor review.
+
+    Returns draft sections, validation issues, missing information and
+    source references for the latest draft version of an encounter.
+    """
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    encounter = _get(db, encounter_id, tenant_id)
+
+    summary = encounter.summary
+    if summary is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No discharge summary found for this encounter",
+        )
+
+    # Find the latest draft version for this encounter
+    latest_version = db.scalar(
+        select(DraftVersion)
+        .where(DraftVersion.encounter_id == encounter_id)
+        .order_by(DraftVersion.version_number.desc())
+        .limit(1)
+    )
+    if latest_version is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No draft version found for this encounter",
+        )
+
+    # Find the latest validation result
+    validation_result = db.scalar(
+        select(ValidationResult)
+        .where(ValidationResult.encounter_id == encounter_id)
+        .order_by(ValidationResult.created_at.desc())
+        .limit(1)
+    )
+
+    # Build sections from draft version content
+    content = latest_version.content or {}
+    sections = content.get("sections", {}) if isinstance(content, dict) else {}
+
+    section_responses = {}
+    for key, section_data in sections.items():
+        if isinstance(section_data, dict):
+            section_responses[key] = DraftSectionEditResponse(
+                section_key=key,
+                text=section_data.get("text", ""),
+                source_references=list(section_data.get("source_references", [])),
+                missing_information=list(section_data.get("missing_information", [])),
+                conflicts=list(section_data.get("conflicts", [])),
+            )
+
+    validation_issues = []
+    if validation_result is not None:
+        for issue in validation_result.issues_detail:
+            validation_issues.append({
+                "severity": issue.severity,
+                "field": issue.field,
+                "description": issue.description,
+                "source_references": list(issue.source_references),
+                "section": issue.section,
+            })
+
+    return DraftDetailsResponse(
+        encounter_id=encounter_id,
+        summary_status=summary.status,
+        version_number=latest_version.version_number,
+        sections=section_responses,
+        validation_issues=validation_issues,
+        missing_information=list(content.get("missing_information", [])) if isinstance(content, dict) else [],
+        conflicts=list(content.get("conflicts", [])) if isinstance(content, dict) else [],
+        requires_clinician_review=True,
+    )
+
+
+@router.patch(
+    "/encounters/{encounter_id}/draft/sections/{section_key}",
+    response_model=DraftSectionEditResponse,
+    tags=["encounters"],
+)
+def edit_draft_section(
+    encounter_id: UUID,
+    section_key: str,
+    payload: DraftSectionEditRequest,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+) -> DraftSectionEditResponse:
+    """Edit a single draft section's text.
+
+    Only drafts in 'draft' or 'in_review' status can be edited.
+    Approved summaries are immutable.
+    """
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    encounter = _get(db, encounter_id, tenant_id)
+
+    summary = encounter.summary
+    if summary is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No discharge summary found for this encounter",
+        )
+    if summary.status not in ("draft", "in_review"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only draft or in_review summaries can be edited",
+        )
+
+    # Find the latest draft version
+    latest_version = db.scalar(
+        select(DraftVersion)
+        .where(DraftVersion.encounter_id == encounter_id)
+        .order_by(DraftVersion.version_number.desc())
+        .limit(1)
+    )
+    if latest_version is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No draft version found for this encounter",
+        )
+
+    # Update the section content
+    content = latest_version.content or {}
+    sections = content.get("sections", {}) if isinstance(content, dict) else {}
+
+    if section_key not in sections:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Section '{section_key}' not found in draft",
+        )
+
+    # Update the section
+    sections[section_key]["text"] = payload.text
+
+    # Update the draft version content
+    latest_version.content = content
+    db.add(latest_version)
+
+    record_event(
+        db,
+        action="encounter.doctor_review.draft.edited",
+        resource_type="encounter",
+        outcome="success",
+        actor_user_id=identity.user.id,
+        actor_type="user",
+        tenant_id=tenant_id,
+        resource_id=encounter_id,
+        reason_code="section_edited",
+        previous_status=summary.status,
+        new_status=summary.status,
+    )
+    db.commit()
+    db.refresh(latest_version)
+
+    updated_section = sections[section_key]
+    return DraftSectionEditResponse(
+        section_key=section_key,
+        text=updated_section.get("text", ""),
+        source_references=list(updated_section.get("source_references", [])),
+        missing_information=list(updated_section.get("missing_information", [])),
+        conflicts=list(updated_section.get("conflicts", [])),
+    )
+
+
+@router.post(
+    "/encounters/{encounter_id}/pdf/generate",
+    response_model=PDFGenerationResponse,
+    tags=["encounters"],
+)
+def generate_pdf(
+    encounter_id: UUID,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+) -> PDFGenerationResponse:
+    """Generate a PDF from an approved draft version.
+
+    Only approved summaries can generate a PDF.
+    """
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    encounter = _get(db, encounter_id, tenant_id)
+
+    summary = encounter.summary
+    if summary is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No discharge summary found for this encounter",
+        )
+    if summary.status != "approved":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only approved summaries can generate a PDF",
+        )
+
+    # Find the latest draft version
+    latest_version = db.scalar(
+        select(DraftVersion)
+        .where(DraftVersion.encounter_id == encounter_id)
+        .order_by(DraftVersion.version_number.desc())
+        .limit(1)
+    )
+    if latest_version is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No draft version found for this encounter",
+        )
+
+    # Check if a completed PDF already exists
+    existing_pdf = db.scalar(
+        select(GeneratedPDF)
+        .where(GeneratedPDF.encounter_id == encounter_id)
+        .where(GeneratedPDF.status == "completed")
+        .order_by(GeneratedPDF.created_at.desc())
+        .limit(1)
+    )
+    if existing_pdf is not None:
+        return PDFGenerationResponse(
+            encounter_id=encounter_id,
+            status="completed",
+            generation_date=existing_pdf.generation_date,
+            download_url=get_pdf_download_url(existing_pdf.storage_key),
+        )
+
+    # Create a new PDF record
+    pdf_record = GeneratedPDF(
+        tenant_id=tenant_id,
+        encounter_id=encounter_id,
+        draft_version_id=latest_version.id,
+        status="pending",
+    )
+    db.add(pdf_record)
+    db.flush()
+
+    record_event(
+        db,
+        action="encounter.pdf.generated",
+        resource_type="encounter",
+        outcome="success",
+        actor_user_id=identity.user.id,
+        actor_type="user",
+        tenant_id=tenant_id,
+        resource_id=encounter_id,
+        reason_code="generation_initiated",
+    )
+    db.commit()
+
+    try:
+        generate_discharge_summary_pdf(
+            db_session=db,
+            encounter=encounter,
+            draft_version=latest_version,
+            generated_pdf=pdf_record,
+        )
+        db.commit()
+        db.refresh(pdf_record)
+    except Exception as exc:
+        pdf_record.status = "failed"
+        pdf_record.failure_reason = str(exc)
+        db.commit()
+        return PDFGenerationResponse(
+            encounter_id=encounter_id,
+            status="failed",
+            failure_reason=str(exc),
+        )
+
+    return PDFGenerationResponse(
+        encounter_id=encounter_id,
+        status="completed",
+        generation_date=pdf_record.generation_date,
+        download_url=get_pdf_download_url(pdf_record.storage_key),
+    )
+
+
+@router.get(
+    "/encounters/{encounter_id}/pdf/download",
+    response_model=PDFDownloadResponse,
+    tags=["encounters"],
+)
+def download_pdf(
+    encounter_id: UUID,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+) -> PDFDownloadResponse:
+    """Get a secure download URL for the approved PDF.
+
+    Only approved summaries with a completed PDF can be downloaded.
+    """
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    encounter = _get(db, encounter_id, tenant_id)
+
+    summary = encounter.summary
+    if summary is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No discharge summary found for this encounter",
+        )
+    if summary.status != "approved":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only approved summaries have a PDF available",
+        )
+
+    pdf_record = db.scalar(
+        select(GeneratedPDF)
+        .where(GeneratedPDF.encounter_id == encounter_id)
+        .where(GeneratedPDF.status == "completed")
+        .order_by(GeneratedPDF.created_at.desc())
+        .limit(1)
+    )
+    if pdf_record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No completed PDF found for this encounter",
+        )
+
+    record_event(
+        db,
+        action="encounter.pdf.downloaded",
+        resource_type="encounter",
+        outcome="success",
+        actor_user_id=identity.user.id,
+        actor_type="user",
+        tenant_id=tenant_id,
+        resource_id=encounter_id,
+        reason_code="pdf_downloaded",
+    )
+    db.commit()
+
+    # Increment download count
+    pdf_record.download_count = (pdf_record.download_count or 0) + 1
+    db.commit()
+
+    return PDFDownloadResponse(
+        download_url=get_pdf_download_url(pdf_record.storage_key),
+    )
 
 
 @router.patch("/encounters/{encounter_id}", response_model=EncounterResponse)

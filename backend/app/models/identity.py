@@ -789,6 +789,61 @@ class DoctorReview(UUIDPrimaryKey, Timestamped, Base):
 
 
 # ---------------------------------------------------------------------------
+# Generated PDFs
+# ---------------------------------------------------------------------------
+
+
+class GeneratedPDF(UUIDPrimaryKey, Timestamped, Base):
+    """Generated PDF for an approved discharge summary draft version."""
+
+    __tablename__ = "generated_pdfs"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'completed', 'failed')",
+            name="ck_generated_pdfs_status",
+        ),
+        Index("ix_generated_pdfs_encounter", "encounter_id"),
+        Index("ix_generated_pdfs_status", "status"),
+        ForeignKeyConstraint(
+            ["tenant_id", "encounter_id"],
+            ["encounters.tenant_id", "encounters.id"],
+            name="fk_generated_pdfs_encounter_tenant",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["draft_version_id"],
+            ["draft_versions.id"],
+            name="fk_generated_pdfs_draft_version",
+            ondelete="CASCADE",
+        ),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    encounter_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    draft_version_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("draft_versions.id", ondelete="RESTRICT"), nullable=False
+    )
+    storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="pending", server_default="pending"
+    )
+    generation_date: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    download_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    failure_reason: Mapped[str | None] = mapped_column(Text)
+    generation_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+
+    draft_version: Mapped[DraftVersion] = relationship()
+
+
+# ---------------------------------------------------------------------------
 # Processing operations
 # ---------------------------------------------------------------------------
 

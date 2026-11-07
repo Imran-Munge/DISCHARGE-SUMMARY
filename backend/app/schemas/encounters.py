@@ -85,3 +85,59 @@ class EncounterResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     summary: SummaryResponse | None
+
+
+# ---------------------------------------------------------------------------
+# Draft section editing
+# ---------------------------------------------------------------------------
+
+
+class DraftSectionEditRequest(BaseModel):
+    """Request to update a single draft section's text."""
+    model_config = {"extra": "forbid"}
+    text: str = Field(..., min_length=1, max_length=100000)
+
+
+class DraftSectionEditResponse(BaseModel):
+    """Response after editing a draft section."""
+    model_config = {"extra": "forbid"}
+    section_key: str
+    text: str
+    source_references: list[str] = Field(default_factory=list)
+    missing_information: list[str] = Field(default_factory=list)
+    conflicts: list[str] = Field(default_factory=list)
+
+
+class DraftDetailsResponse(BaseModel):
+    """Full draft details for doctor review."""
+    model_config = {"extra": "forbid"}
+    encounter_id: UUID
+    summary_status: Literal["draft", "in_review", "approved"]
+    version_number: int
+    sections: dict[str, DraftSectionEditResponse] = Field(default_factory=dict)
+    validation_issues: list[dict] = Field(default_factory=list)
+    missing_information: list[str] = Field(default_factory=list)
+    conflicts: list[str] = Field(default_factory=list)
+    requires_clinician_review: bool = True
+
+
+# ---------------------------------------------------------------------------
+# PDF generation
+# ---------------------------------------------------------------------------
+
+
+class PDFGenerationResponse(BaseModel):
+    """Response after requesting PDF generation."""
+    model_config = {"extra": "forbid"}
+    encounter_id: UUID
+    status: Literal["pending", "completed", "failed"]
+    generation_date: datetime | None = None
+    download_url: str | None = None
+    failure_reason: str | None = None
+
+
+class PDFDownloadResponse(BaseModel):
+    """Secure download URL for an approved PDF."""
+    model_config = {"extra": "forbid"}
+    download_url: str
+    expires_in_seconds: int = 300

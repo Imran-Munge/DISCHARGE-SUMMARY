@@ -1,0 +1,497 @@
+"use client";
+
+import {
+  useCallback, useEffect, useRef, useState,
+} from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { Icon } from "../lib/Icon";
+import { WorkspaceHeader } from "../lib/WorkspaceHeader";
+import { ToastProvider, useToast } from "../lib/Toast";
+
+const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+
+type ValidationIssue = {
+  severity: string;
+  field: string;
+  description: string;
+  source_references: string[];
+  section: string | null;
+};
+
+type DraftSection = {
+  section_key: string;
+  text: string;
+  source_references: string[];
+  missing_information: string[];
+  conflicts: string[];
+};
+
+type DraftDetails = {
+  encounter_id: string;
+  summary_status: string;
+  version_number: number;
+  sections: Record<string, DraftSection>;
+  validation_issues: ValidationIssue[];
+  missing_information: string[];
+  conflicts: string[];
+  requires_clinician_review: boolean;
+};
+
+type PDFStatus = {
+  download_url: string;
+  expires_in_seconds: number;
+};
+
+function ReviewPageInner() {
+  const router = useRouter();
+  const { addToast } = useToast();
+  const params = useRouter();
+
+  const encounterId = (params as any).query?.encounter_id || "";
+  const [draft, setDraft] = useState<DraftDetails | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [pdfStatus, setPdfStatus] = useState<"idle" | "generating" | "ready" | "failed">("idle");
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [editSectionKey, setEditSectionKey] = useState<string | null>(null);
+  const [editText, setEditText] = useState("");
+  const [confirmDecision, setConfirmDecision] = useState<"approve" | "reject" | "request_changes" | null>(null);
+
+  const showSuccessToast = useCallback((message: string) => addToast(message, "success"), [addToast]);
+  const showErrorToast = useCallback((message: string) => addToast(message, "error"), [addToast]);
+
+  useEffect(() => {
+    const redirectToLogin = () => router.push("/login");
+    window.addEventListener("summary-auth-required", redirectToLogin);
+    return () => window.removeEventListener("summary-auth-required", redirectToLogin);
+  }, [router]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadDraft() {
+      setLoading(true);
+      try {
+        const data = await requestJson<DraftDetails>(`/v1/encounters/${encounterId}/draft`);
+        if (cancelled) return;
+        setDraft(data);
+      } catch (error) {
+        if (!cancelled) showErrorToast(error instanceof Error ? error.message : "Unable to load draft.");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    if (encounterId) void loadDraft();
+    return () => { cancelled = true; };
+  }, [encounterId, showErrorToast]);
+
+  async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+    let response: Response;
+    try {
+      response = await fetch(`${API}${path}`, {
+        ...init,
+        credentials: "include",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+      });
+    } catch {
+      throw new Error("Unable to reach the server. Check your connection and try again.");
+    }
+    if (response.status === 401) {
+      window.dispatchEvent(new Event("summary-auth-required"));
+      throw new Error("Your session has expired. Sign in again to continue.");
+    }
+    const data = await response.json().catch(() => null);
+    const detail = data?.detail;
+    let message = "The request could not be completed.";
+    if (typeof detail === "string") message = detail;
+    else if (Array.isArray(detail)) {
+      const messages = detail.map((entry) => entry?.message || entry?.msg).filter(Boolean);
+      if (messages.length) message = messages.join(" ");
+    }
+    if (!response.ok) throw new Error(message);
+    return data as T;
+  }
+
+  async function requestNoContent(path: string, init?: RequestInit): Promise<void> {
+    let response: Response;
+    try {
+      response = await fetch(`${API}${path}`, {
+        ...init, credentials: "include", cache: "no-store",
+        headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+      });
+    } catch {
+      throw new Error("Unable to reach the server. Check your connection and try again.");
+    }
+    if (response.status === 401) {
+      window.dispatchEvent(new Event("summary-auth-required"));
+      throw new Error("Your session has expired. Sign in again to continue.");
+    }
+    if (!response.ok) throw new Error(await response.text().then(t => t || "The request could not be completed."));
+  }
+
+  async function editSection(sectionKey: string, text: string) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const updated = await requestJson<{ section_key: string; text: string; source_references: string[]; missing_information: string[]; conflicts: string[] }>(
+        `/v1/encounters/${encounterId}/draft/sections/${sectionKey}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ text }),
+        },
+      );
+      setDraft((current) => {
+        if (!current) return current;
+        return {
+          ...current,
+          sections: {
+            ...current.sections,
+            [sectionKey]: {
+              ...current.sections[sectionKey],
+              text: updated.text,
+              source_references: updated.source_references,
+              missing_information: updated.missing_information,
+              conflicts: updated.conflicts,
+            },
+          },
+        };
+      });
+      setEditSectionKey(null);
+      setEditText("");
+      showSuccessToast("Section updated successfully");
+    } catch (error) {
+      showErrorToast(error instanceof Error ? error.message : "Section could not be updated.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function generatePDF() {
+    if (busy) return;
+    setBusy(true);
+    setPdfStatus("generating");
+    try {
+      const result = await requestJson<{ encounter_id: string; status: string; generation_date: string | null; download_url: string | null; failure_reason: string | null }>(
+        `/v1/encounters/${encounterId}/pdf/generate`,
+        { method: "POST" },
+      );
+      if (result.status === "completed" && result.download_url) {
+        setPdfStatus("ready");
+        setPdfUrl(result.download_url);
+        showSuccessToast("PDF generated successfully");
+      } else if (result.status === "failed") {
+        setPdfStatus("failed");
+        showErrorToast(result.failure_reason || "PDF generation failed.");
+      } else {
+        setPdfStatus("idle");
+        showSuccessToast("PDF generation started.");
+      }
+    } catch (error) {
+      setPdfStatus("failed");
+      showErrorToast(error instanceof Error ? error.message : "PDF generation failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function downloadPDF() {
+    if (!pdfUrl) return;
+    try {
+      const result = await requestJson<{ download_url: string; expires_in_seconds: number }>(
+        `/v1/encounters/${encounterId}/pdf/download`,
+      );
+      window.location.href = result.download_url;
+      showSuccessToast("PDF download started.");
+    } catch (error) {
+      showErrorToast(error instanceof Error ? error.message : "PDF download failed.");
+    }
+  }
+
+  async function decideReview(decision: "approve" | "reject" | "request_changes") {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await requestNoContent(`/v1/encounters/${encounterId}/doctor-review`, {
+        method: "PATCH",
+        body: JSON.stringify({ decision }),
+      });
+      showSuccessToast(`Summary ${decision} successfully`);
+      setDraft((current) => {
+        if (!current) return current;
+        return { ...current, summary_status: decision === "reject" ? "rejected" : decision === "approve" ? "approved" : "draft" };
+      });
+      setConfirmDecision(null);
+    } catch (error) {
+      showErrorToast(error instanceof Error ? error.message : "Review decision could not be recorded.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const severityColor: Record<string, string> = {
+    critical: "#b00020",
+    error: "#d32f2f",
+    warning: "#b35900",
+    info: "#1a5f7a",
+  };
+
+  const sections = draft ? Object.entries(draft.sections) : [];
+
+  if (loading) {
+    return (
+      <main className="patient-workspace">
+        <WorkspaceHeader active="drafts" />
+        <div className="patient-workspace-content">
+          <div className="create-summary-redesign">
+            <div className="create-summary-header">
+              <Link href="/drafts" className="create-summary-back secondary-button">
+                <Icon name="chevron-left" size={16} /> Back to drafts
+              </Link>
+              <h1>Doctor Review</h1>
+            </div>
+            <div className="intake-feedback">Loading draft review…</div>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  if (!draft) {
+    return (
+      <main className="patient-workspace">
+        <WorkspaceHeader active="drafts" />
+        <div className="patient-workspace-content">
+          <div className="create-summary-redesign">
+            <div className="create-summary-header">
+              <Link href="/drafts" className="create-summary-back secondary-button">
+                <Icon name="chevron-left" size={16} /> Back to drafts
+              </Link>
+              <h1>Doctor Review</h1>
+            </div>
+            <div className="intake-feedback intake-feedback-error">Unable to load draft details.</div>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <main className="patient-workspace">
+      <WorkspaceHeader active="drafts" />
+      <div className="patient-workspace-content">
+        <div className="create-summary-redesign">
+          <div className="create-summary-header">
+            <Link href="/drafts" className="create-summary-back secondary-button">
+              <Icon name="chevron-left" size={16} /> Back to drafts
+            </Link>
+            <div>
+              <p className="eyebrow">DOCTOR REVIEW</h1>
+              <h1>Draft Summary Review<span>.</span></h1>
+              <p className="patient-workspace-lead">
+                Version {draft.version_number} &bull; Status: {draft.summary_status}
+                &bull; {draft.requires_clinician_review ? "Clinician review required" : "Review complete"}
+              </p>
+            </div>
+          </div>
+
+          {/* Validation issues banner */}
+          {draft.validation_issues.length > 0 && (
+            <div className="intake-feedback intake-feedback-warning" role="status">
+              <strong>Validation Issues:</strong>
+              <ul style={{ marginTop: 8, marginBottom: 0, paddingLeft: 20 }}>
+                {draft.validation_issues.map((issue, idx) => (
+                  <li key={idx}>
+                    <span style={{ color: severityColor[issue.severity] || "#1a5f7a", fontWeight: 600 }}>
+                      [{issue.severity.toUpperCase()}]
+                    </span>{" "}
+                    {issue.field}: {issue.description}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Draft sections */}
+          <div className="summary-panel">
+            <header className="summary-panel-header">
+              <div className="summary-panel-title">
+                <p className="summary-panel-eyebrow eyebrow">DRAFT SECTIONS</h2>
+                <h2>Review and Edit</h2>
+              </div>
+            </header>
+            <div className="summary-panel-body">
+              {sections.length === 0 && (
+                <p className="summary-empty-sections">No draft sections available.</p>
+              )}
+              {sections.map(([sectionKey, section]) => (
+                <article key={sectionKey} className="draft-section-card">
+                  <div className="draft-section-header">
+                    <h3 className="draft-section-title">{sectionKey.replace(/_/g, " ").toUpperCase()}</h3>
+                    <div className="draft-section-actions">
+                      {editSectionKey === sectionKey ? (
+                        <>
+                          <button className="secondary-button" type="button" onClick={() => editSection(sectionKey, editText)} disabled={busy}>
+                            {busy ? "Saving…" : "Save"}
+                          </button>
+                          <button className="secondary-button outline" type="button" onClick={() => { setEditSectionKey(null); setEditText(""); }}>
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button className="secondary-button" type="button" onClick={() => {
+                          setEditSectionKey(sectionKey);
+                          setEditText(section.text);
+                        }} disabled={busy || draft.summary_status === "approved"}>
+                          Edit
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="draft-section-body">
+                    {editSectionKey === sectionKey ? (
+                      <textarea
+                        className="draft-section-edit"
+                        value={editText}
+                        onChange={(e) => setEditText(e.target.value)}
+                        rows={6}
+                        disabled={busy}
+                        placeholder="Section text…"
+                      />
+                    ) : (
+                      <div className="draft-section-text">{section.text || "<em>No text</em>"}</div>
+                    )}
+                    {section.missing_information.length > 0 && (
+                      <div className="draft-section-missing">
+                        <strong>Missing:</strong> {section.missing_information.join(", ")}
+                      </div>
+                    )}
+                    {section.conflicts.length > 0 && (
+                      <div className="draft-section-conflicts">
+                        <strong>Conflicts:</strong> {section.conflicts.join(", ")}
+                      </div>
+                    )}
+                    {section.source_references.length > 0 && (
+                      <div className="draft-section-refs">
+                        <strong>Source refs:</strong>
+                        {section.source_references.map((ref, i) => (
+                          <span key={i} className="source-ref">{ref}</span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </div>
+          </div>
+
+          {/* Review actions */}
+          {draft.summary_status !== "approved" && (
+            <div className="review-actions">
+              <h3>Doctor Decision</h3>
+              <p>Review the draft sections above and make a decision:</p>
+              <div className="decision-buttons">
+                <button
+                  className="primary-button approve-button"
+                  type="button"
+                  onClick={() => setConfirmDecision("approve")}
+                  disabled={busy || draft.summary_status === "approved"}
+                >
+                  <Icon name="check" size={16} /> Approve Summary
+                </button>
+                <button
+                  className="secondary-button reject-button"
+                  type="button"
+                  onClick={() => setConfirmDecision("reject")}
+                  disabled={busy || draft.summary_status === "approved"}
+                >
+                  <Icon name="x" size={16} /> Reject Summary
+                </button>
+                <button
+                  className="secondary-button request-changes-button"
+                  type="button"
+                  onClick={() => setConfirmDecision("request_changes")}
+                  disabled={busy || draft.summary_status === "approved"}
+                >
+                  <Icon name="refresh-ccw" size={16} /> Request Changes
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Confirmation dialog */}
+          {confirmDecision && (
+            <div className="confirm-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setConfirmDecision(null); }}>
+              <section className="confirm-dialog" role="dialog" aria-modal="true">
+                <div className="confirm-icon warning"><Icon name="alert-circle" size={24} /></div>
+                <button type="button" className="confirm-close" onClick={() => setConfirmDecision(null)} disabled={busy} aria-label="Close">
+                  <Icon name="x" size={18} />
+                </button>
+                <h2>Confirm {confirmDecision.replace("_", " ")}</h2>
+                <p>This will {confirmDecision === "approve" ? "approve" : confirmDecision === "reject" ? "reject" : "request changes for"} the discharge summary draft. Approved summaries cannot be edited.</p>
+                <div className="confirm-actions">
+                  <button className="secondary-button" type="button" onClick={() => setConfirmDecision(null)} disabled={busy}>
+                    Cancel
+                  </button>
+                  <button
+                    className="primary-button"
+                    type="button"
+                    onClick={() => void decideReview(confirmDecision)}
+                    disabled={busy}
+                  >
+                    {busy ? "Processing…" : "Confirm"}
+                  </button>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* PDF section */}
+          {draft.summary_status === "approved" && (
+            <div className="pdf-section">
+              <header className="pdf-section-header">
+                <h3>Approved PDF</h3>
+              </header>
+              <div className="pdf-section-body">
+                {pdfStatus === "idle" && (
+                  <button className="primary-button" type="button" onClick={generatePDF} disabled={busy}>
+                    <Icon name="file-text" size={16} /> Generate PDF
+                  </button>
+                )}
+                {pdfStatus === "generating" && (
+                  <div className="pdf-generating">
+                    <Icon name="loader" size={20} className="spinning" />
+                    <span>Generating PDF…</span>
+                  </div>
+                )}
+                {pdfStatus === "ready" && pdfUrl && (
+                  <div className="pdf-ready">
+                    <button className="primary-button" type="button" onClick={downloadPDF}>
+                      <Icon name="download" size={16} /> Download Approved PDF
+                    </button>
+                  </div>
+                )}
+                {pdfStatus === "failed" && (
+                  <div className="pdf-failed">
+                    <p className="intake-feedback intake-feedback-error">PDF generation failed. You can retry.</p>
+                    <button className="secondary-button" type="button" onClick={generatePDF} disabled={busy}>
+                      Retry
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </main>
+  );
+}
+
+export default function ReviewPage({ params }: { params: { encounter_id: string } }) {
+  return (
+    <ToastProvider>
+      <ReviewPageInner />
+    </ToastProvider>
+  );
+}
