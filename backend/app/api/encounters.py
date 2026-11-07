@@ -12,7 +12,10 @@ from app.core.authz import (
     get_tenant_id_from_db,
 )
 from app.models import DischargeSummary, Encounter, Patient, UploadObject
+from app.schemas.ai_pipeline import PipelineResponse, map_pipeline_result
 from app.schemas.encounters import EncounterCreate, EncounterResponse, EncounterUpdate, SummaryResponse
+from app.services.ai.dependencies import get_pipeline_orchestrator
+from app.services.ai.pipeline import PipelineOrchestrator
 from app.services.audit import record_event
 
 router = APIRouter(prefix="/v1", tags=["encounters"])
@@ -134,6 +137,78 @@ def get_encounter(
     tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
     encounter = _get(db, encounter_id, tenant_id)
     return _response(encounter, db.get(Patient, encounter.patient_id))
+
+
+@router.post(
+    "/encounters/{encounter_id}/ai-summary",
+    response_model=PipelineResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["encounters"],
+)
+def generate_ai_summary(
+    encounter_id: UUID,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+    orchestrator: PipelineOrchestrator = Depends(get_pipeline_orchestrator),
+) -> PipelineResponse:
+    """Generate an AI draft discharge summary for an encounter.
+
+    Runs the document extraction, clinical normalization, draft generation,
+    and clinical validation pipeline. The generated summary always remains
+    in ``draft`` status and requires clinician review before approval.
+
+    This endpoint never auto-approves a summary and never modifies an
+    already-approved summary.
+    """
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    encounter = _get(db, encounter_id, tenant_id)
+
+    # Never allow pipeline processing to overwrite an approved summary.
+    if encounter.summary and encounter.summary.status == "approved":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An approved summary cannot be regenerated",
+        )
+
+    # Run the AI pipeline. It handles per-source failures gracefully.
+    try:
+        result = orchestrator.process_encounter(
+            db=db,
+            tenant_id=tenant_id,
+            encounter_id=encounter_id,
+        )
+    except Exception as exc:
+        record_event(
+            db,
+            action="encounter.ai_summary.generate",
+            resource_type="encounter",
+            outcome="failure",
+            actor_user_id=identity.user.id,
+            actor_type="user",
+            tenant_id=tenant_id,
+            resource_id=encounter_id,
+            reason_code="unexpected_error",
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="AI pipeline processing failed",
+        ) from exc
+
+    record_event(
+        db,
+        action="encounter.ai_summary.generate",
+        resource_type="encounter",
+        outcome="success" if result.status != "error" else "failure",
+        actor_user_id=identity.user.id,
+        actor_type="user",
+        tenant_id=tenant_id,
+        resource_id=encounter_id,
+        reason_code=result.status,
+    )
+    db.commit()
+
+    return map_pipeline_result(result)
 
 
 @router.patch("/encounters/{encounter_id}", response_model=EncounterResponse)
