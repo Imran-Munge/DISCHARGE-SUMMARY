@@ -1,9 +1,8 @@
 "use client";
 
-/* eslint-disable react-hooks/set-state-in-effect */
-
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import Script from "next/script";
 import { authApi } from "../lib/auth-api";
 import { AuthNotice } from "../lib/AuthNotice";
@@ -17,6 +16,7 @@ type GoogleIdentityServices = {
 };
 
 export default function LoginPage() {
+  const router = useRouter();
   const [choice, setChoice] = useState<"admin" | "user">("admin");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -30,7 +30,7 @@ export default function LoginPage() {
   const authAttemptRef = useRef(0);
   const choiceRef = useRef<"admin" | "user">("admin");
 
-  async function initializeGoogleSignIn() {
+  const initializeGoogleSignIn = useCallback(async () => {
     const attempt = authAttemptRef.current;
     const google = (window as Window & { google?: GoogleIdentityServices }).google;
     const button = googleButtonRef.current;
@@ -49,7 +49,7 @@ export default function LoginPage() {
             const result = await authApi.googleLogin(credential, challenge.challenge_id, challenge.state);
             if (attempt !== authAttemptRef.current) return;
             if (!result.user?.is_platform_admin) throw new Error("This Google account is not the configured platform owner.");
-            window.location.assign("/admin");
+            router.replace("/admin");
           } catch (error) {
             if (attempt === authAttemptRef.current) setNotice(error instanceof Error ? error.message : "Google sign-in failed.");
           } finally {
@@ -65,11 +65,11 @@ export default function LoginPage() {
     } catch (error) {
       if (attempt === authAttemptRef.current) setNotice(error instanceof Error ? error.message : "Google sign-in is unavailable.");
     }
-  }
+  }, [googleClientId, router]);
 
   useEffect(() => {
     if (choice === "admin" && googleReady) void initializeGoogleSignIn();
-  }, [choice, googleReady]);
+  }, [choice, googleReady, initializeGoogleSignIn]);
 
   async function signIn(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -85,7 +85,7 @@ export default function LoginPage() {
       if (attempt !== authAttemptRef.current) return;
       setPassword("");
       setUsername("");
-      window.location.assign("/dashboard");
+      router.replace("/dashboard");
     } catch (error) {
       if (attempt === authAttemptRef.current) setNotice(error instanceof Error ? error.message : "Username or password is incorrect.");
     } finally {
