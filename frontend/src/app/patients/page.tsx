@@ -15,6 +15,11 @@ const PHOTO_MAX_BYTES = 5 * 1024 * 1024;
 
 export default function PatientsPage() {
   const [patients, setPatients] = useState<Patient[]>([]);
+  const [archivedPatients, setArchivedPatients] = useState<Patient[]>([]);
+  const [showArchived, setShowArchived] = useState(false);
+  const [archiveDialog, setArchiveDialog] = useState<{ patient: Patient; action: "archive" | "restore" } | null>(null);
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const archiveBusyRef = useRef(false);
   const [encountersByPatient, setEncountersByPatient] = useState<Record<string, PatientEncounter[]>>({});
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<PatientFilter>("all");
@@ -135,6 +140,42 @@ export default function PatientsPage() {
       }
     }));
   }
+
+  async function loadArchivedPatients() {
+    const response = await fetch(API + "/v1/patients/archived", { credentials: "include", cache: "no-store" });
+    if (response.status === 401) { window.location.assign("/login"); throw new Error("Please sign in to continue."); }
+    if (!response.ok) throw new Error(await apiErrorMessage(response, "Unable to load archived patients."));
+    setArchivedPatients(await response.json());
+  }
+
+  async function confirmPatientArchiveAction() {
+    if (!archiveDialog || archiveBusyRef.current) return;
+    archiveBusyRef.current = true;
+    setArchiveBusy(true);
+    setNotice("");
+    try {
+      const { patient, action } = archiveDialog;
+      const response = await fetch(`${API}/v1/patients/${patient.id}/${action}`, {
+        method: "POST", credentials: "include", cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+      });
+      if (response.status === 401) { window.location.assign("/login"); throw new Error("Please sign in to continue."); }
+      if (!response.ok) throw new Error(await apiErrorMessage(response, `Patient could not be ${action === "archive" ? "archived" : "restored"}.`));
+      const updated: Patient = await response.json();
+      if (action === "archive") {
+        setPatients(current => current.filter(item => item.id !== updated.id));
+        setArchivedPatients(current => [updated, ...current.filter(item => item.id !== updated.id)]);
+        setNotice(`${updated.name} was archived. Their medical history remains available.`);
+      } else {
+        setArchivedPatients(current => current.filter(item => item.id !== updated.id));
+        setPatients(current => [updated, ...current.filter(item => item.id !== updated.id)]);
+        setNotice(`${updated.name} was restored to the active patient directory.`);
+      }
+      setArchiveDialog(null);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Patient record could not be updated.");
+    } finally { archiveBusyRef.current = false; setArchiveBusy(false); }
+  }
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load().catch(error => setNotice(error.message)); }, []);
 
@@ -188,7 +229,8 @@ export default function PatientsPage() {
     if (filter === "drafts") return hasDraft(patient);
     return true;
   };
-  const visiblePatients = patients.filter(patient => {
+  const directoryPatients = showArchived ? archivedPatients : patients;
+  const visiblePatients = directoryPatients.filter(patient => {
     if (!filterMatches(patient)) return false;
     if (!normalizedSearch) return true;
     const searchable = normalizeSearchValue([patient.name, patient.patient_code, patient.phone, patient.email || ""].join(" "));
@@ -213,13 +255,23 @@ export default function PatientsPage() {
       </div>
       <div className="patient-directory-controls">
         <div className="patient-filter-tabs" role="tablist" aria-label="Patient filters">
-          <button type="button" role="tab" aria-selected={filter === "all"} className={filter === "all" ? "active" : ""} onClick={() => setFilter("all")}>All Patients <span>{patients.length}</span></button>
-          <button type="button" role="tab" aria-selected={filter === "active"} className={filter === "active" ? "active" : ""} onClick={() => setFilter("active")}>Active <span>{activeCount}</span></button>
-          <button type="button" role="tab" aria-selected={filter === "summaries"} className={filter === "summaries" ? "active" : ""} onClick={() => setFilter("summaries")}>With Summary <span>{summaryCount}</span></button>
-          <button type="button" role="tab" aria-selected={filter === "drafts"} className={filter === "drafts" ? "active" : ""} onClick={() => setFilter("drafts")}>Drafts <span>{draftCount}</span></button>
+          {!showArchived && <>
+            <button type="button" role="tab" aria-selected={filter === "all"} className={filter === "all" ? "active" : ""} onClick={() => setFilter("all")}>All Patients <span>{patients.length}</span></button>
+            <button type="button" role="tab" aria-selected={filter === "active"} className={filter === "active" ? "active" : ""} onClick={() => setFilter("active")}>Active <span>{activeCount}</span></button>
+            <button type="button" role="tab" aria-selected={filter === "summaries"} className={filter === "summaries" ? "active" : ""} onClick={() => setFilter("summaries")}>With Summary <span>{summaryCount}</span></button>
+            <button type="button" role="tab" aria-selected={filter === "drafts"} className={filter === "drafts" ? "active" : ""} onClick={() => setFilter("drafts")}>Drafts <span>{draftCount}</span></button>
+          </>}
         </div>
-        <button className="primary-button patient-add-button" onClick={() => setAdding(true)}><Icon name="plus" size={17}/> Add Patient</button>
+        <div className="patient-directory-record-actions">
+          <button type="button" className="secondary-button" onClick={() => {
+            setFilter("all");
+            if (!showArchived) void loadArchivedPatients().then(() => setShowArchived(true)).catch(error => setNotice(error.message));
+            else setShowArchived(false);
+          }}>{showArchived ? "Active Patients" : "Archived Patients"}</button>
+          {!showArchived && <button className="primary-button patient-add-button" onClick={() => setAdding(true)}><Icon name="plus" size={17}/> Add Patient</button>}
+        </div>
       </div>
+      {showArchived && <p className="management-notice">Archived records are retained and cannot be used to start new encounters.</p>}
       {notice && <p className="management-notice" role="status">{notice}</p>}
       {visiblePatients.length ? <div className="patient-card-grid">{visiblePatients.map(patient => <article className="patient-record-card" key={patient.id}>
         <div className="patient-card-top">
@@ -227,18 +279,40 @@ export default function PatientsPage() {
           <span className="patient-card-code">{patient.patient_code}</span>
           <div className="patient-card-menu-wrap">
             <button type="button" className="patient-card-menu-button" aria-label={"Actions for " + patient.name} aria-expanded={openActions === patient.id} onClick={() => setOpenActions(openActions === patient.id ? null : patient.id)}><Icon name="more-horizontal" size={19}/></button>
-            {openActions === patient.id && <div className="patient-card-menu"><button type="button" onClick={() => { openPatientPhoto(patient); setOpenActions(null); }}><Icon name="camera" size={15}/>{patient.photo_url ? "Change photo" : "Add photo"}</button>{patient.photo_url && <button type="button" className="danger" onClick={() => { void removePatientPhoto(patient); setOpenActions(null); }}><Icon name="trash-2" size={15}/>Remove photo</button>}</div>}
+            {openActions === patient.id && <div className="patient-card-menu">
+              {showArchived ? <button type="button" onClick={() => { setArchiveDialog({ patient, action: "restore" }); setOpenActions(null); }}><Icon name="rotate-ccw" size={15}/>Restore patient</button> : <>
+                <button type="button" onClick={() => { openPatientPhoto(patient); setOpenActions(null); }}><Icon name="camera" size={15}/>{patient.photo_url ? "Change photo" : "Add photo"}</button>
+                {patient.photo_url && <button type="button" className="danger" onClick={() => { void removePatientPhoto(patient); setOpenActions(null); }}><Icon name="trash-2" size={15}/>Remove photo</button>}
+                <button type="button" className="danger patient-archive-menu-action" onClick={() => { setArchiveDialog({ patient, action: "archive" }); setOpenActions(null); }}><Icon name="trash-2" size={15}/>Remove patient</button>
+              </>}
+            </div>}
           </div>
         </div>
         <strong>{patient.name}</strong>
         <span className="patient-card-contact"><Icon name="user-round" size={14}/> <b>{patient.phone}</b></span>
         {patient.email && <span><Icon name="mail" size={14}/> {patient.email}</span>}
-        <div className="patient-card-actions"><button type="button" className="patient-card-view" onClick={() => openPatientPhoto(patient)}>View</button><Link href={"/create-summary?patient_id=" + patient.id} className="patient-card-create">Create Summary <Icon name="arrow-up-right" size={16}/></Link></div>
+        <div className="patient-card-actions"><button type="button" className="patient-card-view" onClick={() => openPatientPhoto(patient)}>View</button>{!showArchived && <Link href={"/create-summary?patient_id=" + patient.id} className="patient-card-create">Create Summary <Icon name="arrow-up-right" size={16}/></Link>}</div>
       </article>)}</div> : <div className="patient-empty">
-        <span><Icon name="users" size={25}/></span><h2>{patients.length ? "No matching patients" : "No patients yet"}</h2><p>{patients.length ? "Try another search or patient filter." : "Add the first patient record to this hospital workspace, then start a discharge summary."}</p>
-        {!patients.length && <button className="primary-button" onClick={() => setAdding(true)}><Icon name="plus" size={17}/> Add first patient</button>}
+        <span><Icon name="users" size={25}/></span><h2>{directoryPatients.length ? "No matching patients" : showArchived ? "No archived patients" : "No patients yet"}</h2><p>{directoryPatients.length ? "Try another search or patient filter." : showArchived ? "Patients you archive will appear here and can be restored." : "Add the first patient record to this hospital workspace, then start a discharge summary."}</p>
+        {!showArchived && !patients.length && <button className="primary-button" onClick={() => setAdding(true)}><Icon name="plus" size={17}/> Add first patient</button>}
       </div>}
     </section>
+    {archiveDialog && <div className="confirm-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !archiveBusy) setArchiveDialog(null); }}>
+      <section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="patient-archive-title" aria-describedby="patient-archive-description">
+        <div className={`confirm-icon ${archiveDialog.action === "archive" ? "danger" : ""}`}><Icon name={archiveDialog.action === "archive" ? "trash-2" : "rotate-ccw"} size={22}/></div>
+        <p className="eyebrow">PATIENT RECORD</p>
+        <h2 id="patient-archive-title">{archiveDialog.action === "archive" ? "Remove patient?" : "Restore patient?"}</h2>
+        <p id="patient-archive-description"><strong>{archiveDialog.patient.name}</strong></p>
+        <p>{archiveDialog.action === "archive" ? "This archives the patient record. All medical history, encounters, documents, summaries and audit history will be retained." : "This restores the patient to the active directory so authorized staff can create new encounters."}</p>
+        {notice && <p className="management-notice patient-archive-error" role="alert">{notice}</p>}
+        <div className="confirm-actions">
+          <button type="button" className="secondary-button" disabled={archiveBusy} onClick={() => { setArchiveDialog(null); setNotice(""); }}>Cancel</button>
+          <button type="button" className={archiveDialog.action === "archive" ? "confirm-danger" : "primary-button"} disabled={archiveBusy} onClick={() => void confirmPatientArchiveAction()}>
+            {archiveBusy ? (archiveDialog.action === "archive" ? "Removing…" : "Restoring…") : archiveDialog.action === "archive" ? "Remove patient" : "Restore patient"}
+          </button>
+        </div>
+      </section>
+    </div>}
     {adding && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !busy) closeAddPatient(); }}>
       <form className="add-patient-modal patient-simple-form" onSubmit={addPatient}>
         <div className="modal-heading"><div><p className="eyebrow">PATIENT RECORD</p><h2>Add a patient</h2><p className="panel-subtitle">This record will belong to the current hospital workspace.</p></div>

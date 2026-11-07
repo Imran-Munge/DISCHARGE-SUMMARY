@@ -1,13 +1,13 @@
 "use client";
 
 import {
-  useCallback, useEffect, useRef, useState,
+  useCallback, useEffect, useState,
 } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { Icon } from "../lib/Icon";
-import { WorkspaceHeader } from "../lib/WorkspaceHeader";
-import { ToastProvider, useToast } from "../lib/Toast";
+import { useParams, useRouter } from "next/navigation";
+import { Icon } from "../../lib/Icon";
+import { WorkspaceHeader } from "../../lib/WorkspaceHeader";
+import { ToastProvider, useToast } from "../../lib/Toast";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
@@ -38,17 +38,11 @@ type DraftDetails = {
   requires_clinician_review: boolean;
 };
 
-type PDFStatus = {
-  download_url: string;
-  expires_in_seconds: number;
-};
-
 function ReviewPageInner() {
   const router = useRouter();
   const { addToast } = useToast();
-  const params = useRouter();
-
-  const encounterId = (params as any).query?.encounter_id || "";
+  const params = useParams<{ encounter_id: string }>();
+  const encounterId = params.encounter_id;
   const [draft, setDraft] = useState<DraftDetails | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -286,7 +280,7 @@ function ReviewPageInner() {
               <Icon name="chevron-left" size={16} /> Back to drafts
             </Link>
             <div>
-              <p className="eyebrow">DOCTOR REVIEW</h1>
+              <p className="eyebrow">DOCTOR REVIEW</p>
               <h1>Draft Summary Review<span>.</span></h1>
               <p className="patient-workspace-lead">
                 Version {draft.version_number} &bull; Status: {draft.summary_status}
@@ -316,7 +310,7 @@ function ReviewPageInner() {
           <div className="summary-panel">
             <header className="summary-panel-header">
               <div className="summary-panel-title">
-                <p className="summary-panel-eyebrow eyebrow">DRAFT SECTIONS</h2>
+                <p className="summary-panel-eyebrow eyebrow">DRAFT SECTIONS</p>
                 <h2>Review and Edit</h2>
               </div>
             </header>
@@ -423,7 +417,7 @@ function ReviewPageInner() {
           {confirmDecision && (
             <div className="confirm-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setConfirmDecision(null); }}>
               <section className="confirm-dialog" role="dialog" aria-modal="true">
-                <div className="confirm-icon warning"><Icon name="alert-circle" size={24} /></div>
+                <div className="confirm-icon warning"><Icon name="shield-alert" size={24} /></div>
                 <button type="button" className="confirm-close" onClick={() => setConfirmDecision(null)} disabled={busy} aria-label="Close">
                   <Icon name="x" size={18} />
                 </button>
@@ -460,14 +454,14 @@ function ReviewPageInner() {
                 )}
                 {pdfStatus === "generating" && (
                   <div className="pdf-generating">
-                    <Icon name="loader" size={20} className="spinning" />
+                    <Icon name="activity" size={20} className="spinning" />
                     <span>Generating PDF…</span>
                   </div>
                 )}
                 {pdfStatus === "ready" && pdfUrl && (
                   <div className="pdf-ready">
                     <button className="primary-button" type="button" onClick={downloadPDF}>
-                      <Icon name="download" size={16} /> Download Approved PDF
+                      <Icon name="file-text" size={16} /> Download Approved PDF
                     </button>
                   </div>
                 )}
@@ -488,7 +482,7 @@ function ReviewPageInner() {
   );
 }
 
-export default function ReviewPage({ params }: { params: { encounter_id: string } }) {
+export default function ReviewPage() {
   return (
     <ToastProvider>
       <ReviewPageInner />

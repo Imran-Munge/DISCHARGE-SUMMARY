@@ -1,0 +1,110 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  assertPersistedDraft, createFinishRunner, finishSummary, processingTimeline,
+} = require("../src/app/lib/create-summary-finish.js");
+
+const encounterId = "123e4567-e89b-42d3-a456-426614174000";
+const validDraft = {
+  encounter_id: encounterId,
+  status: "success",
+  draft: { status: "draft", requires_clinician_review: true, sections: { diagnosis: { text: "Diagnosis" } } },
+  errors: [],
+};
+
+test("saves before processing and accepts the persisted draft response contract", async () => {
+  const calls = [];
+  const states = [];
+  const result = await finishSummary({
+    encounterId,
+    save: async () => { calls.push("save"); return { id: encounterId }; },
+    uploadsReady: async () => { calls.push("uploads"); return true; },
+    process: async (id) => { calls.push(`process:${id}`); return validDraft; },
+    onState: (state) => states.push(state),
+  });
+  assert.deepEqual(calls, ["save", "uploads", `process:${encounterId}`]);
+  assert.deepEqual(states, ["saving", "starting", "processing", "completed"]);
+  assert.equal(result.encounterId, encounterId);
+});
+
+test("save failure prevents AI processing", async () => {
+  let processCalled = false;
+  await assert.rejects(finishSummary({
+    encounterId, save: async () => { throw new Error("save failed"); }, uploadsReady: true,
+    process: async () => { processCalled = true; return validDraft; }, onState() {},
+  }), /save failed/);
+  assert.equal(processCalled, false);
+});
+
+test("AI failure propagates as a user visible error", async () => {
+  await assert.rejects(finishSummary({
+    encounterId, save: async () => ({ id: encounterId }), uploadsReady: true,
+    process: async () => { throw new Error("AI processing failed"); }, onState() {},
+  }), /AI processing failed/);
+});
+
+test("duplicate invocations share one in-flight save and processing request", async () => {
+  const run = createFinishRunner();
+  let resolveProcess;
+  let processCalls = 0;
+  const options = {
+    encounterId, save: async () => ({ id: encounterId }), uploadsReady: true,
+    process: async () => { processCalls += 1; return new Promise((resolve) => { resolveProcess = resolve; }); }, onState() {},
+  };
+  const first = run(options);
+  const second = await run(options);
+  assert.equal(second, null);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(processCalls, 1);
+  resolveProcess(validDraft);
+  await first;
+});
+
+test("invalid or missing encounter IDs prevent saving and processing", async () => {
+  let calls = 0;
+  for (const id of ["", "not-a-uuid", undefined]) {
+    await assert.rejects(finishSummary({
+      encounterId: id, save: async () => { calls += 1; return { id }; }, uploadsReady: true,
+      process: async () => { calls += 1; return validDraft; }, onState() {},
+    }), /valid encounter ID/);
+  }
+  assert.equal(calls, 0);
+});
+
+test("empty, mismatched, error, or malformed pipeline responses never count as success", () => {
+  assert.doesNotThrow(() => assertPersistedDraft(validDraft, encounterId));
+  for (const response of [
+    { ...validDraft, status: "error", errors: ["provider unavailable"] },
+    { ...validDraft, status: "empty", draft: null },
+    { ...validDraft, draft: { ...validDraft.draft, sections: {} } },
+    { ...validDraft, encounter_id: "123e4567-e89b-42d3-a456-426614174001" },
+    { ...validDraft, draft: { ...validDraft.draft, requires_clinician_review: false } },
+  ]) assert.throws(() => assertPersistedDraft(response, encounterId));
+});
+
+test("processing timeline reflects actual scan job status and does not claim pending files are scanned", () => {
+  const queued = processingTimeline([{ status: "quarantined", scan_job_status: "queued" }], "idle", null);
+  assert.equal(queued.find((stage) => stage.name === "Security scan").state, "Waiting");
+  const running = processingTimeline([{ status: "quarantined", scan_job_status: "running" }], "idle", null);
+  assert.equal(running.find((stage) => stage.name === "Security scan").state, "Running");
+  const clean = processingTimeline([{ status: "clean", scan_job_status: "clean" }], "idle", null);
+  assert.equal(clean.find((stage) => stage.name === "Security scan").state, "Completed");
+  const failed = processingTimeline([{ status: "quarantined", scan_job_status: "failed", scan_error_code: "scanner_unavailable" }], "idle", null);
+  assert.equal(failed.find((stage) => stage.name === "Security scan").state, "Failed");
+  assert.match(failed.find((stage) => stage.name === "Security scan").detail, /scanner_unavailable/);
+});
+
+test("pipeline timeline uses backend stage results and labels mock output clearly", () => {
+  const timeline = processingTimeline([{ status: "clean", scan_job_status: "clean" }], "completed", {
+    status: "success",
+    draft: { status: "draft" },
+    provider_modes: { generation: "mock" },
+    stage_statuses: { extract_documents: "success", ocr: "skipped", transcribe_audio: "skipped", normalize: "success", generate_provider: "success", generate: "success", validate: "success" },
+    errors: [], warnings: [],
+  });
+  assert.equal(timeline.find((stage) => stage.name === "PDF/DOCX extraction").state, "Completed");
+  assert.equal(timeline.find((stage) => stage.name === "OCR fallback").state, "Completed");
+  assert.match(timeline.find((stage) => stage.name === "AI provider").detail, /not real AI output/);
+  assert.equal(timeline.find((stage) => stage.name === "Doctor review").state, "Waiting");
+  assert.equal(timeline.find((stage) => stage.name === "PDF generation").state, "Blocked");
+});

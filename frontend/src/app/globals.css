@@ -1336,6 +1336,10 @@ textarea {
 .patient-card-menu button { display:flex; align-items:center; gap:8px; width:100%; height:34px; padding:0 9px; border:0; border-radius:6px; background:#fff; color:#465b4c; font-size:12px; text-align:left; }
 .patient-card-menu button:hover { background:#f2f5f2; }
 .patient-card-menu button.danger { color:#aa514b; }
+.patient-directory-record-actions { display:flex; align-items:center; gap:9px; flex:0 0 auto; }
+.patient-directory-record-actions > .secondary-button { min-height:38px; margin-bottom:10px; padding:0 13px; border-radius:8px; font-size:12px; }
+.patient-card-menu button.patient-archive-menu-action { margin-top:4px; border-top:1px solid #f0e2e0; border-radius:0 0 6px 6px; }
+.patient-archive-error { margin:12px 0 0!important; color:#a33f37!important; }
 .patient-directory .patient-record-card > strong { font-size:19px; letter-spacing:-.02em; }
 .patient-directory .patient-record-card > span:not(.patient-card-mark):not(.patient-card-code) { display:flex; align-items:center; gap:7px; color:#687a70; font-size:12px; }
 .patient-directory .patient-card-actions { display:flex; align-items:center; gap:8px; margin-top:auto; padding-top:14px; border-top:1px solid #edf1ed; }
@@ -1356,6 +1360,7 @@ textarea {
   .patient-directory-search { width:auto; flex:1; }
   .patient-directory-controls { align-items:flex-end; }
   .patient-filter-tabs { flex:1; gap:18px; }
+  .patient-directory-record-actions { align-self:flex-start; }
   .patient-directory .patient-card-grid { grid-template-columns:1fr; }
 }
 @media (max-width:520px) {
@@ -2196,6 +2201,21 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
 .summary-generation-notice svg { flex:0 0 auto; }
 .summary-generation-notice strong { color:#2e5638; font-size:13px; }
 .summary-generation-notice p { margin:6px 0 0; color:#617765; font-size:12px; line-height:1.65; }
+.summary-generation-notice-error { border-color:#efd2cf; background:#fff6f5; color:#8f3832; }
+.summary-generation-notice-error strong, .summary-generation-notice-error p { color:#8f3832; }
+.summary-generation-notice-warning { border-color:#eadbb8; background:#fffaf0; color:#765819; }
+.summary-generation-notice-warning strong, .summary-generation-notice-warning p { color:#765819; }
+.summary-processing-timeline { display:grid; gap:0; margin:14px 0; padding:0; border:1px solid #e1e9e0; border-radius:10px; overflow:hidden; list-style:none; background:#fff; }
+.processing-stage { display:grid; grid-template-columns:76px minmax(120px, 1fr) minmax(120px, 1.5fr); gap:10px; align-items:center; padding:8px 11px; border-bottom:1px solid #edf1ec; color:#647568; font-size:11px; }
+.processing-stage:last-child { border-bottom:0; }
+.processing-stage > span { font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:.035em; }
+.processing-stage > strong { color:#344b3a; font-size:11px; }
+.processing-stage > small { color:#748276; font-size:10px; }
+.processing-stage-completed > span { color:#387249; }
+.processing-stage-running > span { color:#9a6b17; }
+.processing-stage-failed > span { color:#b13b35; }
+.processing-stage-blocked > span { color:#737c74; }
+@media (max-width: 640px) { .processing-stage { grid-template-columns:70px 1fr; } .processing-stage > small { grid-column:2; } }
 .create-actions button:disabled { cursor:not-allowed; opacity:.55; box-shadow:none; }
 @media (max-width:700px) {
   .summary-workflow-panel { padding:14px; }
