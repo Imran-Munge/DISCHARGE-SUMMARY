@@ -28,6 +28,7 @@ export default function LoginPage() {
   const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
   const googleButtonRef = useRef<HTMLDivElement>(null);
   const authAttemptRef = useRef(0);
+  const choiceRef = useRef<"admin" | "user">("admin");
 
   async function initializeGoogleSignIn() {
     const attempt = authAttemptRef.current;
@@ -94,6 +95,7 @@ export default function LoginPage() {
 
   function switchRole(nextChoice: "admin" | "user") {
     authAttemptRef.current += 1;
+    choiceRef.current = nextChoice;
     setBusy(false);
     setChoice(nextChoice);
     setUsername("");
@@ -105,7 +107,9 @@ export default function LoginPage() {
 
   return (
     <main className="ds-login-page">
-      {googleClientId && <Script src="https://accounts.google.com/gsi/client" strategy="afterInteractive" onLoad={() => setGoogleReady(true)} onError={() => setNotice("Google sign-in could not load.")} />}
+      {googleClientId && <Script src="https://accounts.google.com/gsi/client" strategy="afterInteractive" onLoad={() => setGoogleReady(true)} onError={() => {
+        if (choiceRef.current === "admin") setNotice("Google sign-in could not load.");
+      }} />}
       <header className="ds-login-header">
         <Link className="brand auth-brand" href="/" aria-label="Discharge Summary home">
           <span className="brand-mark"><span/><span/><span/><span/></span>
