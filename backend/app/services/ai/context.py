@@ -60,6 +60,7 @@ def build_encounter_context(
 
     artifacts = []
     transcripts = []
+    transcript_sources: dict[UUID, str] = {}
     warnings = []
     storage = None
     storage_unavailable = False
@@ -110,6 +111,7 @@ def build_encounter_context(
 
             if result.status == "success" and result.text.strip():
                 transcripts.append(result.text)
+                transcript_sources[upload.id] = result.text
                 if result.warnings:
                     warnings.extend(result.warnings)
             else:
@@ -126,5 +128,6 @@ def build_encounter_context(
         encounter_number=encounter.encounter_number,
         template_type=summary.template_type if summary else "standard",
         clinical_notes=summary.clinical_notes if summary else None,
-        artifacts=artifacts, transcripts=transcripts, warnings=warnings,
+        artifacts=artifacts, transcripts=transcripts,
+        transcript_sources=transcript_sources, warnings=warnings,
     )

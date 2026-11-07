@@ -26,6 +26,8 @@ class EncounterContext(BaseModel):
     clinical_notes: str | None = None
     artifacts: list[SourceArtifact] = Field(default_factory=list)
     transcripts: list[str] = Field(default_factory=list)
+    transcript_sources: dict[UUID, str] = Field(default_factory=dict)
+    document_page_sources: dict[UUID, list[tuple[str, str]]] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
 
 class DraftSection(BaseModel):

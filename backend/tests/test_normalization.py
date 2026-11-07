@@ -34,12 +34,18 @@ ENCOUNTER_ID = uuid4()
 def _make_context(
     transcripts: list[str] | None = None,
     artifacts: list[SourceArtifact] | None = None,
+    transcript_sources: dict | None = None,
+    document_page_sources: dict | None = None,
 ) -> EncounterContext:
     """Create an EncounterContext with optional transcripts and artifacts."""
     if artifacts is None:
         artifacts = []
     if transcripts is None:
         transcripts = []
+    if transcript_sources is None:
+        transcript_sources = {}
+    if document_page_sources is None:
+        document_page_sources = {}
     return EncounterContext(
         tenant_id=uuid4(),
         encounter_id=ENCOUNTER_ID,
@@ -48,6 +54,8 @@ def _make_context(
         template_type="standard",
         artifacts=artifacts,
         transcripts=transcripts,
+        transcript_sources=transcript_sources,
+        document_page_sources=document_page_sources,
     )
 
 
@@ -131,6 +139,9 @@ class TestMockNormalizationService(unittest.TestCase):
         self.service = MockNormalizationService()
 
     def test_successful_normalization(self):
+        audio_upload_id = uuid4()
+        doc_upload_id_1 = uuid4()
+        doc_upload_id_2 = uuid4()
         context = _make_context(
             transcripts=[
                 "Patient DOB: 01/15/1980. Admission: 03/10/2026. Discharge: 03/15/2026.",
@@ -138,10 +149,15 @@ class TestMockNormalizationService(unittest.TestCase):
                 "Allergy: Penicillin. Follow-up: Return in 2 weeks.",
             ],
             artifacts=[
-                _make_artifact(uuid4(), "document"),
-                _make_artifact(uuid4(), "audio"),
-                _make_artifact(uuid4(), "document"),
+                _make_artifact(doc_upload_id_1, "document"),
+                _make_artifact(audio_upload_id, "audio"),
+                _make_artifact(doc_upload_id_2, "document"),
             ],
+            transcript_sources={
+                audio_upload_id: "Diagnosis: Pneumonia. Medication: Amoxicillin 500mg twice daily.",
+                doc_upload_id_1: "Patient DOB: 01/15/1980. Admission: 03/10/2026. Discharge: 03/15/2026.",
+                doc_upload_id_2: "Allergy: Penicillin. Follow-up: Return in 2 weeks.",
+            },
         )
         result = self.service.normalize(context)
 
@@ -292,6 +308,7 @@ class TestMockNormalizationService(unittest.TestCase):
         context = _make_context(
             transcripts=["Patient DOB: 01/15/1980 from audio recording."],
             artifacts=[_make_artifact(upload_id, "audio", "recording.wav")],
+            transcript_sources={upload_id: "Patient DOB: 01/15/1980 from audio recording."},
         )
         result = self.service.normalize(context)
 

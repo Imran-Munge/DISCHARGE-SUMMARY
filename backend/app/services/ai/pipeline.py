@@ -126,6 +126,7 @@ class PipelineOrchestrator:
         # Step 2: Extract text from document uploads
         # ------------------------------------------------------------------
         document_texts: dict[UUID, str] = {}  # upload_id -> extracted text
+        document_page_sources: dict[UUID, list[tuple[str, str]]] = {}  # upload_id -> [(source_ref, page_text), ...]
         document_extraction_failed = False
 
         document_artifacts = [a for a in context.artifacts if a.kind == "document"]
@@ -171,7 +172,16 @@ class PipelineOrchestrator:
                     document_extraction_failed = True
                     continue
 
-                if extraction_result.full_text.strip():
+                if extraction_result.pages:
+                    document_page_sources[artifact.upload_id] = [
+                        (p.source_reference, p.text)
+                        for p in extraction_result.pages
+                        if p.text.strip()
+                    ]
+                elif extraction_result.full_text.strip():
+                    document_page_sources[artifact.upload_id] = [
+                        (artifact.source_reference, extraction_result.full_text)
+                    ]
                     document_texts[artifact.upload_id] = extraction_result.full_text
 
                 result.warnings.extend(extraction_result.warnings)
@@ -196,20 +206,30 @@ class PipelineOrchestrator:
         # ------------------------------------------------------------------
         text_sources: list[tuple[str, str]] = []  # (source_reference, text)
 
-        # Add document extraction text, keyed by artifact source_reference
+        # Add document extraction text, keyed by artifact source_reference.
+        # Prefer page-level references (upload:{uuid}#page:{n}) when pages exist;
+        # fall back to upload-level reference for single-page or page-less extractions.
         for artifact in document_artifacts:
-            text = document_texts.get(artifact.upload_id, "")
-            text_sources.append((artifact.source_reference, text))
+            page_sources = document_page_sources.get(artifact.upload_id)
+            if page_sources:
+                text_sources.extend(page_sources)
+            else:
+                text = document_texts.get(artifact.upload_id, "")
+                text_sources.append((artifact.source_reference, text))
 
-        # Add audio transcripts, matched to audio artifacts by index
-        for i, transcript_text in enumerate(context.transcripts):
-            if i < len(audio_artifacts):
-                text_sources.append((audio_artifacts[i].source_reference, transcript_text))
+        # Add audio transcripts, matched to audio artifacts by upload_id
+        audio_artifact_map = {a.upload_id: a for a in audio_artifacts}
+        for upload_id, transcript_text in context.transcript_sources.items():
+            artifact = audio_artifact_map.get(upload_id)
+            if artifact is not None:
+                text_sources.append((artifact.source_reference, transcript_text))
 
-        # Build combined artifacts list matching text_sources order
-        combined_artifacts = list(document_artifacts) + list(
-            audio_artifacts[: len(context.transcripts)]
-        )
+        # Build combined artifacts list: all documents plus audio artifacts
+        # that have a successful transcript
+        transcribed_audio_ids = set(context.transcript_sources.keys())
+        combined_artifacts = list(document_artifacts) + [
+            a for a in audio_artifacts if a.upload_id in transcribed_audio_ids
+        ]
 
         combined_context = EncounterContext(
             tenant_id=context.tenant_id,
@@ -220,6 +240,8 @@ class PipelineOrchestrator:
             clinical_notes=context.clinical_notes,
             artifacts=combined_artifacts,
             transcripts=[text for _, text in text_sources],
+            transcript_sources=context.transcript_sources,
+            document_page_sources=document_page_sources,
             warnings=list(context.warnings),
         )
 

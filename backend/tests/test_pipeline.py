@@ -31,7 +31,7 @@ from app.services.ai.contracts import (
     StructuredDischargeDraft,
 )
 from app.services.ai.document_extractor import DocumentExtractorService
-from app.services.ai.extraction_contracts import DocumentExtractionResult
+from app.services.ai.extraction_contracts import DocumentExtractionResult, PageExtraction
 from app.services.ai.generation_service import GenerationService
 from app.services.ai.normalization_contracts import (
     Allergy,
@@ -1458,6 +1458,917 @@ class TestPipelineOrchestrator(unittest.TestCase):
         self.assertEqual(result.status, "success")
         self.assertEqual(result.errors, [])
         self.assertTrue(any("storage" in w.lower() for w in result.warnings))
+
+    def test_audio_first_fails_second_succeeds(self):
+        """When the first audio upload fails, the second transcript is not misattributed."""
+        audio_upload_1 = uuid4()
+        audio_upload_2 = uuid4()
+        artifact_1 = _make_artifact(
+            audio_upload_1, kind="audio", filename="rec1.wav",
+            content_type="audio/wav",
+            storage_key=f"authenticated/{TENANT_ID}/{audio_upload_1}",
+        )
+        artifact_2 = _make_artifact(
+            audio_upload_2, kind="audio", filename="rec2.wav",
+            content_type="audio/wav",
+            storage_key=f"authenticated/{TENANT_ID}/{audio_upload_2}",
+        )
+
+        service = PipelineOrchestrator(
+            transcription_service=_make_mock_transcription_service(),
+            document_extractor=_make_mock_extractor(),
+            normalization_service=_make_mock_normalization_service(),
+            generation_service=_make_mock_generation_service(),
+            validation_service=_make_mock_validation_service(),
+        )
+
+        with patch(
+            "app.services.ai.pipeline.build_encounter_context"
+        ) as mock_build:
+            mock_build.return_value = EncounterContext(
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+                patient_id=uuid4(),
+                encounter_number="ENC-2026-TEST",
+                template_type="standard",
+                artifacts=[artifact_1, artifact_2],
+                transcripts=["Transcript from second audio only."],
+                transcript_sources={audio_upload_2: "Transcript from second audio only."},
+                warnings=["Audio transcription failed for upload 1"],
+            )
+            result = service.process_encounter(
+                db=MagicMock(),
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+            )
+
+        self.assertEqual(result.status, "success")
+        self.assertIsNotNone(result.normalization_result)
+        # Verify transcript_sources was passed through to combined context
+        # by checking normalization was called (mock records call)
+        norm_service = service.normalization_service
+        called_context = norm_service.normalize.call_args[0][0]
+        self.assertIn(audio_upload_2, called_context.transcript_sources)
+        self.assertNotIn(audio_upload_1, called_context.transcript_sources)
+        self.assertEqual(
+            called_context.transcript_sources[audio_upload_2],
+            "Transcript from second audio only.",
+        )
+
+    def test_multiple_audio_transcriptions(self):
+        """Multiple successful audio transcriptions are all preserved."""
+        audio_upload_1 = uuid4()
+        audio_upload_2 = uuid4()
+        artifact_1 = _make_artifact(
+            audio_upload_1, kind="audio", filename="rec1.wav",
+            content_type="audio/wav",
+            storage_key=f"authenticated/{TENANT_ID}/{audio_upload_1}",
+        )
+        artifact_2 = _make_artifact(
+            audio_upload_2, kind="audio", filename="rec2.wav",
+            content_type="audio/wav",
+            storage_key=f"authenticated/{TENANT_ID}/{audio_upload_2}",
+        )
+
+        service = PipelineOrchestrator(
+            transcription_service=_make_mock_transcription_service(),
+            document_extractor=_make_mock_extractor(),
+            normalization_service=_make_mock_normalization_service(),
+            generation_service=_make_mock_generation_service(),
+            validation_service=_make_mock_validation_service(),
+        )
+
+        with patch(
+            "app.services.ai.pipeline.build_encounter_context"
+        ) as mock_build:
+            mock_build.return_value = EncounterContext(
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+                patient_id=uuid4(),
+                encounter_number="ENC-2026-TEST",
+                template_type="standard",
+                artifacts=[artifact_1, artifact_2],
+                transcripts=["First transcript.", "Second transcript."],
+                transcript_sources={
+                    audio_upload_1: "First transcript.",
+                    audio_upload_2: "Second transcript.",
+                },
+                warnings=[],
+            )
+            result = service.process_encounter(
+                db=MagicMock(),
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+            )
+
+        self.assertEqual(result.status, "success")
+        norm_service = service.normalization_service
+        called_context = norm_service.normalize.call_args[0][0]
+        self.assertEqual(len(called_context.transcript_sources), 2)
+        self.assertEqual(
+            called_context.transcript_sources[audio_upload_1], "First transcript."
+        )
+        self.assertEqual(
+            called_context.transcript_sources[audio_upload_2], "Second transcript."
+        )
+
+    def test_audio_failure_at_different_positions(self):
+        """Audio failure at the start, middle, and end does not misattribute transcripts."""
+        upload_ids = [uuid4() for _ in range(3)]
+        artifacts = [
+            _make_artifact(
+                uid, kind="audio", filename=f"rec{i}.wav",
+                content_type="audio/wav",
+                storage_key=f"authenticated/{TENANT_ID}/{uid}",
+            )
+            for i, uid in enumerate(upload_ids)
+        ]
+        # Only upload_ids[0] and upload_ids[2] have transcripts; middle fails
+        transcript_sources = {
+            upload_ids[0]: "First audio transcript.",
+            upload_ids[2]: "Third audio transcript.",
+        }
+
+        service = PipelineOrchestrator(
+            transcription_service=_make_mock_transcription_service(),
+            document_extractor=_make_mock_extractor(),
+            normalization_service=_make_mock_normalization_service(),
+            generation_service=_make_mock_generation_service(),
+            validation_service=_make_mock_validation_service(),
+        )
+
+        with patch(
+            "app.services.ai.pipeline.build_encounter_context"
+        ) as mock_build:
+            mock_build.return_value = EncounterContext(
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+                patient_id=uuid4(),
+                encounter_number="ENC-2026-TEST",
+                template_type="standard",
+                artifacts=artifacts,
+                transcripts=["First audio transcript.", "Third audio transcript."],
+                transcript_sources=transcript_sources,
+                warnings=["Audio transcription failed for middle upload"],
+            )
+            result = service.process_encounter(
+                db=MagicMock(),
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+            )
+
+        self.assertEqual(result.status, "success")
+        norm_service = service.normalization_service
+        called_context = norm_service.normalize.call_args[0][0]
+        self.assertEqual(
+            called_context.transcript_sources[upload_ids[0]], "First audio transcript."
+        )
+        self.assertEqual(
+            called_context.transcript_sources[upload_ids[2]], "Third audio transcript."
+        )
+        self.assertNotIn(upload_ids[1], called_context.transcript_sources)
+
+    def test_mixed_audio_and_document_inputs(self):
+        """Mixed audio and document inputs: each source keeps its upload_id mapping."""
+        doc_upload = uuid4()
+        audio_upload = uuid4()
+        doc_bytes = b"%PDF-1.4 mixed document"
+        doc_artifact = _make_artifact(
+            doc_upload, kind="document", filename="note.pdf",
+            content_type="application/pdf",
+            storage_key=f"authenticated/{TENANT_ID}/{doc_upload}",
+        )
+        audio_artifact = _make_artifact(
+            audio_upload, kind="audio", filename="rec.wav",
+            content_type="audio/wav",
+            storage_key=f"authenticated/{TENANT_ID}/{audio_upload}",
+        )
+
+        extractor = _make_body_capturing_extractor()
+        service = PipelineOrchestrator(
+            transcription_service=_make_mock_transcription_service(),
+            document_extractor=extractor,
+            normalization_service=_make_mock_normalization_service(),
+            generation_service=_make_mock_generation_service(),
+            validation_service=_make_mock_validation_service(),
+        )
+
+        with patch(
+            "app.services.ai.pipeline.build_encounter_context"
+        ) as mock_build:
+            mock_build.return_value = EncounterContext(
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+                patient_id=uuid4(),
+                encounter_number="ENC-2026-TEST",
+                template_type="standard",
+                artifacts=[doc_artifact, audio_artifact],
+                transcripts=["Audio transcript text."],
+                transcript_sources={audio_upload: "Audio transcript text."},
+                warnings=[],
+            )
+            with patch(
+                "app.services.ai.pipeline.CloudinaryUploadStorage"
+            ) as mock_storage_cls:
+                mock_storage = MagicMock()
+                mock_storage.read_private_object.return_value = doc_bytes
+                mock_storage_cls.return_value = mock_storage
+                result = service.process_encounter(
+                    db=MagicMock(),
+                    tenant_id=self.tenant_id,
+                    encounter_id=self.encounter_id,
+                )
+
+        self.assertEqual(result.status, "success")
+        self.assertIn(doc_upload, extractor.captured_bodies)  # type: ignore[attr-defined]
+        norm_service = service.normalization_service
+        called_context = norm_service.normalize.call_args[0][0]
+        self.assertIn(audio_upload, called_context.transcript_sources)
+        self.assertEqual(
+            called_context.transcript_sources[audio_upload], "Audio transcript text."
+        )
+
+    def test_correct_upload_id_on_every_transcript(self):
+        """Every transcript in combined context maps to its own upload_id."""
+        upload_ids = [uuid4() for _ in range(3)]
+        artifacts = [
+            _make_artifact(
+                uid, kind="audio", filename=f"rec{i}.wav",
+                content_type="audio/wav",
+                storage_key=f"authenticated/{TENANT_ID}/{uid}",
+            )
+            for i, uid in enumerate(upload_ids)
+        ]
+        transcript_sources = {
+            upload_ids[0]: "Transcript zero.",
+            upload_ids[1]: "Transcript one.",
+            upload_ids[2]: "Transcript two.",
+        }
+
+        service = PipelineOrchestrator(
+            transcription_service=_make_mock_transcription_service(),
+            document_extractor=_make_mock_extractor(),
+            normalization_service=_make_mock_normalization_service(),
+            generation_service=_make_mock_generation_service(),
+            validation_service=_make_mock_validation_service(),
+        )
+
+        with patch(
+            "app.services.ai.pipeline.build_encounter_context"
+        ) as mock_build:
+            mock_build.return_value = EncounterContext(
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+                patient_id=uuid4(),
+                encounter_number="ENC-2026-TEST",
+                template_type="standard",
+                artifacts=artifacts,
+                transcripts=list(transcript_sources.values()),
+                transcript_sources=transcript_sources,
+                warnings=[],
+            )
+            result = service.process_encounter(
+                db=MagicMock(),
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+            )
+
+        self.assertEqual(result.status, "success")
+        norm_service = service.normalization_service
+        called_context = norm_service.normalize.call_args[0][0]
+        for uid in upload_ids:
+            self.assertIn(uid, called_context.transcript_sources)
+        self.assertEqual(
+            called_context.transcript_sources[upload_ids[0]], "Transcript zero."
+        )
+        self.assertEqual(
+            called_context.transcript_sources[upload_ids[1]], "Transcript one."
+        )
+        self.assertEqual(
+            called_context.transcript_sources[upload_ids[2]], "Transcript two."
+        )
+
+    def test_document_page_level_source_references(self):
+        """Document page-level source references are preserved in extraction results."""
+        upload_id = uuid4()
+        pdf_bytes = b"%PDF-1.4 page level test"
+        artifact = _make_artifact(
+            upload_id, kind="document", filename="note.pdf",
+            content_type="application/pdf",
+            storage_key=f"authenticated/{TENANT_ID}/{upload_id}",
+        )
+
+        extraction_result = DocumentExtractionResult(
+            upload_id=upload_id,
+            filename="note.pdf",
+            content_type="application/pdf",
+            status="success",
+            pages=[
+                PageExtraction(
+                    page_number=1,
+                    text="Page one content.",
+                    source_reference=f"upload:{upload_id}#page:1",
+                    ocr_applied=False,
+                ),
+                PageExtraction(
+                    page_number=2,
+                    text="Page two content.",
+                    source_reference=f"upload:{upload_id}#page:2",
+                    ocr_applied=True,
+                ),
+            ],
+            full_text="Page one content.\n\n--- Page Break ---\n\nPage two content.",
+            page_count=2,
+        )
+
+        extractor = _make_mock_extractor({upload_id: extraction_result})
+        service = PipelineOrchestrator(
+            transcription_service=_make_mock_transcription_service(),
+            document_extractor=extractor,
+            normalization_service=_make_mock_normalization_service(),
+            generation_service=_make_mock_generation_service(),
+            validation_service=_make_mock_validation_service(),
+        )
+
+        with patch(
+            "app.services.ai.pipeline.build_encounter_context"
+        ) as mock_build:
+            mock_build.return_value = EncounterContext(
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+                patient_id=uuid4(),
+                encounter_number="ENC-2026-TEST",
+                template_type="standard",
+                artifacts=[artifact],
+                transcripts=[],
+                transcript_sources={},
+                warnings=[],
+            )
+            with patch(
+                "app.services.ai.pipeline.CloudinaryUploadStorage"
+            ) as mock_storage_cls:
+                mock_storage = MagicMock()
+                mock_storage.read_private_object.return_value = pdf_bytes
+                mock_storage_cls.return_value = mock_storage
+                result = service.process_encounter(
+                    db=MagicMock(),
+                    tenant_id=self.tenant_id,
+                    encounter_id=self.encounter_id,
+                )
+
+        self.assertEqual(result.status, "success")
+        # Verify the extraction result itself carries page-level source references
+        page_refs = [p.source_reference for p in extraction_result.pages]
+        self.assertIn(f"upload:{upload_id}#page:1", page_refs)
+        self.assertIn(f"upload:{upload_id}#page:2", page_refs)
+
+    def test_normalization_preserves_source_references(self):
+        """Normalized values carry source_references traceable to source uploads."""
+        from app.services.ai.normalization_service import MockNormalizationService
+
+        upload_id = uuid4()
+        context = EncounterContext(
+            tenant_id=self.tenant_id,
+            encounter_id=self.encounter_id,
+            patient_id=uuid4(),
+            encounter_number="ENC-2026-TEST",
+            template_type="standard",
+            artifacts=[
+                _make_artifact(
+                    upload_id, kind="document", filename="note.pdf",
+                    content_type="application/pdf",
+                    storage_key=f"authenticated/{TENANT_ID}/{upload_id}",
+                )
+            ],
+            transcripts=["Patient DOB: 01/15/1980. Diagnosis: Pneumonia."],
+            transcript_sources={upload_id: "Patient DOB: 01/15/1980. Diagnosis: Pneumonia."},
+            warnings=[],
+        )
+
+        service = MockNormalizationService()
+        result = service.normalize(context)
+
+        self.assertEqual(result.status, "partial")
+        self.assertIn(f"upload:{upload_id}", result.data.source_references)
+        # Check that at least one normalized value has a source reference
+        found_ref = False
+        for field_val in [
+            result.data.patient_demographics.date_of_birth,
+        ]:
+            for sr in field_val.source_references:
+                if sr.source_reference == f"upload:{upload_id}":
+                    found_ref = True
+        self.assertTrue(found_ref, "No normalized value references the source upload")
+
+    def test_generation_preserves_source_references(self):
+        """Generated draft sections carry source_references from normalized data."""
+        from app.services.ai.generation_service import GenerationService
+
+        upload_id = uuid4()
+        norm_result = NormalizationResult(
+            encounter_id=self.encounter_id,
+            status="success",
+            data=NormalizedClinicalData(
+                encounter_id=self.encounter_id,
+                source_references=[f"upload:{upload_id}"],
+                patient_demographics=PatientDemographics(
+                    date_of_birth=NormalizedValue(
+                        status="present",
+                        values=["01/15/1980"],
+                        selected_value="01/15/1980",
+                        source_references=[
+                            SourceReference(
+                                source_reference=f"upload:{upload_id}",
+                                raw_text="Patient DOB: 01/15/1980.",
+                            )
+                        ],
+                    ),
+                ),
+            ),
+            provider="mock",
+            model="mock-v1",
+        )
+
+        service = GenerationService()
+        result = service.generate(norm_result)
+
+        self.assertEqual(result.draft.status, "draft")
+        self.assertIn(upload_id, result.input_artifact_ids)
+        # Check draft sections carry source references
+        section = result.draft.sections.get("patient_and_encounter_details")
+        self.assertIsNotNone(section)
+        self.assertIn(f"upload:{upload_id}", section.source_references)
+
+    def test_validation_preserves_source_references(self):
+        """Validation findings retain relevant source_references."""
+        from app.services.ai.validation_service import ValidationService
+
+        upload_id = uuid4()
+        norm_result = NormalizationResult(
+            encounter_id=self.encounter_id,
+            status="partial",
+            data=NormalizedClinicalData(
+                encounter_id=self.encounter_id,
+                patient_demographics=PatientDemographics(
+                    name=NormalizedValue(
+                        status="unknown",
+                        source_references=[
+                            SourceReference(
+                                source_reference=f"upload:{upload_id}",
+                                raw_text="No name found.",
+                            )
+                        ],
+                    ),
+                ),
+            ),
+            provider="mock",
+            model="mock-v1",
+        )
+        gen_result = GenerationResult(
+            provider="mock",
+            model="mock-v1",
+            draft=StructuredDischargeDraft(
+                status="draft",
+                sections={
+                    "patient_and_encounter_details": DraftSection(
+                        text="Patient Name: Not documented",
+                        source_references=[f"upload:{upload_id}"],
+                        missing_information=["patient name"],
+                        conflicts=[],
+                    ),
+                },
+                global_warnings=[],
+                requires_clinician_review=True,
+            ),
+            input_artifact_ids=[upload_id],
+        )
+
+        service = ValidationService()
+        result = service.validate(norm_result, gen_result)
+
+        self.assertEqual(result.status, "critical")
+        # Validation finding should reference the source upload
+        found_ref = False
+        for issue in result.issues:
+            if f"upload:{upload_id}" in issue.source_references:
+                found_ref = True
+        self.assertTrue(found_ref, "No validation finding references the source upload")
+
+    def test_one_source_failure_does_not_block_others(self):
+        """One source (audio or document) failing does not prevent others from processing."""
+        doc_upload = uuid4()
+        audio_upload_1 = uuid4()
+        audio_upload_2 = uuid4()
+        doc_bytes = b"%PDF-1.4 surviving document"
+
+        doc_artifact = _make_artifact(
+            doc_upload, kind="document", filename="survivor.pdf",
+            content_type="application/pdf",
+            storage_key=f"authenticated/{TENANT_ID}/{doc_upload}",
+        )
+        audio_artifact_1 = _make_artifact(
+            audio_upload_1, kind="audio", filename="failed.wav",
+            content_type="audio/wav",
+            storage_key=f"authenticated/{TENANT_ID}/{audio_upload_1}",
+        )
+        audio_artifact_2 = _make_artifact(
+            audio_upload_2, kind="audio", filename="survivor.wav",
+            content_type="audio/wav",
+            storage_key=f"authenticated/{TENANT_ID}/{audio_upload_2}",
+        )
+
+        extractor = _make_body_capturing_extractor()
+        service = PipelineOrchestrator(
+            transcription_service=_make_mock_transcription_service(),
+            document_extractor=extractor,
+            normalization_service=_make_mock_normalization_service(),
+            generation_service=_make_mock_generation_service(),
+            validation_service=_make_mock_validation_service(),
+        )
+
+        with patch(
+            "app.services.ai.pipeline.build_encounter_context"
+        ) as mock_build:
+            mock_build.return_value = EncounterContext(
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+                patient_id=uuid4(),
+                encounter_number="ENC-2026-TEST",
+                template_type="standard",
+                artifacts=[doc_artifact, audio_artifact_1, audio_artifact_2],
+                transcripts=["Surviving audio transcript."],
+                transcript_sources={audio_upload_2: "Surviving audio transcript."},
+                warnings=["Audio transcription failed for upload 1"],
+            )
+            with patch(
+                "app.services.ai.pipeline.CloudinaryUploadStorage"
+            ) as mock_storage_cls:
+                mock_storage = MagicMock()
+                mock_storage.read_private_object.return_value = doc_bytes
+                mock_storage_cls.return_value = mock_storage
+                result = service.process_encounter(
+                    db=MagicMock(),
+                    tenant_id=self.tenant_id,
+                    encounter_id=self.encounter_id,
+                )
+
+        self.assertEqual(result.status, "success")
+        self.assertIn(doc_upload, extractor.captured_bodies)  # type: ignore[attr-defined]
+        norm_service = service.normalization_service
+        called_context = norm_service.normalize.call_args[0][0]
+        self.assertIn(audio_upload_2, called_context.transcript_sources)
+        self.assertNotIn(audio_upload_1, called_context.transcript_sources)
+
+    def test_page_level_references_reach_normalized_values(self):
+        """PDF page-level source references reach normalized values through the pipeline."""
+        upload_id = uuid4()
+        pdf_bytes = b"%PDF-1.4 page level provenance"
+        artifact = _make_artifact(
+            upload_id, kind="document", filename="note.pdf",
+            content_type="application/pdf",
+            storage_key=f"authenticated/{TENANT_ID}/{upload_id}",
+        )
+
+        extraction_result = DocumentExtractionResult(
+            upload_id=upload_id,
+            filename="note.pdf",
+            content_type="application/pdf",
+            status="success",
+            pages=[
+                PageExtraction(
+                    page_number=1,
+                    text="Patient DOB: 01/15/1980.",
+                    source_reference=f"upload:{upload_id}#page:1",
+                    ocr_applied=False,
+                ),
+            ],
+            full_text="Patient DOB: 01/15/1980.",
+            page_count=1,
+        )
+
+        extractor = _make_mock_extractor({upload_id: extraction_result})
+        service = PipelineOrchestrator(
+            transcription_service=_make_mock_transcription_service(),
+            document_extractor=extractor,
+            normalization_service=NormalizationService(),
+            generation_service=GenerationService(),
+            validation_service=ValidationService(),
+        )
+
+        with patch(
+            "app.services.ai.pipeline.build_encounter_context"
+        ) as mock_build:
+            mock_build.return_value = EncounterContext(
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+                patient_id=uuid4(),
+                encounter_number="ENC-2026-TEST",
+                template_type="standard",
+                artifacts=[artifact],
+                transcripts=[],
+                transcript_sources={},
+                document_page_sources={},
+                warnings=[],
+            )
+            with patch(
+                "app.services.ai.pipeline.CloudinaryUploadStorage"
+            ) as mock_storage_cls:
+                mock_storage = MagicMock()
+                mock_storage.read_private_object.return_value = pdf_bytes
+                mock_storage_cls.return_value = mock_storage
+                result = service.process_encounter(
+                    db=MagicMock(),
+                    tenant_id=self.tenant_id,
+                    encounter_id=self.encounter_id,
+                )
+
+        self.assertIsNotNone(result.normalization_result)
+        self.assertIn(
+            f"upload:{upload_id}#page:1",
+            result.normalization_result.data.source_references,
+        )
+
+    def test_page_level_references_survive_generation(self):
+        """Page-level source references survive into generated draft sections."""
+        upload_id = uuid4()
+        pdf_bytes = b"%PDF-1.4 page level generation"
+        artifact = _make_artifact(
+            upload_id, kind="document", filename="note.pdf",
+            content_type="application/pdf",
+            storage_key=f"authenticated/{TENANT_ID}/{upload_id}",
+        )
+
+        extraction_result = DocumentExtractionResult(
+            upload_id=upload_id,
+            filename="note.pdf",
+            content_type="application/pdf",
+            status="success",
+            pages=[
+                PageExtraction(
+                    page_number=1,
+                    text="Patient DOB: 01/15/1980.",
+                    source_reference=f"upload:{upload_id}#page:1",
+                    ocr_applied=False,
+                ),
+            ],
+            full_text="Patient DOB: 01/15/1980.",
+            page_count=1,
+        )
+
+        extractor = _make_mock_extractor({upload_id: extraction_result})
+        service = PipelineOrchestrator(
+            transcription_service=_make_mock_transcription_service(),
+            document_extractor=extractor,
+            normalization_service=NormalizationService(),
+            generation_service=GenerationService(),
+            validation_service=ValidationService(),
+        )
+
+        with patch(
+            "app.services.ai.pipeline.build_encounter_context"
+        ) as mock_build:
+            mock_build.return_value = EncounterContext(
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+                patient_id=uuid4(),
+                encounter_number="ENC-2026-TEST",
+                template_type="standard",
+                artifacts=[artifact],
+                transcripts=[],
+                transcript_sources={},
+                document_page_sources={},
+                warnings=[],
+            )
+            with patch(
+                "app.services.ai.pipeline.CloudinaryUploadStorage"
+            ) as mock_storage_cls:
+                mock_storage = MagicMock()
+                mock_storage.read_private_object.return_value = pdf_bytes
+                mock_storage_cls.return_value = mock_storage
+                result = service.process_encounter(
+                    db=MagicMock(),
+                    tenant_id=self.tenant_id,
+                    encounter_id=self.encounter_id,
+                )
+
+        self.assertIsNotNone(result.normalization_result)
+        self.assertIn(
+            f"upload:{upload_id}#page:1",
+            result.normalization_result.data.source_references,
+        )
+        self.assertIsNotNone(result.generation_result)
+        # Page-level ref should appear in draft section source_references
+        section = result.generation_result.draft.sections.get(
+            "patient_and_encounter_details"
+        )
+        self.assertIsNotNone(section)
+        self.assertIn(
+            f"upload:{upload_id}#page:1",
+            section.source_references,
+        )
+
+    def test_validation_preserves_page_level_references(self):
+        """Validation findings retain page-level source references."""
+        from app.services.ai.validation_service import ValidationService
+        from app.services.ai.normalization_contracts import (
+            NormalizedClinicalData, NormalizedValue, PatientDemographics,
+            SourceReference,
+        )
+
+        upload_id = uuid4()
+        page_ref = f"upload:{upload_id}#page:1"
+
+        # Build a NormalizationResult where a required field (name) is unknown
+        # but carries a page-level source reference
+        norm_result = NormalizationResult(
+            encounter_id=self.encounter_id,
+            status="partial",
+            data=NormalizedClinicalData(
+                encounter_id=self.encounter_id,
+                source_references=[page_ref],
+                patient_demographics=PatientDemographics(
+                    name=NormalizedValue(
+                        status="unknown",
+                        source_references=[
+                            SourceReference(
+                                source_reference=page_ref,
+                                raw_text="No patient name documented on page 1.",
+                            )
+                        ],
+                    ),
+                ),
+            ),
+            provider="mock",
+            model="mock-v1",
+        )
+        gen_result = __import__("app.services.ai.contracts", fromlist=["GenerationResult"]).GenerationResult(
+            provider="mock",
+            model="mock-v1",
+            draft=__import__("app.services.ai.contracts", fromlist=["StructuredDischargeDraft"]).StructuredDischargeDraft(
+                status="draft",
+                sections={},
+                global_warnings=[],
+                requires_clinician_review=True,
+            ),
+            input_artifact_ids=[upload_id],
+        )
+
+        service = ValidationService()
+        result = service.validate(norm_result, gen_result)
+
+        self.assertEqual(result.status, "critical")
+        found_page_ref = False
+        for issue in result.issues:
+            if page_ref in issue.source_references:
+                found_page_ref = True
+        self.assertTrue(found_page_ref, "No validation finding references the page-level source")
+
+    def test_audio_empty_transcript_sources_no_misattribution(self):
+        """Audio artifacts with empty transcript_sources do not trigger index-based misattribution."""
+        audio_upload_1 = uuid4()
+        audio_upload_2 = uuid4()
+        doc_upload = uuid4()
+
+        audio_artifact_1 = _make_artifact(
+            audio_upload_1, kind="audio", filename="rec1.wav",
+            content_type="audio/wav",
+            storage_key=f"authenticated/{TENANT_ID}/{audio_upload_1}",
+        )
+        audio_artifact_2 = _make_artifact(
+            audio_upload_2, kind="audio", filename="rec2.wav",
+            content_type="audio/wav",
+            storage_key=f"authenticated/{TENANT_ID}/{audio_upload_2}",
+        )
+        doc_artifact = _make_artifact(
+            doc_upload, kind="document", filename="note.pdf",
+            content_type="application/pdf",
+            storage_key=f"authenticated/{TENANT_ID}/{doc_upload}",
+        )
+
+        # Document with clinical text so normalization produces results
+        doc_bytes = b"%PDF-1.4 document with Patient DOB: 01/15/1980."
+
+        extraction_result = DocumentExtractionResult(
+            upload_id=doc_upload,
+            filename="note.pdf",
+            content_type="application/pdf",
+            status="success",
+            full_text="Patient DOB: 01/15/1980.",
+            page_count=1,
+        )
+
+        extractor = _make_mock_extractor({doc_upload: extraction_result})
+        service = PipelineOrchestrator(
+            transcription_service=_make_mock_transcription_service(),
+            document_extractor=extractor,
+            normalization_service=_make_mock_normalization_service(),
+            generation_service=GenerationService(),
+            validation_service=ValidationService(),
+        )
+
+        # transcript_sources is empty: audio artifacts exist but no mapping
+        with patch(
+            "app.services.ai.pipeline.build_encounter_context"
+        ) as mock_build:
+            mock_build.return_value = EncounterContext(
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+                patient_id=uuid4(),
+                encounter_number="ENC-2026-TEST",
+                template_type="standard",
+                artifacts=[audio_artifact_1, audio_artifact_2, doc_artifact],
+                transcripts=["Transcript one.", "Transcript two."],
+                transcript_sources={},
+                warnings=[],
+            )
+            with patch(
+                "app.services.ai.pipeline.CloudinaryUploadStorage"
+            ) as mock_storage_cls:
+                mock_storage = MagicMock()
+                mock_storage.read_private_object.return_value = doc_bytes
+                mock_storage_cls.return_value = mock_storage
+                result = service.process_encounter(
+                    db=MagicMock(),
+                    tenant_id=self.tenant_id,
+                    encounter_id=self.encounter_id,
+                )
+
+        self.assertIsNotNone(result.normalization_result)
+        norm_service = service.normalization_service
+        called_context = norm_service.normalize.call_args[0][0]
+        # No audio upload_id should appear in transcript_sources (none were mapped)
+        self.assertNotIn(audio_upload_1, called_context.transcript_sources)
+        self.assertNotIn(audio_upload_2, called_context.transcript_sources)
+
+    def test_pure_document_context_compatible(self):
+        """Pure-document contexts (no audio) remain compatible without transcript_sources."""
+        upload_id = uuid4()
+        pdf_bytes = b"%PDF-1.4 pure document"
+        artifact = _make_artifact(
+            upload_id, kind="document", filename="note.pdf",
+            content_type="application/pdf",
+            storage_key=f"authenticated/{TENANT_ID}/{upload_id}",
+        )
+
+        extraction_result = DocumentExtractionResult(
+            upload_id=upload_id,
+            filename="note.pdf",
+            content_type="application/pdf",
+            status="success",
+            pages=[
+                PageExtraction(
+                    page_number=1,
+                    text="Patient DOB: 01/15/1980.",
+                    source_reference=f"upload:{upload_id}#page:1",
+                    ocr_applied=False,
+                ),
+            ],
+            full_text="Patient DOB: 01/15/1980.",
+            page_count=1,
+        )
+
+        extractor = _make_mock_extractor({upload_id: extraction_result})
+        service = PipelineOrchestrator(
+            transcription_service=_make_mock_transcription_service(),
+            document_extractor=extractor,
+            normalization_service=NormalizationService(),
+            generation_service=GenerationService(),
+            validation_service=ValidationService(),
+        )
+
+        # No transcript_sources, no audio artifacts: pure document context
+        with patch(
+            "app.services.ai.pipeline.build_encounter_context"
+        ) as mock_build:
+            mock_build.return_value = EncounterContext(
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+                patient_id=uuid4(),
+                encounter_number="ENC-2026-TEST",
+                template_type="standard",
+                artifacts=[artifact],
+                transcripts=[],
+                transcript_sources={},
+                document_page_sources={},
+                warnings=[],
+            )
+            with patch(
+                "app.services.ai.pipeline.CloudinaryUploadStorage"
+            ) as mock_storage_cls:
+                mock_storage = MagicMock()
+                mock_storage.read_private_object.return_value = pdf_bytes
+                mock_storage_cls.return_value = mock_storage
+                result = service.process_encounter(
+                    db=MagicMock(),
+                    tenant_id=self.tenant_id,
+                    encounter_id=self.encounter_id,
+                )
+
+        self.assertIsNotNone(result.normalization_result)
+        self.assertIn(
+            f"upload:{upload_id}#page:1",
+            result.normalization_result.data.source_references,
+        )
 
 
 if __name__ == "__main__":

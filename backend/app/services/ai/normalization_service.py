@@ -89,22 +89,51 @@ class MockNormalizationService(NormalizationServiceInterface):
         # Collect all text sources with their source references
         text_sources: list[tuple[str, str]] = []  # (source_reference, text)
 
-        # Add document extraction text from artifacts
-        # Note: artifacts don't carry extracted text directly; we rely on
-        # transcripts for text content. Artifacts provide source_reference
-        # metadata for traceability.
-        artifact_refs = {a.source_reference: a.filename for a in context.artifacts}
+        # Add document extraction text using page-level or upload-level source references.
+        # Prefer document_page_sources (upload:{uuid}#page:{n}) when populated;
+        # otherwise fall back to upload-level references from artifacts.
+        artifact_map = {a.upload_id: a for a in context.artifacts}
+        if context.document_page_sources:
+            for upload_id, page_sources in context.document_page_sources.items():
+                for source_ref, page_text in page_sources:
+                    text_sources.append((source_ref, page_text))
+                    source_refs.add(source_ref)
+        else:
+            document_artifacts = [a for a in context.artifacts if a.kind == "document"]
+            for artifact in document_artifacts:
+                text_sources.append((artifact.source_reference, ""))
+                source_refs.add(artifact.source_reference)
 
-        # Add transcripts - match to artifacts by index where possible
-        artifact_list = list(context.artifacts)
-        for i, transcript_text in enumerate(context.transcripts):
-            ref = artifact_list[i].source_reference if i < len(artifact_list) else f"upload:unknown:{i}"
-            text_sources.append((ref, transcript_text))
-            source_refs.add(ref)
+        # Add audio transcripts matched by upload_id. Never use index-based matching
+        # when audio artifacts exist, as a failed transcription would shift indices
+        # and misattribute another file's transcript.
+        audio_upload_ids = {a.upload_id for a in context.artifacts if a.kind == "audio"}
 
-        # If no transcripts but we have artifacts, note missing text
-        if not context.transcripts and context.artifacts:
-            warnings.append("No transcribed text available for document artifacts")
+        if context.transcript_sources:
+            for upload_id, transcript_text in context.transcript_sources.items():
+                artifact = artifact_map.get(upload_id)
+                ref = artifact.source_reference if artifact is not None else f"upload:unknown:{upload_id}"
+                text_sources.append((ref, transcript_text))
+                source_refs.add(ref)
+        elif audio_upload_ids:
+            # Audio artifacts exist but no upload-ID mapping available:
+            # cannot reliably attribute transcripts. Skip and warn rather than guess.
+            warnings.append(
+                "Audio transcripts present but upload-ID mapping unavailable; "
+                "skipping unmatched transcripts to avoid misattribution."
+            )
+        else:
+            # No audio artifacts: backward-compatible index-based matching
+            # for contexts built before transcript_sources existed.
+            artifact_list = list(context.artifacts)
+            for i, transcript_text in enumerate(context.transcripts):
+                ref = artifact_list[i].source_reference if i < len(artifact_list) else f"upload:unknown:{i}"
+                text_sources.append((ref, transcript_text))
+                source_refs.add(ref)
+
+        # If there are audio artifacts without successful transcripts, note missing text
+        if audio_upload_ids and not context.transcript_sources:
+            warnings.append("No transcribed text available for audio artifacts")
 
         # Extract demographics from all sources
         self._extract_demographics(data, text_sources, warnings)
