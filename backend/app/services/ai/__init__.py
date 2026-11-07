@@ -27,6 +27,7 @@ from app.services.ai.normalization_contracts import (
     Symptom,
 )
 from app.services.ai.normalization_service import NormalizationServiceInterface, MockNormalizationService
+from app.services.ai.pipeline import PipelineOrchestrator, PipelineResult
 from app.services.ai.pdf_extractor import PdfExtractor
 from app.services.ai.providers import AudioTranscriptionProvider, DischargeSummaryProvider, MockDischargeSummaryProvider
 from app.services.ai.transcription_contracts import (
@@ -84,6 +85,8 @@ __all__ = [
     "NormalizationServiceInterface",
     "GenerationService",
     "GenerationServiceInterface",
+    "PipelineOrchestrator",
+    "PipelineResult",
     "ValidationIssue",
     "ValidationResult",
     "ValidationSeverity",

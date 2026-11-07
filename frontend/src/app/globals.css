@@ -1561,10 +1561,13 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
 }
 .workspace-sidebar .workspace-brand .workspace-brand-name {
   color: #fff;
-  font-size: 20px;
+  font-size: 15px;
   font-weight: 700;
   letter-spacing: -0.5px;
   white-space: nowrap;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .workspace-sidebar .workspace-nav {
   order: initial;
@@ -1661,7 +1664,19 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
 
 .dashboard-page .dashboard-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin-bottom:24px; }
 .dashboard-page .dashboard-stats > * { min-width:0; }
-.dashboard-page .dashboard-stat-card { display:flex; align-items:center; gap:12px; min-height:112px; padding:16px; border:1px solid var(--line); border-radius:10px; background:#fffefa; min-width:0; }
+.dashboard-page .dashboard-stat-card {
+  display:flex;
+  align-items:center;
+  gap:12px;
+  min-height:100px;
+  padding:16px 17px;
+  border:1px solid var(--line);
+  border-radius:12px;
+  background:#fffefa;
+  min-width:0;
+  flex:1;
+  max-width: 200px;
+}
 .dashboard-page .dashboard-stat-icon { display:grid; place-items:center; width:28px; height:28px; flex:0 0 28px; border-radius:8px; background:#e8f3e9; color:#24533a; }
 .dashboard-page .dashboard-stat-value { display:flex; flex-direction:column; gap:2px; min-width:0; }
 .dashboard-page .dashboard-stat-value strong { color:#1f3328; font-size:22px; line-height:1; font-weight:650; }

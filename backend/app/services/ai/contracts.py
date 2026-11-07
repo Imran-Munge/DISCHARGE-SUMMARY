@@ -13,6 +13,7 @@ class SourceArtifact(BaseModel):
     content_type: str
     status: str
     source_reference: str
+    storage_key: str | None = None
 
 class EncounterContext(BaseModel):
     model_config = ConfigDict(extra="forbid")

@@ -76,6 +76,7 @@ def build_encounter_context(
             content_type=upload.content_type,
             status=upload.status,
             source_reference=f"upload:{upload.id}",
+            storage_key=upload.storage_key,
         ))
 
         # Transcribe clean audio uploads when a transcription service is provided.

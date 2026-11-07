@@ -411,6 +411,55 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
         self.assertEqual(len(context.artifacts), 1)
         self.assertTrue(any("storage" in w.lower() for w in context.warnings))
 
+    def test_quarantined_and_rejected_uploads_excluded(self):
+        """Only clean uploads are included in EncounterContext artifacts."""
+        clean_upload = _make_upload(
+            self.upload_id_1, "note.pdf", "application/pdf",
+            storage_key=f"authenticated/{TENANT_ID}/{self.upload_id_1}",
+        )
+        quarantined_upload = _make_upload(
+            self.upload_id_2, "quar.pdf", "application/pdf",
+            status="quarantined",
+            storage_key=f"authenticated/{TENANT_ID}/{self.upload_id_2}",
+        )
+        rejected_upload = _make_upload(
+            uuid4(), "rej.pdf", "application/pdf",
+            status="rejected",
+            storage_key=f"authenticated/{TENANT_ID}/{uuid4()}",
+        )
+        db = _make_db_session(
+            _make_encounter(), _make_summary(),
+            [clean_upload, quarantined_upload, rejected_upload],
+        )
+
+        context = build_encounter_context(
+            db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
+        )
+
+        self.assertEqual(len(context.artifacts), 1)
+        self.assertEqual(context.artifacts[0].upload_id, self.upload_id_1)
+        self.assertEqual(
+            context.artifacts[0].storage_key,
+            f"authenticated/{TENANT_ID}/{self.upload_id_1}",
+        )
+
+    def test_clean_artifact_storage_key_populated(self):
+        """Clean document artifact carries its storage_key for downstream reads."""
+        clean_upload = _make_upload(
+            self.upload_id_1, "note.pdf", "application/pdf",
+            storage_key=f"authenticated/{TENANT_ID}/{self.upload_id_1}",
+        )
+        db = _make_db_session(_make_encounter(), _make_summary(), [clean_upload])
+
+        context = build_encounter_context(
+            db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
+        )
+
+        self.assertEqual(len(context.artifacts), 1)
+        artifact = context.artifacts[0]
+        self.assertEqual(artifact.storage_key, f"authenticated/{TENANT_ID}/{self.upload_id_1}")
+        self.assertEqual(artifact.upload_id, self.upload_id_1)
+
 
 if __name__ == "__main__":
     unittest.main()
