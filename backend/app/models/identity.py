@@ -20,8 +20,8 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.ext.mutable import MutableDict
+from sqlalchemy.dialects.postgresql import DOUBLE_PRECISION, JSONB
+from sqlalchemy.ext.mutable import MutableDict, MutableList
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, Timestamped, UUIDPrimaryKey
@@ -30,6 +30,7 @@ from app.db.base import Base, Timestamped, UUIDPrimaryKey
 # are not tracked recursively: reassign the top-level value after nested edits,
 # or add a recursive mutable type if nested in-place edits become necessary.
 JSONValue = MutableDict.as_mutable(JSON().with_variant(JSONB, "postgresql"))
+JSONList = MutableList.as_mutable(JSON().with_variant(JSONB, "postgresql"))
 
 
 class Tenant(UUIDPrimaryKey, Timestamped, Base):
@@ -417,9 +418,9 @@ class DocumentExtraction(UUIDPrimaryKey, Timestamped, Base):
     status: Mapped[str] = mapped_column(String(24), nullable=False)
     page_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     full_text: Mapped[str | None] = mapped_column(Text)
-    warnings: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
-    errors: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
-    ocr_applied_pages: Mapped[list[int] | None] = mapped_column(JSONValue, nullable=True)
+    warnings: Mapped[list[str] | None] = mapped_column(JSONList, nullable=True)
+    errors: Mapped[list[str] | None] = mapped_column(JSONList, nullable=True)
+    ocr_applied_pages: Mapped[list[int] | None] = mapped_column(JSONList, nullable=True)
 
     pages: Mapped[list["ExtractionPage"]] = relationship(
         back_populates="extraction", cascade="all, delete-orphan"
@@ -482,12 +483,12 @@ class AudioTranscription(UUIDPrimaryKey, Timestamped, Base):
     status: Mapped[str] = mapped_column(String(24), nullable=False)
     text: Mapped[str] = mapped_column(Text, default="", server_default="")
     language: Mapped[str | None] = mapped_column(String(16))
-    duration_seconds: Mapped[float | None] = mapped_column(Integer)
-    confidence: Mapped[float | None] = mapped_column(Integer)
+    duration_seconds: Mapped[float | None] = mapped_column(DOUBLE_PRECISION())
+    confidence: Mapped[float | None] = mapped_column(DOUBLE_PRECISION())
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     model: Mapped[str | None] = mapped_column(String(128))
-    warnings: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
-    errors: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
+    warnings: Mapped[list[str] | None] = mapped_column(JSONList, nullable=True)
+    errors: Mapped[list[str] | None] = mapped_column(JSONList, nullable=True)
 
     segments: Mapped[list["TranscriptionSegment"]] = relationship(
         back_populates="transcription", cascade="all, delete-orphan"
@@ -509,10 +510,10 @@ class TranscriptionSegment(UUIDPrimaryKey, Timestamped, Base):
     )
 
     transcription_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
-    start_time: Mapped[float] = mapped_column(Integer, nullable=False)
-    end_time: Mapped[float] = mapped_column(Integer, nullable=False)
+    start_time: Mapped[float] = mapped_column(DOUBLE_PRECISION(), nullable=False)
+    end_time: Mapped[float] = mapped_column(DOUBLE_PRECISION(), nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
-    confidence: Mapped[float | None] = mapped_column(Integer)
+    confidence: Mapped[float | None] = mapped_column(DOUBLE_PRECISION())
 
     transcription: Mapped[AudioTranscription] = relationship(back_populates="segments")
 
@@ -547,11 +548,11 @@ class NormalizationRun(UUIDPrimaryKey, Timestamped, Base):
     encounter_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False)
     normalized_data: Mapped[dict[str, Any] | None] = mapped_column(JSONValue, nullable=True)
-    missing_fields: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
-    conflicting_fields: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
-    source_references: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
-    warnings: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
-    errors: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
+    missing_fields: Mapped[list[str] | None] = mapped_column(JSONList, nullable=True)
+    conflicting_fields: Mapped[list[str] | None] = mapped_column(JSONList, nullable=True)
+    source_references: Mapped[list[str] | None] = mapped_column(JSONList, nullable=True)
+    warnings: Mapped[list[str] | None] = mapped_column(JSONList, nullable=True)
+    errors: Mapped[list[str] | None] = mapped_column(JSONList, nullable=True)
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     model: Mapped[str | None] = mapped_column(String(128))
 
@@ -586,8 +587,8 @@ class GenerationRun(UUIDPrimaryKey, Timestamped, Base):
     encounter_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False)
     draft_sections: Mapped[dict[str, Any] | None] = mapped_column(JSONValue, nullable=True)
-    global_warnings: Mapped[list[str] | None] = mapped_column(JSONValue, nullable=True)
-    input_artifact_ids: Mapped[list[UUID] | None] = mapped_column(JSONValue, nullable=True)
+    global_warnings: Mapped[list[str] | None] = mapped_column(JSONList, nullable=True)
+    input_artifact_ids: Mapped[list[UUID] | None] = mapped_column(JSONList, nullable=True)
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     model: Mapped[str | None] = mapped_column(String(128))
 
@@ -616,9 +617,9 @@ class DraftSection(UUIDPrimaryKey, Timestamped, Base):
     generation_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     section_key: Mapped[str] = mapped_column(String(64), nullable=False)
     text: Mapped[str] = mapped_column(Text, default="", server_default="")
-    source_references: Mapped[list[str]] = mapped_column(JSONValue, nullable=False, default=list, server_default="[]")
-    missing_information: Mapped[list[str]] = mapped_column(JSONValue, nullable=False, default=list, server_default="[]")
-    conflicts: Mapped[list[str]] = mapped_column(JSONValue, nullable=False, default=list, server_default="[]")
+    source_references: Mapped[list[str]] = mapped_column(JSONList, nullable=False, default=list, server_default="[]")
+    missing_information: Mapped[list[str]] = mapped_column(JSONList, nullable=False, default=list, server_default="[]")
+    conflicts: Mapped[list[str]] = mapped_column(JSONList, nullable=False, default=list, server_default="[]")
 
     generation: Mapped[GenerationRun] = relationship(back_populates="sections")
 
@@ -637,6 +638,13 @@ class DraftVersion(UUIDPrimaryKey, Timestamped, Base):
         ),
         Index("ix_draft_versions_generation", "generation_id"),
         Index("ix_draft_versions_encounter_status", "encounter_id", "status"),
+        UniqueConstraint(
+            "generation_id", name="uq_draft_versions_generation_id"
+        ),
+        UniqueConstraint(
+            "encounter_id", "version_number",
+            name="uq_draft_versions_encounter_version",
+        ),
         ForeignKeyConstraint(
             ["tenant_id", "encounter_id"],
             ["encounters.tenant_id", "encounters.id"],
@@ -659,7 +667,7 @@ class DraftVersion(UUIDPrimaryKey, Timestamped, Base):
     version_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft", server_default="draft")
     content: Mapped[dict[str, Any]] = mapped_column(JSONValue, nullable=False, default=dict, server_default="{}")
-    source_references: Mapped[list[str]] = mapped_column(JSONValue, nullable=False, default=list, server_default="[]")
+    source_references: Mapped[list[str]] = mapped_column(JSONList, nullable=False, default=list, server_default="[]")
     approved_by_user_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -703,7 +711,7 @@ class ValidationResult(UUIDPrimaryKey, Timestamped, Base):
     status: Mapped[str] = mapped_column(String(24), nullable=False)
     can_proceed_to_review: Mapped[bool] = mapped_column(default=False, nullable=False, server_default="false")
     summary: Mapped[str | None] = mapped_column(Text)
-    issues: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONValue, nullable=True)
+    issues: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONList, nullable=True)
 
     issues_detail: Mapped[list["ValidationIssue"]] = relationship(
         back_populates="validation_result", cascade="all, delete-orphan"
@@ -732,7 +740,7 @@ class ValidationIssue(UUIDPrimaryKey, Timestamped, Base):
     severity: Mapped[str] = mapped_column(String(16), nullable=False)
     field: Mapped[str] = mapped_column(String(128), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
-    source_references: Mapped[list[str]] = mapped_column(JSONValue, nullable=False, default=list, server_default="[]")
+    source_references: Mapped[list[str]] = mapped_column(JSONList, nullable=False, default=list, server_default="[]")
     section: Mapped[str | None] = mapped_column(String(64))
 
     validation_result: Mapped[ValidationResult] = relationship(back_populates="issues_detail")
@@ -808,6 +816,9 @@ class ProcessingJob(UUIDPrimaryKey, Timestamped, Base):
 
     tenant_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True
+    )
+    encounter_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("encounters.id", ondelete="CASCADE"), nullable=True
     )
     job_type: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="queued", server_default="queued")

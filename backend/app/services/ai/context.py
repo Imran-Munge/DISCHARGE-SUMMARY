@@ -4,6 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.models import DischargeSummary, Encounter, UploadObject
 from app.services.ai.contracts import EncounterContext, SourceArtifact
+from app.services.ai.transcription_contracts import TranscriptionResult
 from app.services.ai.transcription_service import TranscriptionService
 from app.services.cloudinary_upload_storage import CloudinaryUploadStorage
 from app.services.storage import StorageUnavailable
@@ -61,6 +62,7 @@ def build_encounter_context(
     artifacts = []
     transcripts = []
     transcript_sources: dict[UUID, str] = {}
+    transcription_results: dict[UUID, TranscriptionResult] = {}
     warnings = []
     storage = None
     storage_unavailable = False
@@ -112,6 +114,7 @@ def build_encounter_context(
             if result.status == "success" and result.text.strip():
                 transcripts.append(result.text)
                 transcript_sources[upload.id] = result.text
+                transcription_results[upload.id] = result
                 if result.warnings:
                     warnings.extend(result.warnings)
             else:
@@ -129,5 +132,6 @@ def build_encounter_context(
         template_type=summary.template_type if summary else "standard",
         clinical_notes=summary.clinical_notes if summary else None,
         artifacts=artifacts, transcripts=transcripts,
-        transcript_sources=transcript_sources, warnings=warnings,
+        transcript_sources=transcript_sources,
+        transcription_results=transcription_results, warnings=warnings,
     )

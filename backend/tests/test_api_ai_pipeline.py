@@ -10,6 +10,7 @@ from app.core.authz import AuthenticatedUser
 from app.db.base import Base
 from app.models import (
     AuthSession,
+    AuditEvent,
     DischargeSummary,
     Encounter,
     Patient,
@@ -172,7 +173,7 @@ class AiPipelineAPITests(unittest.TestCase):
             mock_result.warnings = []
             mock_result.errors = []
             mock_result.stage_statuses = {}
-            mock_orchestrator.process_encounter.return_value = mock_result
+            mock_orchestrator.process_encounter_with_job.return_value = mock_result
 
             response = generate_ai_summary(
                 encounter_id=encounter.id,
@@ -184,7 +185,7 @@ class AiPipelineAPITests(unittest.TestCase):
             self.assertIsInstance(response, PipelineResponse)
             self.assertEqual(response.encounter_id, encounter.id)
             self.assertEqual(response.status, "success")
-            mock_orchestrator.process_encounter.assert_called_once_with(
+            mock_orchestrator.process_encounter_with_job.assert_called_once_with(
                 db=db,
                 tenant_id=tenant.id,
                 encounter_id=encounter.id,
@@ -242,7 +243,7 @@ class AiPipelineAPITests(unittest.TestCase):
                 "generate": "success",
                 "validate": "success",
             }
-            mock_orchestrator.process_encounter.return_value = mock_result
+            mock_orchestrator.process_encounter_with_job.return_value = mock_result
 
             response = generate_ai_summary(
                 encounter_id=encounter.id,
@@ -315,7 +316,49 @@ class AiPipelineAPITests(unittest.TestCase):
                 )
             self.assertEqual(caught.exception.status_code, 409)
             self.assertIn("approved", str(caught.exception.detail).lower())
-            mock_orchestrator.process_encounter.assert_not_called()
+            mock_orchestrator.process_encounter_with_job.assert_not_called()
+
+    def test_audit_event_recorded_when_processing_initiated(self):
+        """An audit event is recorded when AI summary processing is initiated."""
+        with Session(self.engine) as db:
+            tenant, user, patient, identity = self.workspace(db)
+            encounter = self._make_encounter(db, tenant, patient, identity)
+
+            mock_orchestrator = MagicMock(spec=PipelineOrchestrator)
+            mock_result = MagicMock()
+            mock_result.encounter_id = encounter.id
+            mock_result.status = "success"
+            mock_result.generation_result = None
+            mock_result.validation_result = None
+            mock_result.warnings = []
+            mock_result.errors = []
+            mock_result.stage_statuses = {}
+            mock_orchestrator.process_encounter_with_job.return_value = mock_result
+
+            generate_ai_summary(
+                encounter_id=encounter.id,
+                identity=identity,
+                db=db,
+                orchestrator=mock_orchestrator,
+            )
+
+            # Verify the audit event was recorded
+            events = (
+                db.query(AuditEvent)
+                .filter(
+                    AuditEvent.tenant_id == tenant.id,
+                    AuditEvent.action == "encounter.ai_summary.processing.initiated",
+                )
+                .all()
+            )
+            self.assertEqual(len(events), 1)
+            event = events[0]
+            self.assertEqual(event.resource_type, "encounter")
+            self.assertEqual(event.resource_id, encounter.id)
+            self.assertEqual(event.actor_user_id, identity.user.id)
+            self.assertEqual(event.actor_type, "user")
+            self.assertEqual(event.outcome, "success")
+            self.assertEqual(event.reason_code, "processing_initiated")
 
     def test_pipeline_validation_findings_returned(self):
         """Validation issues are mapped to the response correctly."""
@@ -370,7 +413,7 @@ class AiPipelineAPITests(unittest.TestCase):
                 "generate": "success",
                 "validate": "success",
             }
-            mock_orchestrator.process_encounter.return_value = mock_result
+            mock_orchestrator.process_encounter_with_job.return_value = mock_result
 
             response = generate_ai_summary(
                 encounter_id=encounter.id,
@@ -411,7 +454,7 @@ class AiPipelineAPITests(unittest.TestCase):
                 "generate": "skipped",
                 "validate": "skipped",
             }
-            mock_orchestrator.process_encounter.return_value = mock_result
+            mock_orchestrator.process_encounter_with_job.return_value = mock_result
 
             response = generate_ai_summary(
                 encounter_id=encounter.id,
@@ -452,7 +495,7 @@ class AiPipelineAPITests(unittest.TestCase):
                     "generate": "skipped",
                     "validate": "skipped",
                 }
-                mock_orchestrator.process_encounter.return_value = mock_result
+                mock_orchestrator.process_encounter_with_job.return_value = mock_result
 
                 response = generate_ai_summary(
                     encounter_id=encounter.id,
@@ -473,7 +516,7 @@ class AiPipelineAPITests(unittest.TestCase):
             encounter = self._make_encounter(db, tenant, patient, identity)
 
             mock_orchestrator = MagicMock(spec=PipelineOrchestrator)
-            mock_orchestrator.process_encounter.side_effect = RuntimeError(
+            mock_orchestrator.process_encounter_with_job.side_effect = RuntimeError(
                 "Unexpected pipeline failure"
             )
 

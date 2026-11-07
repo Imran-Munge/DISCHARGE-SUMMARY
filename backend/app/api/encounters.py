@@ -11,7 +11,7 @@ from app.core.authz import (
     get_tenant_db,
     get_tenant_id_from_db,
 )
-from app.models import DischargeSummary, Encounter, Patient, UploadObject
+from app.models import DischargeSummary, DoctorReview, Encounter, Patient, UploadObject
 from app.schemas.ai_pipeline import PipelineResponse, map_pipeline_result
 from app.schemas.encounters import EncounterCreate, EncounterResponse, EncounterUpdate, SummaryResponse
 from app.services.ai.dependencies import get_pipeline_orchestrator
@@ -170,9 +170,24 @@ def generate_ai_summary(
             detail="An approved summary cannot be regenerated",
         )
 
-    # Run the AI pipeline. It handles per-source failures gracefully.
+    # Record that AI summary processing has been initiated
+    record_event(
+        db,
+        action="encounter.ai_summary.processing.initiated",
+        resource_type="encounter",
+        outcome="success",
+        actor_user_id=identity.user.id,
+        actor_type="user",
+        tenant_id=tenant_id,
+        resource_id=encounter_id,
+        reason_code="processing_initiated",
+    )
+
+    # Run the AI pipeline with job lifecycle management.
+    # process_encounter_with_job creates/claims a processing job, runs the
+    # pipeline, and updates the job status based on the result.
     try:
-        result = orchestrator.process_encounter(
+        result = orchestrator.process_encounter_with_job(
             db=db,
             tenant_id=tenant_id,
             encounter_id=encounter_id,
@@ -209,6 +224,162 @@ def generate_ai_summary(
     db.commit()
 
     return map_pipeline_result(result)
+
+
+@router.post(
+    "/encounters/{encounter_id}/doctor-review",
+    response_model=EncounterResponse,
+    tags=["encounters"],
+)
+def initiate_doctor_review(
+    encounter_id: UUID,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+) -> EncounterResponse:
+    """Initiate doctor review for an encounter's discharge summary.
+
+    Sets the summary status to 'in_review' and creates a pending doctor
+    review record. Only draft summaries can be sent to review.
+    """
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    encounter = _get(db, encounter_id, tenant_id)
+
+    summary = encounter.summary
+    if summary is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No discharge summary found for this encounter",
+        )
+    if summary.status not in ("draft", "in_review"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only draft summaries can be sent to doctor review",
+        )
+
+    # Find the latest draft version for this encounter
+    latest_version = db.scalar(
+        select(DraftVersion)
+        .where(DraftVersion.encounter_id == encounter_id)
+        .order_by(DraftVersion.version_number.desc())
+        .limit(1)
+    )
+    if latest_version is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No draft version found for this encounter",
+        )
+
+    # Create doctor review record
+    review = DoctorReview(
+        tenant_id=tenant_id,
+        encounter_id=encounter_id,
+        draft_version_id=latest_version.id,
+        reviewer_user_id=identity.user.id,
+        decision="requested_changes",  # Initial state: review requested
+        comments=None,
+    )
+    db.add(review)
+
+    # Update summary status to in_review
+    summary.status = "in_review"
+    summary.updated_by_user_id = identity.user.id
+
+    record_event(
+        db,
+        action="encounter.doctor_review.initiated",
+        resource_type="encounter",
+        outcome="success",
+        actor_user_id=identity.user.id,
+        actor_type="user",
+        tenant_id=tenant_id,
+        resource_id=encounter_id,
+        reason_code="review_initiated",
+    )
+    db.commit()
+    db.refresh(encounter)
+    return _response(encounter, db.get(Patient, encounter.patient_id))
+
+
+@router.patch(
+    "/encounters/{encounter_id}/doctor-review",
+    response_model=EncounterResponse,
+    tags=["encounters"],
+)
+def decide_doctor_review(
+    encounter_id: UUID,
+    decision: str,
+    comments: str | None = None,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+) -> EncounterResponse:
+    """Record a doctor's review decision for an encounter's discharge summary.
+
+    Decision must be one of: 'approved', 'rejected', 'requested_changes'.
+    Approved summaries cannot be regenerated or edited.
+    """
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    encounter = _get(db, encounter_id, tenant_id)
+
+    summary = encounter.summary
+    if summary is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No discharge summary found for this encounter",
+        )
+    if summary.status != "in_review":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Summary is not in review state",
+        )
+
+    if decision not in ("approved", "rejected", "requested_changes"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Decision must be 'approved', 'rejected', or 'requested_changes'",
+        )
+
+    # Find the latest doctor review for this encounter
+    review = db.scalar(
+        select(DoctorReview)
+        .where(DoctorReview.encounter_id == encounter_id)
+        .order_by(DoctorReview.reviewed_at.desc())
+        .limit(1)
+    )
+    if review is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No doctor review found for this encounter",
+        )
+
+    # Update review decision
+    review.decision = decision
+    review.comments = comments
+
+    # Update summary status based on decision
+    if decision == "approved":
+        summary.status = "approved"
+    elif decision == "rejected":
+        summary.status = "rejected"
+    else:
+        summary.status = "draft"
+    summary.updated_by_user_id = identity.user.id
+
+    record_event(
+        db,
+        action=f"encounter.doctor_review.{decision}",
+        resource_type="encounter",
+        outcome="success",
+        actor_user_id=identity.user.id,
+        actor_type="user",
+        tenant_id=tenant_id,
+        resource_id=encounter_id,
+        reason_code=decision,
+        previous_status="in_review",
+        new_status=summary.status,
+    )
+    db.commit()
+    db.refresh(encounter)
+    return _response(encounter, db.get(Patient, encounter.patient_id))
 
 
 @router.patch("/encounters/{encounter_id}", response_model=EncounterResponse)

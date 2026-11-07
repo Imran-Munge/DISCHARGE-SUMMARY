@@ -3,6 +3,8 @@ from typing import Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.services.ai.transcription_contracts import TranscriptionResult
+
 ArtifactKind = Literal["document", "audio", "transcript"]
 
 class SourceArtifact(BaseModel):
@@ -27,6 +29,7 @@ class EncounterContext(BaseModel):
     artifacts: list[SourceArtifact] = Field(default_factory=list)
     transcripts: list[str] = Field(default_factory=list)
     transcript_sources: dict[UUID, str] = Field(default_factory=dict)
+    transcription_results: dict[UUID, TranscriptionResult] = Field(default_factory=dict)
     document_page_sources: dict[UUID, list[tuple[str, str]]] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
 

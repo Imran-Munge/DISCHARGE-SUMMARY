@@ -3,6 +3,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.services.ai.contracts import EncounterContext, GenerationResult
@@ -15,6 +16,20 @@ from app.services.ai.transcription_service import TranscriptionService
 from app.services.ai.validation_service import ValidationService
 from app.services.ai.validation_contracts import ValidationResult
 from app.services.ai.context import build_encounter_context
+from app.services.ai.repository import (
+    save_audio_transcription,
+    save_draft_version,
+    save_document_extraction,
+    save_generation_run,
+    save_normalization_run,
+    save_validation_result,
+    claim_processing_job,
+    complete_processing_job,
+    create_processing_job,
+    fail_processing_job,
+)
+from app.services.audit import record_event
+from app.models import DischargeSummary
 from app.services.cloudinary_upload_storage import CloudinaryUploadStorage
 from app.services.storage import StorageUnavailable
 
@@ -112,6 +127,25 @@ class PipelineOrchestrator:
             result.stage_statuses["build_context"] = "error"
             return result
 
+        # ------------------------------------------------------------------
+        # Persist audio transcription results
+        # ------------------------------------------------------------------
+        transcription_persistence_failed = False
+        for upload_id, transcription_result in context.transcription_results.items():
+            try:
+                with db.begin_nested():
+                    save_audio_transcription(
+                        db=db,
+                        tenant_id=tenant_id,
+                        encounter_id=encounter_id,
+                        result=transcription_result,
+                    )
+            except Exception as exc:
+                result.warnings.append(
+                    f"Audio transcription persistence failed for upload {upload_id}: {exc}"
+                )
+                transcription_persistence_failed = True
+
         # If there are no clean uploads, there is nothing to process.
         if not context.artifacts:
             result.status = "empty"
@@ -171,6 +205,21 @@ class PipelineOrchestrator:
                     result.warnings.extend(extraction_result.errors)
                     document_extraction_failed = True
                     continue
+
+                # Persist document extraction result atomically (parent + pages)
+                try:
+                    with db.begin_nested():
+                        save_document_extraction(
+                            db=db,
+                            tenant_id=tenant_id,
+                            encounter_id=encounter_id,
+                            artifact=artifact,
+                            result=extraction_result,
+                        )
+                except Exception as exc:
+                    result.warnings.append(
+                        f"Document extraction persistence failed for upload {artifact.upload_id}: {exc}"
+                    )
 
                 if extraction_result.pages:
                     document_page_sources[artifact.upload_id] = [
@@ -248,12 +297,27 @@ class PipelineOrchestrator:
         # ------------------------------------------------------------------
         # Step 4: Normalize clinical data
         # ------------------------------------------------------------------
+        normalization_run = None
         try:
             normalization_result = self.normalization_service.normalize(combined_context)
             result.normalization_result = normalization_result
             result.stage_statuses["normalize"] = "success"
             result.warnings.extend(normalization_result.warnings)
             result.errors.extend(normalization_result.errors)
+
+            # Persist normalization result atomically
+            try:
+                with db.begin_nested():
+                    normalization_run = save_normalization_run(
+                        db=db,
+                        tenant_id=tenant_id,
+                        encounter_id=encounter_id,
+                        result=normalization_result,
+                    )
+            except Exception as exc:
+                result.warnings.append(
+                    f"Normalization persistence failed: {exc}"
+                )
         except Exception as exc:
             result.stage_statuses["normalize"] = "error"
             result.errors.append(f"Normalization failed: {exc}")
@@ -270,11 +334,36 @@ class PipelineOrchestrator:
         # ------------------------------------------------------------------
         # Step 5: Generate structured draft
         # ------------------------------------------------------------------
+        generation_run = None
         try:
             generation_result = self.generation_service.generate(normalization_result)
             result.generation_result = generation_result
             result.stage_statuses["generate"] = "success"
             result.warnings.extend(generation_result.draft.global_warnings)
+
+            # Persist generation result and draft sections atomically
+            try:
+                with db.begin_nested():
+                    generation_run = save_generation_run(
+                        db=db,
+                        tenant_id=tenant_id,
+                        encounter_id=encounter_id,
+                        result=generation_result,
+                    )
+
+                    # Persist draft version (always "draft" status)
+                    source_refs = list(normalization_result.data.source_references) if normalization_result.data else []
+                    save_draft_version(
+                        db=db,
+                        tenant_id=tenant_id,
+                        encounter_id=encounter_id,
+                        generation_run_id=generation_run.id,
+                        source_references=source_refs,
+                    )
+            except Exception as exc:
+                result.warnings.append(
+                    f"Generation/draft persistence failed: {exc}"
+                )
         except Exception as exc:
             result.stage_statuses["generate"] = "error"
             result.errors.append(f"Draft generation failed: {exc}")
@@ -290,6 +379,21 @@ class PipelineOrchestrator:
             )
             result.validation_result = validation_result
             result.stage_statuses["validate"] = "success"
+
+            # Persist validation result and issues atomically
+            try:
+                with db.begin_nested():
+                    save_validation_result(
+                        db=db,
+                        tenant_id=tenant_id,
+                        encounter_id=encounter_id,
+                        generation_run_id=generation_run.id if generation_run else None,
+                        result=validation_result,
+                    )
+            except Exception as exc:
+                result.warnings.append(
+                    f"Validation persistence failed: {exc}"
+                )
         except Exception as exc:
             result.stage_statuses["validate"] = "error"
             result.errors.append(f"Validation failed: {exc}")
@@ -312,6 +416,139 @@ class PipelineOrchestrator:
             result.status = "success"
 
         return result
+
+    def process_encounter_with_job(
+        self,
+        *,
+        db: Session,
+        tenant_id: UUID,
+        encounter_id: UUID,
+    ) -> PipelineResult:
+        """Run the full AI processing pipeline with job lifecycle management.
+
+        Creates or claims a processing job, runs the pipeline, and updates
+        the job status based on the result.
+
+        Job lifecycle:
+        - Creates a new 'queued' job, or returns an existing active job
+        - Claims the job (transitions to 'running') before processing
+        - Completes the job on success/partial/empty
+        - Fails the job on error status or unexpected exception
+        - Failed jobs are not retried here; callers decide retry logic
+
+        Idempotency:
+        - If an active (queued/running) job already exists for the same
+          (tenant_id, encounter_id, job_type), returns that job's result
+          without creating a duplicate.
+
+        Concurrency safety:
+        - Uses SELECT FOR UPDATE to prevent concurrent workers from claiming
+          the same job.
+        """
+        # Check if summary is already approved - cannot regenerate
+        summary = db.scalar(
+            select(DischargeSummary).where(DischargeSummary.encounter_id == encounter_id)
+        )
+        if summary is not None and summary.status == "approved":
+            result = PipelineResult(encounter_id=encounter_id)
+            result.status = "error"
+            result.errors.append(
+                f"Encounter {encounter_id} has an approved summary and cannot be regenerated"
+            )
+            result.stage_statuses["build_context"] = "skipped"
+            return result
+
+        # Create or find an existing active job
+        job = create_processing_job(
+            db=db,
+            tenant_id=tenant_id,
+            encounter_id=encounter_id,
+            job_type="discharge_summary_generation",
+        )
+
+        # Claim the job atomically
+        claimed_job = claim_processing_job(db=db, job_id=job.id)
+        if claimed_job is None:
+            # Another worker claimed it; return a result indicating the job
+            # is already being processed by another worker
+            result = PipelineResult(encounter_id=encounter_id)
+            result.status = "error"
+            result.errors.append(
+                f"Encounter {encounter_id} is already being processed by another job {job.id}"
+            )
+            result.stage_statuses["build_context"] = "skipped"
+            return result
+
+        try:
+            result = self.process_encounter(
+                db=db,
+                tenant_id=tenant_id,
+                encounter_id=encounter_id,
+            )
+
+            # Determine final job status based on pipeline result
+            if result.status == "error":
+                # Classify failure: permanent clinical validation failures
+                # are not retried; recoverable infrastructure failures are.
+                is_permanent = _is_permanent_failure(result)
+                fail_processing_job(
+                    db=db,
+                    job_id=claimed_job.id,
+                    failure_details="; ".join(result.errors) if result.errors else "Pipeline error",
+                    increment_retry=not is_permanent,
+                )
+                record_event(
+                    db,
+                    action="encounter.ai_summary.job.failed",
+                    resource_type="encounter",
+                    outcome="failure",
+                    actor_user_id=None,  # System event, no direct actor
+                    actor_type="system",
+                    tenant_id=tenant_id,
+                    resource_id=encounter_id,
+                    reason_code=result.status,
+                    new_status="failed",
+                )
+            else:
+                complete_processing_job(db=db, job_id=claimed_job.id)
+                record_event(
+                    db,
+                    action="encounter.ai_summary.job.completed",
+                    resource_type="encounter",
+                    outcome="success",
+                    actor_user_id=None,  # System event, no direct actor
+                    actor_type="system",
+                    tenant_id=tenant_id,
+                    resource_id=encounter_id,
+                    new_status="completed",
+                )
+
+            return result
+
+        except Exception as exc:
+            # Unexpected exceptions are recoverable infrastructure failures
+            fail_processing_job(
+                db=db,
+                job_id=claimed_job.id,
+                failure_details=str(exc),
+                increment_retry=True,
+            )
+            raise
+
+
+def _is_permanent_failure(result: PipelineResult) -> bool:
+    """Determine if a pipeline error is a permanent clinical validation failure.
+
+    Permanent failures (critical validation issues) are not automatically
+    retried. Recoverable infrastructure failures (storage, transcription,
+    extraction) may be retried within the configured limit.
+    """
+    validation_result = result.validation_result
+    if validation_result is None:
+        return False
+    # Validation statuses "critical" and "errors" indicate permanent
+    # clinical validation failures that should not be retried.
+    return validation_result.status in ("critical", "errors")
 
 
 PipelineResult.model_rebuild()
