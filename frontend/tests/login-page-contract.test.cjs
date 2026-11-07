@@ -82,3 +82,11 @@ test("login layout includes desktop, tablet, mobile, and short-viewport rules", 
   assert.match(styles, /background-size:\s*cover/);
   assert.match(styles, /url\('\/hospital-login-photo\.jpg'\)/);
 });
+
+test("login navigation uses Next routing and the Google effect has complete dependencies", () => {
+  assert.match(loginPage, /router\.replace\("\/admin"\)/);
+  assert.match(loginPage, /router\.replace\("\/dashboard"\)/);
+  assert.match(loginPage, /\}, \[choice, googleReady, initializeGoogleSignIn\]\);/);
+  assert.doesNotMatch(loginPage, /window\.location\.assign/);
+  assert.doesNotMatch(loginPage, /eslint-disable react-hooks\/set-state-in-effect/);
+});
