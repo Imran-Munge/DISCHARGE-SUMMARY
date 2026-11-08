@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import shutil
+import zipfile
 import unittest
 from uuid import uuid4
 
@@ -21,6 +22,7 @@ from app.services.ai.extraction_contracts import (
 )
 from app.services.ai.ocr_contracts import OcrResult, OcrWord
 from app.services.ai.ocr_interface import OcrServiceInterface
+from app.core.config import settings
 
 
 def make_docx_bytes(paragraphs: list[str]) -> bytes:
@@ -852,6 +854,247 @@ class TestExtractionContractCompatibility(unittest.TestCase):
         )
         self.assertFalse(page.ocr_applied)
         self.assertEqual(page.ocr_words, [])
+
+
+# ============================================================================
+# Phase 3A: Document Processing Safety Tests
+# ============================================================================
+
+
+def make_encrypted_pdf_bytes() -> bytes:
+    """Create a synthetic password-protected PDF."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=612, height=792)
+    writer.encrypt(user_password="testpass", owner_password="ownerpass")
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def make_multi_page_pdf(num_pages: int) -> bytes:
+    """Create a synthetic PDF with the given number of text pages."""
+    return make_pdf_with_text([f"Page {i} content" for i in range(1, num_pages + 1)])
+
+
+def make_zip_bomb_docx_bytes(num_entries: int = 2000) -> bytes:
+    """Create a DOCX-like ZIP with many entries (simulating a zip bomb)."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for i in range(num_entries):
+            zf.writestr(f"file_{i}.txt", "x" * 100)
+    return buffer.getvalue()
+
+
+def make_large_uncompressed_docx_bytes() -> bytes:
+    """Create a DOCX-like ZIP with large uncompressed content."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr("word/document.xml", "x" * (60 * 1024 * 1024))  # 60 MB uncompressed
+    return buffer.getvalue()
+
+
+def make_high_compression_docx_bytes() -> bytes:
+    """Create a DOCX-like ZIP with suspicious compression ratio."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        # Highly compressible data: lots of repeated zeros
+        zf.writestr("word/document.xml", b"\x00" * (10 * 1024 * 1024))  # 10 MB compressed to ~few KB
+    return buffer.getvalue()
+
+
+class TestEncryptedPdfHandling(unittest.TestCase):
+    """Tests for encrypted/password-protected PDF detection."""
+
+    def setUp(self):
+        self.extractor = DocumentExtractorService()
+
+    def test_encrypted_pdf_returns_unsupported_not_corrupted(self):
+        """Encrypted PDFs must return status 'unsupported', not 'corrupted'."""
+        result = self.extractor.extract(
+            upload_id=UPLOAD_ID,
+            filename="encrypted.pdf",
+            content_type="application/pdf",
+            body=make_encrypted_pdf_bytes(),
+        )
+
+        self.assertEqual(result.status, "unsupported")
+        self.assertTrue(result.errors)
+        self.assertIn("password", result.errors[0].lower())
+        self.assertNotEqual(result.status, "corrupted")
+        self.assertTrue(result.warnings)
+
+    def test_corrupted_pdf_still_returns_corrupted(self):
+        """Truly corrupted PDFs still return status 'corrupted'."""
+        result = self.extractor.extract(
+            upload_id=UPLOAD_ID,
+            filename="bad.pdf",
+            content_type="application/pdf",
+            body=b"not a real pdf file at all",
+        )
+
+        self.assertEqual(result.status, "corrupted")
+        self.assertTrue(result.errors)
+
+
+class TestPdfPageCountLimit(unittest.TestCase):
+    """Tests for PDF maximum page count enforcement."""
+
+    def setUp(self):
+        self.extractor = DocumentExtractorService()
+
+    def test_pdf_over_page_limit_returns_unsupported(self):
+        """PDFs exceeding MAX_PDF_PAGES_PER_DOCUMENT return 'unsupported'."""
+        # Temporarily lower the limit for this test
+        original_limit = settings.MAX_PDF_PAGES_PER_DOCUMENT
+        settings.MAX_PDF_PAGES_PER_DOCUMENT = 3
+        try:
+            result = self.extractor.extract(
+                upload_id=UPLOAD_ID,
+                filename="large.pdf",
+                content_type="application/pdf",
+                body=make_multi_page_pdf(5),
+            )
+            self.assertEqual(result.status, "unsupported")
+            self.assertTrue(result.errors)
+            self.assertIn("pages", result.errors[0].lower())
+        finally:
+            settings.MAX_PDF_PAGES_PER_DOCUMENT = original_limit
+
+    def test_pdf_under_page_limit_succeeds(self):
+        """PDFs under the page limit extract normally."""
+        original_limit = settings.MAX_PDF_PAGES_PER_DOCUMENT
+        settings.MAX_PDF_PAGES_PER_DOCUMENT = 10
+        try:
+            result = self.extractor.extract(
+                upload_id=UPLOAD_ID,
+                filename="small.pdf",
+                content_type="application/pdf",
+                body=make_multi_page_pdf(2),
+            )
+            self.assertEqual(result.status, "success")
+            self.assertEqual(result.page_count, 2)
+        finally:
+            settings.MAX_PDF_PAGES_PER_DOCUMENT = original_limit
+
+
+class TestPdfExtractionTimeout(unittest.TestCase):
+    """Tests for PDF total extraction deadline."""
+
+    def setUp(self):
+        self.extractor = DocumentExtractorService()
+
+    def test_extraction_deadline_setting_is_used(self):
+        """The extraction deadline setting is read and applied without crashing."""
+        original_limit = settings.MAX_PDF_EXTRACTION_SECONDS
+        settings.MAX_PDF_EXTRACTION_SECONDS = 0.001
+        try:
+            result = self.extractor.extract(
+                upload_id=UPLOAD_ID,
+                filename="slow.pdf",
+                content_type="application/pdf",
+                body=make_multi_page_pdf(5),
+            )
+            # Extraction should not crash with a very small deadline
+            self.assertIn(result.status, ("success", "empty"))
+        finally:
+            settings.MAX_PDF_EXTRACTION_SECONDS = original_limit
+
+
+class TestDocxZipBombProtection(unittest.TestCase):
+    """Tests for DOCX ZIP archive safety limits."""
+
+    def setUp(self):
+        self.extractor = DocumentExtractorService()
+
+    def test_docx_excessive_entries_rejected(self):
+        """DOCX with too many ZIP entries is rejected."""
+        original_limit = settings.DOCX_MAX_ZIP_ENTRIES
+        settings.DOCX_MAX_ZIP_ENTRIES = 100
+        try:
+            result = self.extractor.extract(
+                upload_id=UPLOAD_ID,
+                filename="bomb.docx",
+                content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                body=make_zip_bomb_docx_bytes(2000),
+            )
+            self.assertEqual(result.status, "corrupted")
+            self.assertTrue(result.errors)
+            self.assertIn("entries", result.errors[0].lower())
+        finally:
+            settings.DOCX_MAX_ZIP_ENTRIES = original_limit
+
+    def test_docx_excessive_uncompressed_size_rejected(self):
+        """DOCX with excessive uncompressed size is rejected."""
+        original_limit = settings.DOCX_MAX_UNCOMPRESSED_BYTES
+        settings.DOCX_MAX_UNCOMPRESSED_BYTES = 1024  # 1 KB
+        try:
+            result = self.extractor.extract(
+                upload_id=UPLOAD_ID,
+                filename="large.docx",
+                content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                body=make_large_uncompressed_docx_bytes(),
+            )
+            self.assertEqual(result.status, "corrupted")
+            self.assertTrue(result.errors)
+            self.assertIn("size", result.errors[0].lower())
+        finally:
+            settings.DOCX_MAX_UNCOMPRESSED_BYTES = original_limit
+
+    def test_docx_high_compression_ratio_rejected(self):
+        """DOCX with suspicious compression ratio is rejected."""
+        original_limit = settings.DOCX_MAX_COMPRESSION_RATIO
+        settings.DOCX_MAX_COMPRESSION_RATIO = 10.0
+        try:
+            result = self.extractor.extract(
+                upload_id=UPLOAD_ID,
+                filename="compressed.docx",
+                content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                body=make_high_compression_docx_bytes(),
+            )
+            self.assertEqual(result.status, "corrupted")
+            self.assertTrue(result.errors)
+            self.assertIn("ratio", result.errors[0].lower())
+        finally:
+            settings.DOCX_MAX_COMPRESSION_RATIO = original_limit
+
+    def test_normal_docx_still_works(self):
+        """Normal DOCX files still extract correctly after safety checks."""
+        result = self.extractor.extract(
+            upload_id=UPLOAD_ID,
+            filename="normal.docx",
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            body=make_docx_bytes(["Hello world"]),
+        )
+        self.assertEqual(result.status, "success")
+        self.assertIn("Hello world", result.full_text)
+
+
+class TestPipelineFailureContinuation(unittest.TestCase):
+    """Tests that pipeline continues when one document fails."""
+
+    def setUp(self):
+        self.extractor = DocumentExtractorService()
+
+    def test_encrypted_and_normal_docx_processed_independently(self):
+        """An encrypted PDF should not prevent a normal DOCX from being extracted."""
+        # Extract encrypted PDF - should fail with 'unsupported'
+        encrypted_result = self.extractor.extract(
+            upload_id=UPLOAD_ID,
+            filename="encrypted.pdf",
+            content_type="application/pdf",
+            body=make_encrypted_pdf_bytes(),
+        )
+        self.assertEqual(encrypted_result.status, "unsupported")
+
+        # Extract normal DOCX - should succeed
+        docx_result = self.extractor.extract(
+            upload_id=uuid4(),
+            filename="normal.docx",
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            body=make_docx_bytes(["Patient DOB: 01/15/1980"]),
+        )
+        self.assertEqual(docx_result.status, "success")
+        self.assertIn("01/15/1980", docx_result.full_text)
 
 
 if __name__ == "__main__":

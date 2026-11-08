@@ -80,6 +80,16 @@ class Settings(BaseSettings):
     AI_MAX_RETRIES: int = 3
     AI_ENABLE_REAL_PROVIDERS: bool = False
 
+    # PDF extraction safety limits
+    MAX_PDF_PAGES_PER_DOCUMENT: int = 200
+    MAX_PDF_EXTRACTION_SECONDS: int = 120
+
+    # DOCX ZIP archive safety limits (defense in depth alongside upload_validation.py)
+    DOCX_MAX_ZIP_ENTRIES: int = 1000
+    DOCX_MAX_UNCOMPRESSED_BYTES: int = 50 * 1024 * 1024
+    DOCX_MAX_ENTRY_BYTES: int = 10 * 1024 * 1024
+    DOCX_MAX_COMPRESSION_RATIO: float = 50.0
+
     @model_validator(mode="after")
     def _validate_ai_provider_credentials(self: Self) -> Self:
         """Validate AI provider credentials in production.

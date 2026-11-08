@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from io import BytesIO
 from typing import Optional
 from uuid import UUID
@@ -8,6 +9,7 @@ from PIL import Image
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
+from app.core.config import settings
 from app.services.ai.extraction_contracts import (
     DocumentExtractionResult,
     ExtractionStatus,
@@ -16,7 +18,7 @@ from app.services.ai.extraction_contracts import (
 from app.services.ai.ocr_contracts import OcrResult, OcrWord
 from app.services.ai.ocr_interface import OcrServiceInterface
 
-# Resource limits for OCR processing
+# Resource limits for OCR processing (page-level cap, kept for backward compatibility)
 MAX_OCR_PAGES_PER_DOCUMENT = 50
 
 
@@ -26,6 +28,11 @@ class PdfExtractor:
     Pages with selectable text are extracted natively. Pages with no
     extractable text (e.g. scanned or image-only pages) are routed to
     an optional OCR service. OCR is kept separate from native extraction.
+
+    Safety limits enforced:
+    - Encrypted/password-protected PDFs are rejected as "unsupported" (not "corrupted").
+    - Maximum pages per document (MAX_PDF_PAGES_PER_DOCUMENT).
+    - Total extraction deadline covering native + OCR (MAX_PDF_EXTRACTION_SECONDS).
     """
 
     def __init__(self, ocr_service: Optional[OcrServiceInterface] = None) -> None:
@@ -33,6 +40,12 @@ class PdfExtractor:
         self._ocr_available = ocr_service is not None and ocr_service.is_available()
 
     def extract(self, *, upload_id: UUID, filename: str, body: bytes) -> DocumentExtractionResult:
+        start_time = time.monotonic()
+
+        # Read settings at extraction time (allows test overrides to take effect)
+        self._max_pages = settings.MAX_PDF_PAGES_PER_DOCUMENT
+        self._max_seconds = settings.MAX_PDF_EXTRACTION_SECONDS
+
         reader = self._read_pdf(body)
         if reader is None:
             return DocumentExtractionResult(
@@ -43,6 +56,38 @@ class PdfExtractor:
                 errors=["PDF could not be parsed: file may be corrupted or not a valid PDF"],
             )
 
+        # Detect encrypted/password-protected PDFs before touching pages.
+        # We never attempt to bypass passwords.
+        if getattr(reader, "is_encrypted", False):
+            return DocumentExtractionResult(
+                upload_id=upload_id,
+                filename=filename,
+                content_type="application/pdf",
+                status="unsupported",
+                errors=[
+                    "PDF is password-protected or encrypted and cannot be extracted without a password"
+                ],
+                warnings=[
+                    "Encrypted PDFs are not processed; provide an unencrypted copy for extraction"
+                ],
+            )
+
+        # Enforce page count limit before processing any pages.
+        total_pages = len(reader.pages)
+        if total_pages > self._max_pages:
+            return DocumentExtractionResult(
+                upload_id=upload_id,
+                filename=filename,
+                content_type="application/pdf",
+                status="unsupported",
+                errors=[
+                    f"PDF has {total_pages} pages, exceeding the limit of {self._max_pages} pages per document"
+                ],
+                warnings=[
+                    "Large PDFs are rejected to bound memory and processing time"
+                ],
+            )
+
         pages: list[PageExtraction] = []
         warnings: list[str] = []
         full_text_parts: list[str] = []
@@ -50,8 +95,21 @@ class PdfExtractor:
         ocr_error_pages: list[int] = []
         empty_page_numbers: list[int] = []
         ocr_page_count = 0
+        deadline_exceeded = False
+        pages_skipped_due_to_limit = 0
 
         for index, page in enumerate(reader.pages, start=1):
+            # Enforce total extraction deadline (native + OCR).
+            elapsed = time.monotonic() - start_time
+            if elapsed > self._max_seconds:
+                deadline_exceeded = True
+                pages_skipped_due_to_limit = total_pages - index + 1
+                warnings.append(
+                    f"Extraction deadline reached ({self._max_seconds}s). "
+                    f"Stopped at page {index}; {pages_skipped_due_to_limit} page(s) not processed."
+                )
+                break
+
             page_text = self._extract_page_text(page)
             source_reference = f"upload:{upload_id}#page:{index}"
 
@@ -136,6 +194,12 @@ class PdfExtractor:
             warnings.append(
                 f"{len(ocr_page_numbers)} page(s) required OCR: "
                 + ", ".join(str(n) for n in ocr_page_numbers)
+            )
+
+        if deadline_exceeded:
+            warnings.append(
+                f"Total extraction time exceeded {self._max_seconds}s; "
+                f"processing stopped early."
             )
 
         full_text = "\n\n--- Page Break ---\n\n".join(full_text_parts)

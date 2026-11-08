@@ -4,6 +4,7 @@ import zipfile
 from io import BytesIO
 from uuid import UUID
 
+from app.core.config import settings
 from docx import Document
 from docx.oxml.ns import qn
 from docx.opc.exceptions import PackageNotFoundError
@@ -110,6 +111,20 @@ class DocxExtractor:
     """
 
     def extract(self, *, upload_id: UUID, filename: str, body: bytes) -> DocumentExtractionResult:
+        # Validate ZIP archive structure BEFORE expanding with python-docx.
+        # This prevents decompression bombs and excessive memory allocation.
+        archive_error = self._validate_zip_archive(body)
+        if archive_error is not None:
+            return DocumentExtractionResult(
+                upload_id=upload_id,
+                filename=filename,
+                content_type=(
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                ),
+                status="corrupted",
+                errors=[archive_error],
+            )
+
         document = self._read_docx(body)
         if document is None:
             return DocumentExtractionResult(
@@ -180,3 +195,61 @@ class DocxExtractor:
             return Document(BytesIO(body))
         except (PackageNotFoundError, zipfile.BadZipFile, ValueError, TypeError):
             return None
+
+    def _validate_zip_archive(self, body: bytes) -> str | None:
+        """Validate DOCX ZIP archive metadata before expansion.
+
+        Checks:
+        - Total uncompressed size (decompression bomb protection)
+        - Individual ZIP entry size (single-entry bomb protection)
+        - Number of ZIP entries (excessive entry count)
+        - Compression ratio (suspiciously high ratio indicates a zip bomb)
+
+        Returns an error message string if any limit is exceeded, or None
+        if the archive passes all checks.
+        """
+        try:
+            with zipfile.ZipFile(BytesIO(body)) as archive:
+                entries = archive.infolist()
+
+                # Entry count check
+                max_entries = settings.DOCX_MAX_ZIP_ENTRIES
+                if len(entries) > max_entries:
+                    return (
+                        f"DOCX archive has {len(entries)} entries, exceeding the limit of "
+                        f"{max_entries} entries"
+                    )
+
+                # Total uncompressed size check
+                max_uncompressed = settings.DOCX_MAX_UNCOMPRESSED_BYTES
+                total_uncompressed = sum(item.file_size for item in entries)
+                if total_uncompressed > max_uncompressed:
+                    return (
+                        f"DOCX archive uncompressed size ({total_uncompressed} bytes) exceeds "
+                        f"the limit of {max_uncompressed} bytes"
+                    )
+
+                # Per-entry size check
+                max_entry = settings.DOCX_MAX_ENTRY_BYTES
+                for item in entries:
+                    if item.file_size > max_entry:
+                        return (
+                            f"DOCX archive entry '{item.filename}' is {item.file_size} bytes, "
+                            f"exceeding the per-entry limit of {max_entry} bytes"
+                        )
+
+                # Compression ratio check (compressed size vs uncompressed size)
+                max_ratio = settings.DOCX_MAX_COMPRESSION_RATIO
+                compressed_size = len(body)
+                if compressed_size > 0 and total_uncompressed > 0:
+                    ratio = total_uncompressed / compressed_size
+                    if ratio > max_ratio:
+                        return (
+                            f"DOCX archive compression ratio ({ratio:.1f}:1) exceeds the "
+                            f"limit of {max_ratio}:1, indicating a possible zip bomb"
+                        )
+
+        except zipfile.BadZipFile:
+            return "DOCX archive is not a valid ZIP file"
+
+        return None
