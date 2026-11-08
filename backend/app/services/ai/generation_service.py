@@ -8,6 +8,7 @@ from app.services.ai.normalization_contracts import (
     Allergy,
     Diagnosis,
     EncounterDates,
+    EvidenceReference,
     ExaminationFinding,
     FindingStatus,
     FollowUpInstruction,
@@ -170,16 +171,34 @@ class GenerationService(GenerationServiceInterface):
         """Extract source reference strings from a NormalizedValue."""
         return [sr.source_reference for sr in nv.source_references]
 
+    def _evidence_refs_from_nv(self, nv: NormalizedValue) -> list[EvidenceReference]:
+        """Extract detailed evidence references from a NormalizedValue."""
+        return list(nv.evidence_references)
+
+    def _dedupe_evidence_refs(
+        self, refs: list[EvidenceReference]
+    ) -> list[EvidenceReference]:
+        """Deduplicate evidence references by source_reference."""
+        seen: set[str] = set()
+        result: list[EvidenceReference] = []
+        for ref in refs:
+            if ref.source_reference not in seen:
+                seen.add(ref.source_reference)
+                result.append(ref)
+        return result
+
     def _build_patient_encounter_section(self, data: NormalizedClinicalData) -> DraftSection:
         demo = data.patient_demographics
         parts: list[str] = []
         source_refs: list[str] = []
+        evidence_refs: list[EvidenceReference] = []
         missing: list[str] = []
         conflicts: list[str] = []
 
         name_text = self._format_normalized_value(demo.name)
         parts.append(f"Patient Name: {name_text}")
         source_refs.extend(self._source_refs_from_nv(demo.name))
+        evidence_refs.extend(self._evidence_refs_from_nv(demo.name))
         if demo.name.status == "unknown":
             missing.append("patient name")
         if demo.name.status == "conflicting":
@@ -188,6 +207,7 @@ class GenerationService(GenerationServiceInterface):
         dob_text = self._format_normalized_value(demo.date_of_birth)
         parts.append(f"Date of Birth: {dob_text}")
         source_refs.extend(self._source_refs_from_nv(demo.date_of_birth))
+        evidence_refs.extend(self._evidence_refs_from_nv(demo.date_of_birth))
         if demo.date_of_birth.status == "unknown":
             missing.append("date of birth")
         if demo.date_of_birth.status == "conflicting":
@@ -196,6 +216,7 @@ class GenerationService(GenerationServiceInterface):
         gender_text = self._format_normalized_value(demo.gender)
         parts.append(f"Gender: {gender_text}")
         source_refs.extend(self._source_refs_from_nv(demo.gender))
+        evidence_refs.extend(self._evidence_refs_from_nv(demo.gender))
         if demo.gender.status == "unknown":
             missing.append("gender")
         if demo.gender.status == "conflicting":
@@ -204,6 +225,7 @@ class GenerationService(GenerationServiceInterface):
         mrn_text = self._format_normalized_value(demo.medical_record_number)
         parts.append(f"Medical Record Number: {mrn_text}")
         source_refs.extend(self._source_refs_from_nv(demo.medical_record_number))
+        evidence_refs.extend(self._evidence_refs_from_nv(demo.medical_record_number))
         if demo.medical_record_number.status == "unknown":
             missing.append("medical record number")
         if demo.medical_record_number.status == "conflicting":
@@ -212,6 +234,7 @@ class GenerationService(GenerationServiceInterface):
         return DraftSection(
             text=" | ".join(parts),
             source_references=sorted(set(source_refs)),
+            evidence_references=self._dedupe_evidence_refs(evidence_refs),
             missing_information=missing,
             conflicts=conflicts,
         )
@@ -220,12 +243,14 @@ class GenerationService(GenerationServiceInterface):
         dates = data.encounter_dates
         parts: list[str] = []
         source_refs: list[str] = []
+        evidence_refs: list[EvidenceReference] = []
         missing: list[str] = []
         conflicts: list[str] = []
 
         adm_text = self._format_normalized_value(dates.admission_date)
         parts.append(f"Admission Date: {adm_text}")
         source_refs.extend(self._source_refs_from_nv(dates.admission_date))
+        evidence_refs.extend(self._evidence_refs_from_nv(dates.admission_date))
         if dates.admission_date.status == "unknown":
             missing.append("admission date")
         if dates.admission_date.status == "conflicting":
@@ -234,6 +259,7 @@ class GenerationService(GenerationServiceInterface):
         disc_text = self._format_normalized_value(dates.discharge_date)
         parts.append(f"Discharge Date: {disc_text}")
         source_refs.extend(self._source_refs_from_nv(dates.discharge_date))
+        evidence_refs.extend(self._evidence_refs_from_nv(dates.discharge_date))
         if dates.discharge_date.status == "unknown":
             missing.append("discharge date")
         if dates.discharge_date.status == "conflicting":
@@ -242,6 +268,7 @@ class GenerationService(GenerationServiceInterface):
         return DraftSection(
             text=" | ".join(parts),
             source_references=sorted(set(source_refs)),
+            evidence_references=self._dedupe_evidence_refs(evidence_refs),
             missing_information=missing,
             conflicts=conflicts,
         )
@@ -249,6 +276,7 @@ class GenerationService(GenerationServiceInterface):
     def _build_diagnosis_section(self, data: NormalizedClinicalData) -> DraftSection:
         parts: list[str] = []
         source_refs: list[str] = []
+        evidence_refs: list[EvidenceReference] = []
         missing: list[str] = []
         conflicts: list[str] = []
 
@@ -261,7 +289,9 @@ class GenerationService(GenerationServiceInterface):
                 code_text = self._format_normalized_value(dx.code)
                 parts.append(f"Diagnosis: {name_text} (Code: {code_text})")
                 source_refs.extend(self._source_refs_from_nv(dx.name))
+                evidence_refs.extend(self._evidence_refs_from_nv(dx.name))
                 source_refs.extend(self._source_refs_from_nv(dx.code))
+                evidence_refs.extend(self._evidence_refs_from_nv(dx.code))
                 if dx.name.status == "conflicting":
                     conflicts.append("final diagnosis name")
                 if dx.code.status == "conflicting":
@@ -270,6 +300,7 @@ class GenerationService(GenerationServiceInterface):
         return DraftSection(
             text=" | ".join(parts),
             source_references=sorted(set(source_refs)),
+            evidence_references=self._dedupe_evidence_refs(evidence_refs),
             missing_information=missing,
             conflicts=conflicts,
         )
@@ -277,6 +308,7 @@ class GenerationService(GenerationServiceInterface):
     def _build_history_section(self, data: NormalizedClinicalData) -> DraftSection:
         parts: list[str] = []
         source_refs: list[str] = []
+        evidence_refs: list[EvidenceReference] = []
         missing: list[str] = []
         conflicts: list[str] = []
 
@@ -288,12 +320,14 @@ class GenerationService(GenerationServiceInterface):
                 text_val = self._format_normalized_value(entry.text)
                 parts.append(f"{entry.category}: {text_val}")
                 source_refs.extend(self._source_refs_from_nv(entry.text))
+                evidence_refs.extend(self._evidence_refs_from_nv(entry.text))
                 if entry.text.status == "conflicting":
                     conflicts.append(f"{entry.category} history")
 
         return DraftSection(
             text=" | ".join(parts),
             source_references=sorted(set(source_refs)),
+            evidence_references=self._dedupe_evidence_refs(evidence_refs),
             missing_information=missing,
             conflicts=conflicts,
         )
@@ -301,6 +335,7 @@ class GenerationService(GenerationServiceInterface):
     def _build_examination_section(self, data: NormalizedClinicalData) -> DraftSection:
         parts: list[str] = []
         source_refs: list[str] = []
+        evidence_refs: list[EvidenceReference] = []
         missing: list[str] = []
         conflicts: list[str] = []
 
@@ -312,12 +347,14 @@ class GenerationService(GenerationServiceInterface):
                 finding_text = self._format_normalized_value(finding.finding)
                 parts.append(f"{finding.system}: {finding_text}")
                 source_refs.extend(self._source_refs_from_nv(finding.finding))
+                evidence_refs.extend(self._evidence_refs_from_nv(finding.finding))
                 if finding.status == "conflicting":
                     conflicts.append(f"{finding.system} examination finding")
 
         return DraftSection(
             text=" | ".join(parts),
             source_references=sorted(set(source_refs)),
+            evidence_references=self._dedupe_evidence_refs(evidence_refs),
             missing_information=missing,
             conflicts=conflicts,
         )
@@ -325,6 +362,7 @@ class GenerationService(GenerationServiceInterface):
     def _build_investigations_section(self, data: NormalizedClinicalData) -> DraftSection:
         parts: list[str] = []
         source_refs: list[str] = []
+        evidence_refs: list[EvidenceReference] = []
         missing: list[str] = []
         conflicts: list[str] = []
 
@@ -341,15 +379,20 @@ class GenerationService(GenerationServiceInterface):
                     f"{name_text}: {result_text} {unit_text} (Reference: {ref_text})"
                 )
                 source_refs.extend(self._source_refs_from_nv(inv.name))
+                evidence_refs.extend(self._evidence_refs_from_nv(inv.name))
                 source_refs.extend(self._source_refs_from_nv(inv.result))
+                evidence_refs.extend(self._evidence_refs_from_nv(inv.result))
                 source_refs.extend(self._source_refs_from_nv(inv.unit))
+                evidence_refs.extend(self._evidence_refs_from_nv(inv.unit))
                 source_refs.extend(self._source_refs_from_nv(inv.reference_range))
+                evidence_refs.extend(self._evidence_refs_from_nv(inv.reference_range))
                 if inv.status == "conflicting":
                     conflicts.append(f"{name_text} investigation result")
 
         return DraftSection(
             text=" | ".join(parts),
             source_references=sorted(set(source_refs)),
+            evidence_references=self._dedupe_evidence_refs(evidence_refs),
             missing_information=missing,
             conflicts=conflicts,
         )
@@ -357,6 +400,7 @@ class GenerationService(GenerationServiceInterface):
     def _build_procedures_section(self, data: NormalizedClinicalData) -> DraftSection:
         parts: list[str] = []
         source_refs: list[str] = []
+        evidence_refs: list[EvidenceReference] = []
         missing: list[str] = []
         conflicts: list[str] = []
 
@@ -369,13 +413,16 @@ class GenerationService(GenerationServiceInterface):
                 date_text = self._format_normalized_value(proc.date)
                 parts.append(f"Procedure: {name_text} (Date: {date_text})")
                 source_refs.extend(self._source_refs_from_nv(proc.name))
+                evidence_refs.extend(self._evidence_refs_from_nv(proc.name))
                 source_refs.extend(self._source_refs_from_nv(proc.date))
+                evidence_refs.extend(self._evidence_refs_from_nv(proc.date))
                 if proc.status == "conflicting":
                     conflicts.append(f"{name_text} procedure")
 
         return DraftSection(
             text=" | ".join(parts),
             source_references=sorted(set(source_refs)),
+            evidence_references=self._dedupe_evidence_refs(evidence_refs),
             missing_information=missing,
             conflicts=conflicts,
         )
@@ -383,6 +430,7 @@ class GenerationService(GenerationServiceInterface):
     def _build_medications_section(self, data: NormalizedClinicalData) -> DraftSection:
         parts: list[str] = []
         source_refs: list[str] = []
+        evidence_refs: list[EvidenceReference] = []
         missing: list[str] = []
         conflicts: list[str] = []
 
@@ -400,15 +448,20 @@ class GenerationService(GenerationServiceInterface):
                     f"Route: {route_text} | Frequency: {freq_text}"
                 )
                 source_refs.extend(self._source_refs_from_nv(med.name))
+                evidence_refs.extend(self._evidence_refs_from_nv(med.name))
                 source_refs.extend(self._source_refs_from_nv(med.dosage))
+                evidence_refs.extend(self._evidence_refs_from_nv(med.dosage))
                 source_refs.extend(self._source_refs_from_nv(med.route))
+                evidence_refs.extend(self._evidence_refs_from_nv(med.route))
                 source_refs.extend(self._source_refs_from_nv(med.frequency))
+                evidence_refs.extend(self._evidence_refs_from_nv(med.frequency))
                 if med.status == "conflicting":
                     conflicts.append(f"{name_text} medication")
 
         return DraftSection(
             text=" | ".join(parts),
             source_references=sorted(set(source_refs)),
+            evidence_references=self._dedupe_evidence_refs(evidence_refs),
             missing_information=missing,
             conflicts=conflicts,
         )
@@ -416,6 +469,7 @@ class GenerationService(GenerationServiceInterface):
     def _build_follow_up_section(self, data: NormalizedClinicalData) -> DraftSection:
         parts: list[str] = []
         source_refs: list[str] = []
+        evidence_refs: list[EvidenceReference] = []
         missing: list[str] = []
         conflicts: list[str] = []
 
@@ -428,13 +482,16 @@ class GenerationService(GenerationServiceInterface):
                 due_val = self._format_normalized_value(fu.due_date)
                 parts.append(f"Follow-up: {text_val} (Due: {due_val})")
                 source_refs.extend(self._source_refs_from_nv(fu.text))
+                evidence_refs.extend(self._evidence_refs_from_nv(fu.text))
                 source_refs.extend(self._source_refs_from_nv(fu.due_date))
+                evidence_refs.extend(self._evidence_refs_from_nv(fu.due_date))
                 if fu.text.status == "conflicting":
                     conflicts.append("follow-up instructions")
 
         return DraftSection(
             text=" | ".join(parts),
             source_references=sorted(set(source_refs)),
+            evidence_references=self._dedupe_evidence_refs(evidence_refs),
             missing_information=missing,
             conflicts=conflicts,
         )

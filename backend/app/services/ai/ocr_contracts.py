@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -9,9 +11,15 @@ class OcrWord(BaseModel):
     Confidence is an OCR engine score (0-100, or -1 when the engine cannot
     assign a confidence). It is NOT clinical confidence and must not be
     treated as verification of the recognized text.
+
+    The optional ``id`` field is set after persistence to the extraction_pages
+    table and serves as a stable reference for evidence traceability.
     """
 
     model_config = ConfigDict(extra="forbid")
+    id: UUID | None = Field(
+        default=None, description="Database-assigned ID after persistence (optional)"
+    )
     text: str = Field(..., description="Recognized word text")
     confidence: float = Field(..., description="OCR engine confidence (0-100, or -1 if unavailable)")
     left: int = Field(..., ge=0, description="Left edge of bounding box (pixels)")

@@ -480,6 +480,7 @@ class ExtractionPage(UUIDPrimaryKey, Timestamped, Base):
     text: Mapped[str] = mapped_column(Text, default="", server_default="")
     source_reference: Mapped[str] = mapped_column(String(255), nullable=False)
     ocr_applied: Mapped[bool] = mapped_column(default=False, nullable=False, server_default="false")
+    ocr_words: Mapped[list[dict] | None] = mapped_column(JSONList, nullable=True)
 
     extraction: Mapped[DocumentExtraction] = relationship(back_populates="pages")
 

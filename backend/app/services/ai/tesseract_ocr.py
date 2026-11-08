@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import logging
+import uuid
 from uuid import UUID
 
 import pytesseract
@@ -94,6 +95,7 @@ class TesseractOcrService(OcrServiceInterface):
                     confidence = INVALID_CONFIDENCE
                 words.append(
                     OcrWord(
+                        id=uuid.uuid4(),
                         text=word_text,
                         confidence=confidence,
                         left=int(data["left"][i]),

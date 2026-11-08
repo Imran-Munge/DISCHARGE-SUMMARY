@@ -11,6 +11,7 @@ from app.services.ai.normalization_contracts import (
     Allergy,
     Diagnosis,
     EncounterDates,
+    EvidenceReference,
     ExaminationFinding,
     FindingStatus,
     FollowUpInstruction,
@@ -597,6 +598,148 @@ class TestValidationResultStatuses(unittest.TestCase):
 
     def _generate(self, norm_result: NormalizationResult) -> GenerationResult:
         return GenerationService().generate(norm_result)
+
+
+class TestProviderEvidenceValidation(unittest.TestCase):
+    """Tests that provider-sourced evidence is flagged as not verified."""
+
+    def setUp(self):
+        self.service = ValidationService()
+
+    def test_provider_evidence_triggers_warning(self):
+        """AI-provider-derived evidence should trigger a validation warning,
+        not be silently accepted as verified."""
+        upload_id = uuid4()
+        doc_ref = f"upload:{upload_id}#page:1"
+        # Create a NormalizedValue with provider-sourced evidence
+        dob_nv = NormalizedValue(
+            status="present",
+            values=["01/15/1980"],
+            selected_value="01/15/1980",
+            source_references=[
+                SourceReference(source_reference=doc_ref, raw_text="DOB: 01/15/1980")
+            ],
+            evidence_references=[
+                EvidenceReference(
+                    evidence_source="provider",
+                    source_reference=doc_ref,
+                    supporting_text="DOB: 01/15/1980 (AI-suggested)",
+                    extraction_method="llm",
+                    page_number=1,
+                )
+            ],
+        )
+        demo = PatientDemographics()
+        demo.date_of_birth = dob_nv
+        data = NormalizedClinicalData(
+            encounter_id=ENCOUNTER_ID,
+            patient_demographics=demo,
+        )
+        result = NormalizationResult(
+            encounter_id=ENCOUNTER_ID,
+            status="success",
+            data=data,
+            provider="mock",
+        )
+        gen_result = GenerationService().generate(result)
+
+        validation_result = self.service.validate(result, gen_result)
+
+        # Should find a warning about provider-sourced evidence
+        provider_warnings = [
+            i for i in validation_result.issues
+            if "provider-derived" in i.description or "AI-provider-derived" in i.description
+        ]
+        self.assertGreaterEqual(len(provider_warnings), 1)
+        self.assertEqual(provider_warnings[0].severity, "warning")
+
+    def test_native_evidence_no_provider_warning(self):
+        """Native-sourced evidence should NOT trigger a provider warning."""
+        upload_id = uuid4()
+        doc_ref = f"upload:{upload_id}#page:1"
+        dob_nv = NormalizedValue(
+            status="present",
+            values=["01/15/1980"],
+            selected_value="01/15/1980",
+            source_references=[
+                SourceReference(source_reference=doc_ref, raw_text="DOB: 01/15/1980")
+            ],
+            evidence_references=[
+                EvidenceReference(
+                    evidence_source="native",
+                    source_reference=doc_ref,
+                    supporting_text="DOB: 01/15/1980",
+                    extraction_method="pypdf",
+                    page_number=1,
+                )
+            ],
+        )
+        demo = PatientDemographics()
+        demo.date_of_birth = dob_nv
+        data = NormalizedClinicalData(
+            encounter_id=ENCOUNTER_ID,
+            patient_demographics=demo,
+        )
+        result = NormalizationResult(
+            encounter_id=ENCOUNTER_ID,
+            status="success",
+            data=data,
+            provider="mock",
+        )
+        gen_result = GenerationService().generate(result)
+
+        validation_result = self.service.validate(result, gen_result)
+
+        # Should NOT find provider-derived warnings
+        provider_warnings = [
+            i for i in validation_result.issues
+            if "provider-derived" in i.description or "AI-provider-derived" in i.description
+        ]
+        self.assertEqual(len(provider_warnings), 0)
+
+    def test_provider_evidence_not_verified(self):
+        """Provider content cannot silently become verified source evidence -
+        it always requires clinician confirmation."""
+        upload_id = uuid4()
+        doc_ref = f"upload:{upload_id}#page:1"
+        diagnosis_nv = NormalizedValue(
+            status="present",
+            values=["Pneumonia"],
+            selected_value="Pneumonia",
+            source_references=[
+                SourceReference(source_reference=doc_ref, raw_text="Diagnosis: Pneumonia (AI-suggested)")
+            ],
+            evidence_references=[
+                EvidenceReference(
+                    evidence_source="provider",
+                    source_reference=doc_ref,
+                    supporting_text="Diagnosis: Pneumonia (AI-suggested)",
+                    extraction_method="llm",
+                    page_number=1,
+                )
+            ],
+        )
+        dx = Diagnosis(name=diagnosis_nv, code=NormalizedValue(status="unknown"), status="present")
+        data = NormalizedClinicalData(
+            encounter_id=ENCOUNTER_ID,
+            diagnoses=[dx],
+        )
+        result = NormalizationResult(
+            encounter_id=ENCOUNTER_ID,
+            status="success",
+            data=data,
+            provider="mock",
+        )
+        gen_result = GenerationService().generate(result)
+
+        validation_result = self.service.validate(result, gen_result)
+
+        provider_warnings = [
+            i for i in validation_result.issues
+            if "provider-derived" in i.description or "AI-provider-derived" in i.description
+        ]
+        self.assertGreaterEqual(len(provider_warnings), 1)
+        self.assertEqual(provider_warnings[0].severity, "warning")
 
 
 if __name__ == "__main__":

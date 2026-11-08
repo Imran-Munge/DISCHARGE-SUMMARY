@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -24,17 +24,67 @@ class SourceReference(BaseModel):
     raw_text: str = Field(..., description="Original source text from which the value was extracted")
 
 
+class EvidenceReference(BaseModel):
+    """A traceable reference to the original source of a clinical value.
+
+    Distinguishes between four evidence sources:
+    - ``native``: text extracted directly from a document (no OCR)
+    - ``ocr``: text recognized from document images via OCR
+    - ``transcription``: text obtained from audio transcription
+    - ``provider``: AI-derived content, not original source evidence
+
+    Provider-generated content is NOT treated as independently verified
+    evidence and must not be silently accepted as clinically verified.
+
+    OCR word references (``ocr_word_ids``) point to persisted OCR word
+    records in the extraction_pages table when available.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    evidence_source: Literal["native", "ocr", "transcription", "provider", "unknown"] = Field(
+        ..., description="Origin of the evidence: native document text, OCR, audio transcription, AI provider, or unknown when provenance cannot be determined"
+    )
+    upload_id: UUID | None = Field(
+        default=None, description="Original upload/document identifier"
+    )
+    page_number: int | None = Field(
+        default=None, ge=1, description="Page number within the document (for native/ocr sources)"
+    )
+    audio_timestamp_seconds: float | None = Field(
+        default=None, ge=0, description="Audio timestamp in seconds (for transcription sources)"
+    )
+    segment_index: int | None = Field(
+        default=None, ge=0, description="Transcription segment index (for transcription sources)"
+    )
+    source_reference: str = Field(..., description="Source reference string (e.g. upload:{uuid}#page:3)")
+    supporting_text: str = Field(..., description="Original source text span supporting this value")
+    ocr_word_ids: list[UUID] | None = Field(
+        default=None, description="References to persisted OCR word records (for ocr sources)"
+    )
+    extraction_method: str = Field(..., description="Extraction method used (e.g. 'pypdf', 'tesseract', 'whisper')")
+    confidence_metadata: dict[str, Any] | None = Field(
+        default=None, description="Relevant confidence metadata from the extraction source"
+    )
+
+
 class NormalizedValue(BaseModel):
     """A value with traceability and conflict information.
 
     Multiple sources may contribute different values for the same field.
     When they disagree, status is "conflicting" and all values are retained.
+
+    Every normalized value retains its supporting evidence references,
+    which survive pipeline transformations and persistence.
     """
 
     model_config = ConfigDict(extra="forbid")
     status: FindingStatus = Field(..., description="present, absent, unknown, or conflicting")
     values: list[str] = Field(default_factory=list, description="All distinct values seen across sources")
     source_references: list[SourceReference] = Field(default_factory=list)
+    evidence_references: list[EvidenceReference] = Field(
+        default_factory=list,
+        description="Detailed evidence provenance for each contributing source",
+    )
     selected_value: str | None = Field(
         default=None,
         description="Representative value when status is present/absent; None when unknown/conflicting",

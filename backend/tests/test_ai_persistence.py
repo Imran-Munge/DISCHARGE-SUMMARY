@@ -2561,6 +2561,327 @@ class RepositoryPersistenceTests(unittest.TestCase):
             self.assertFalse(vr.can_proceed_to_review)
 
 
+class TestOcrWordPersistence(unittest.TestCase):
+    """Tests for OCR word-level evidence persistence in extraction_pages."""
+
+    def setUp(self):
+        self.engine = create_engine("sqlite:///:memory:")
+
+        @event.listens_for(self.engine, "connect")
+        def enable_foreign_keys(connection, _record):
+            cursor = connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+        Base.metadata.create_all(self.engine)
+
+    def tearDown(self):
+        Base.metadata.drop_all(self.engine)
+        self.engine.dispose()
+
+    def _create_workspace(self, db: Session, tenant_name: str = "Hospital A"):
+        """Create tenant, user, encounter, and return them."""
+        from app.models.identity import Patient
+        tenant = Tenant(name=tenant_name, status="active")
+        user = User(
+            username=tenant_name.lower().replace(" ", "_"),
+            email=f"{tenant_name.lower()}@example.invalid",
+            status="active",
+            email_verified=True,
+        )
+        db.add_all([tenant, user])
+        db.flush()
+        db.add(
+            TenantMembership(
+                tenant_id=tenant.id, user_id=user.id, role="doctor", status="active"
+            )
+        )
+        patient_code = f"PT-{uuid4().hex[:10].upper()}"
+        patient = Patient(
+            tenant_id=tenant.id,
+            owner_user_id=user.id,
+            patient_code=patient_code,
+            name="Test Patient",
+            phone="+919876543210",
+        )
+        db.add(patient)
+        db.flush()
+        encounter = Encounter(
+            tenant_id=tenant.id,
+            patient_id=patient.id,
+            encounter_number="ENC-TEST-1",
+            created_by_user_id=user.id,
+        )
+        db.add(encounter)
+        db.commit()
+        db.refresh(encounter)
+        return tenant, user, patient, encounter
+
+    def _create_upload(
+        self,
+        db: Session,
+        tenant_id: UUID,
+        encounter_id: UUID,
+        uploaded_by_user_id: UUID,
+        filename: str,
+        content_type: str,
+        storage_key: str,
+        status: str = "clean",
+    ) -> UploadObject:
+        upload = UploadObject(
+            tenant_id=tenant_id,
+            encounter_id=encounter_id,
+            uploaded_by_user_id=uploaded_by_user_id,
+            original_filename=filename,
+            storage_key=storage_key,
+            content_type=content_type,
+            expected_bytes=1024,
+            checksum_sha256="a" * 44,
+            status=status,
+        )
+        db.add(upload)
+        db.commit()
+        db.refresh(upload)
+        return upload
+
+    def _make_artifact(
+        self,
+        upload_id: UUID,
+        kind: str = "document",
+        filename: str = "test.pdf",
+        content_type: str = "application/pdf",
+        status: str = "clean",
+        storage_key: str | None = None,
+    ) -> SourceArtifact:
+        return SourceArtifact(
+            upload_id=upload_id,
+            kind=kind,
+            filename=filename,
+            content_type=content_type,
+            status=status,
+            source_reference=f"upload:{upload_id}",
+            storage_key=storage_key,
+        )
+
+    def test_ocr_words_persisted_on_extraction_page(self):
+        """OCR word data (confidence, bounding boxes) should be persisted on extraction_pages."""
+        from app.services.ai.ocr_contracts import OcrWord
+        with Session(self.engine) as db:
+            tenant, user, patient, encounter = self._create_workspace(db)
+            upload = self._create_upload(
+                db, tenant.id, encounter.id, user.id, "scan.pdf",
+                "application/pdf", f"authenticated/{tenant.id}/{uuid4()}",
+            )
+            artifact = self._make_artifact(upload.id, storage_key=upload.storage_key)
+
+            ocr_word = OcrWord(
+                id=uuid4(),
+                text="DOB",
+                confidence=92.5,
+                left=100,
+                top=200,
+                width=20,
+                height=15,
+            )
+            result = DocumentExtractionResult(
+                upload_id=upload.id,
+                filename="scan.pdf",
+                content_type="application/pdf",
+                status="success",
+                pages=[
+                    PageExtraction(
+                        page_number=1,
+                        text="Patient DOB: 01/15/1980.",
+                        source_reference=f"upload:{upload.id}#page:1",
+                        ocr_applied=True,
+                        ocr_words=[ocr_word],
+                    ),
+                ],
+                full_text="Patient DOB: 01/15/1980.",
+                page_count=1,
+            )
+
+            extraction = save_document_extraction(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                artifact=artifact,
+                result=result,
+            )
+            db.commit()
+
+            # Verify OCR words are persisted on the page
+            page = (
+                db.query(ExtractionPage)
+                .filter(ExtractionPage.extraction_id == extraction.id)
+                .first()
+            )
+            self.assertIsNotNone(page)
+            self.assertTrue(page.ocr_applied)
+            self.assertIsNotNone(page.ocr_words)
+            self.assertEqual(len(page.ocr_words), 1)
+            self.assertEqual(page.ocr_words[0]["text"], "DOB")
+            self.assertEqual(page.ocr_words[0]["confidence"], 92.5)
+            self.assertEqual(page.ocr_words[0]["left"], 100)
+            self.assertEqual(page.ocr_words[0]["top"], 200)
+
+    def test_extraction_page_without_ocr_words(self):
+        """Pages without OCR (native text extraction) should have NULL ocr_words."""
+        with Session(self.engine) as db:
+            tenant, user, patient, encounter = self._create_workspace(db)
+            upload = self._create_upload(
+                db, tenant.id, encounter.id, user.id, "note.pdf",
+                "application/pdf", f"authenticated/{tenant.id}/{uuid4()}",
+            )
+            artifact = self._make_artifact(upload.id, storage_key=upload.storage_key)
+
+            result = DocumentExtractionResult(
+                upload_id=upload.id,
+                filename="note.pdf",
+                content_type="application/pdf",
+                status="success",
+                pages=[
+                    PageExtraction(
+                        page_number=1,
+                        text="Patient DOB: 01/15/1980.",
+                        source_reference=f"upload:{upload.id}#page:1",
+                        ocr_applied=False,
+                    ),
+                ],
+                full_text="Patient DOB: 01/15/1980.",
+                page_count=1,
+            )
+
+            extraction = save_document_extraction(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                artifact=artifact,
+                result=result,
+            )
+            db.commit()
+
+            page = (
+                db.query(ExtractionPage)
+                .filter(ExtractionPage.extraction_id == extraction.id)
+                .first()
+            )
+            self.assertIsNotNone(page)
+            self.assertFalse(page.ocr_applied)
+            self.assertIsNone(page.ocr_words)
+
+    def test_tenant_isolation_for_ocr_words(self):
+        """OCR words should be tenant-scoped - one tenant cannot see another's."""
+        from app.services.ai.ocr_contracts import OcrWord
+        with Session(self.engine) as db:
+            tenant_a, user_a, patient_a, encounter_a = self._create_workspace(db, "Hospital A")
+            tenant_b, user_b, patient_b, encounter_b = self._create_workspace(db, "Hospital B")
+
+            upload_a = self._create_upload(
+                db, tenant_a.id, encounter_a.id, user_a.id, "scan_a.pdf",
+                "application/pdf", f"authenticated/{tenant_a.id}/{uuid4()}",
+            )
+            upload_b = self._create_upload(
+                db, tenant_b.id, encounter_b.id, user_b.id, "scan_b.pdf",
+                "application/pdf", f"authenticated/{tenant_b.id}/{uuid4()}",
+            )
+
+            artifact_a = self._make_artifact(upload_a.id, storage_key=upload_a.storage_key)
+            artifact_b = self._make_artifact(upload_b.id, storage_key=upload_b.storage_key)
+
+            ocr_word_a = OcrWord(
+                id=uuid4(),
+                text="DOB_A",
+                confidence=90.0,
+                left=0,
+                top=0,
+                width=10,
+                height=10,
+            )
+            ocr_word_b = OcrWord(
+                id=uuid4(),
+                text="DOB_B",
+                confidence=85.0,
+                left=0,
+                top=0,
+                width=10,
+                height=10,
+            )
+
+            result_a = DocumentExtractionResult(
+                upload_id=upload_a.id,
+                filename="scan_a.pdf",
+                content_type="application/pdf",
+                status="success",
+                pages=[
+                    PageExtraction(
+                        page_number=1,
+                        text="Patient DOB: 01/15/1980.",
+                        source_reference=f"upload:{upload_a.id}#page:1",
+                        ocr_applied=True,
+                        ocr_words=[ocr_word_a],
+                    ),
+                ],
+                full_text="Patient DOB: 01/15/1980.",
+                page_count=1,
+            )
+            result_b = DocumentExtractionResult(
+                upload_id=upload_b.id,
+                filename="scan_b.pdf",
+                content_type="application/pdf",
+                status="success",
+                pages=[
+                    PageExtraction(
+                        page_number=1,
+                        text="Patient DOB: 02/20/1985.",
+                        source_reference=f"upload:{upload_b.id}#page:1",
+                        ocr_applied=True,
+                        ocr_words=[ocr_word_b],
+                    ),
+                ],
+                full_text="Patient DOB: 02/20/1985.",
+                page_count=1,
+            )
+
+            save_document_extraction(
+                db=db,
+                tenant_id=tenant_a.id,
+                encounter_id=encounter_a.id,
+                artifact=artifact_a,
+                result=result_a,
+            )
+            save_document_extraction(
+                db=db,
+                tenant_id=tenant_b.id,
+                encounter_id=encounter_b.id,
+                artifact=artifact_b,
+                result=result_b,
+            )
+            db.commit()
+
+            # Tenant A should only see their own OCR words
+            pages_a = (
+                db.query(ExtractionPage)
+                .join(DocumentExtraction, ExtractionPage.extraction_id == DocumentExtraction.id)
+                .filter(DocumentExtraction.tenant_id == tenant_a.id)
+                .all()
+            )
+            self.assertEqual(len(pages_a), 1)
+            self.assertIsNotNone(pages_a[0].ocr_words)
+            self.assertEqual(pages_a[0].ocr_words[0]["text"], "DOB_A")
+
+            # Tenant B should only see their own OCR words
+            pages_b = (
+                db.query(ExtractionPage)
+                .join(DocumentExtraction, ExtractionPage.extraction_id == DocumentExtraction.id)
+                .filter(DocumentExtraction.tenant_id == tenant_b.id)
+                .all()
+            )
+            self.assertEqual(len(pages_b), 1)
+            self.assertIsNotNone(pages_b[0].ocr_words)
+            self.assertEqual(pages_b[0].ocr_words[0]["text"], "DOB_B")
+
+
 if __name__ == "__main__":
     unittest.main()
 

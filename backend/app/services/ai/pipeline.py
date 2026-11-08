@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.services.ai.contracts import EncounterContext, GenerationResult
+from app.services.ai.contracts import EncounterContext, EvidenceSourceInfo, GenerationResult
 from app.services.ai.document_extractor import DocumentExtractorService
 from app.services.ai.extraction_contracts import DocumentExtractionResult
 from app.services.ai.generation_service import GenerationService
@@ -150,6 +150,7 @@ class PipelineOrchestrator:
         # ------------------------------------------------------------------
         document_texts: dict[UUID, str] = {}  # upload_id -> extracted text
         document_page_sources: dict[UUID, list[tuple[str, str]]] = {}  # upload_id -> [(source_ref, page_text), ...]
+        document_evidence_sources: dict[UUID, list[EvidenceSourceInfo]] = {}  # upload_id -> [EvidenceSourceInfo, ...]
         successful_document_ids: set[UUID] = set()
         document_extraction_failed = False
         ocr_attempted = False
@@ -231,9 +232,29 @@ class PipelineOrchestrator:
                         for p in extraction_result.pages
                         if p.text.strip()
                     ]
+                    document_evidence_sources[artifact.upload_id] = [
+                        EvidenceSourceInfo(
+                            source_reference=p.source_reference,
+                            text=p.text,
+                            evidence_source="ocr" if p.ocr_applied else "native",
+                            page_number=p.page_number,
+                            ocr_word_ids=[w.id for w in p.ocr_words if w.id] if p.ocr_words else None,
+                        )
+                        for p in extraction_result.pages
+                        if p.text.strip()
+                    ]
                 elif extraction_result.full_text.strip():
                     document_page_sources[artifact.upload_id] = [
                         (artifact.source_reference, extraction_result.full_text)
+                    ]
+                    document_evidence_sources[artifact.upload_id] = [
+                        EvidenceSourceInfo(
+                            source_reference=artifact.source_reference,
+                            text=extraction_result.full_text,
+                            evidence_source="native",
+                            page_number=None,
+                            ocr_word_ids=None,
+                        )
                     ]
                     document_texts[artifact.upload_id] = extraction_result.full_text
 
@@ -376,6 +397,7 @@ class PipelineOrchestrator:
             transcripts=[text for _, text in text_sources],
             transcript_sources=context.transcript_sources,
             document_page_sources=document_page_sources,
+            document_evidence_sources=document_evidence_sources,
             warnings=list(context.warnings),
         )
 

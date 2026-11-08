@@ -11,6 +11,7 @@ from app.services.ai.normalization_contracts import (
     Allergy,
     Diagnosis,
     EncounterDates,
+    EvidenceReference,
     ExaminationFinding,
     FindingStatus,
     FollowUpInstruction,
@@ -514,6 +515,103 @@ class TestGenerationServiceInterfaceIsABC(unittest.TestCase):
     def test_cannot_instantiate_directly(self):
         with self.assertRaises(TypeError):
             GenerationServiceInterface()  # type: ignore[abstract]
+
+
+class TestGenerationEvidencePropagation(unittest.TestCase):
+    """Tests that detailed EvidenceReference propagates through generation to DraftSection."""
+
+    def test_evidence_references_propagate_to_draft_section(self):
+        """DraftSection.evidence_references should contain detailed evidence
+        from NormalizedValue.evidence_references, not just string references."""
+        upload_id = uuid4()
+        doc_ref = f"upload:{upload_id}#page:1"
+        ocr_word_id = uuid4()
+
+        # Create a NormalizedValue with detailed evidence references
+        dob_nv = NormalizedValue(
+            status="present",
+            values=["01/15/1980"],
+            selected_value="01/15/1980",
+            source_references=[
+                SourceReference(source_reference=doc_ref, raw_text="DOB: 01/15/1980")
+            ],
+            evidence_references=[
+                EvidenceReference(
+                    evidence_source="ocr",
+                    upload_id=upload_id,
+                    page_number=1,
+                    source_reference=doc_ref,
+                    supporting_text="DOB: 01/15/1980",
+                    ocr_word_ids=[ocr_word_id],
+                    extraction_method="tesseract",
+                    confidence_metadata={"average_confidence": 87.5},
+                )
+            ],
+        )
+        demo = PatientDemographics()
+        demo.date_of_birth = dob_nv
+        data = NormalizedClinicalData(
+            encounter_id=ENCOUNTER_ID,
+            patient_demographics=demo,
+        )
+        result = NormalizationResult(
+            encounter_id=ENCOUNTER_ID,
+            status="success",
+            data=data,
+            provider="mock",
+        )
+        generation_result = GenerationService().generate(result)
+
+        # Draft section should have detailed evidence references
+        encounter_section = generation_result.draft.sections.get("patient_and_encounter_details")
+        self.assertIsNotNone(encounter_section)
+        self.assertGreaterEqual(len(encounter_section.evidence_references), 1)
+        er = encounter_section.evidence_references[0]
+        self.assertEqual(er.evidence_source, "ocr")
+        self.assertEqual(er.page_number, 1)
+        self.assertIn(ocr_word_id, er.ocr_word_ids)
+        self.assertEqual(er.confidence_metadata["average_confidence"], 87.5)
+
+    def test_string_source_references_still_populated(self):
+        """String source_references should still be populated alongside
+        detailed evidence_references for backward compatibility."""
+        upload_id = uuid4()
+        doc_ref = f"upload:{upload_id}#page:1"
+        dob_nv = NormalizedValue(
+            status="present",
+            values=["01/15/1980"],
+            selected_value="01/15/1980",
+            source_references=[
+                SourceReference(source_reference=doc_ref, raw_text="DOB: 01/15/1980")
+            ],
+            evidence_references=[
+                EvidenceReference(
+                    evidence_source="native",
+                    source_reference=doc_ref,
+                    supporting_text="DOB: 01/15/1980",
+                    extraction_method="pypdf",
+                    page_number=1,
+                )
+            ],
+        )
+        demo = PatientDemographics()
+        demo.date_of_birth = dob_nv
+        data = NormalizedClinicalData(
+            encounter_id=ENCOUNTER_ID,
+            patient_demographics=demo,
+        )
+        result = NormalizationResult(
+            encounter_id=ENCOUNTER_ID,
+            status="success",
+            data=data,
+            provider="mock",
+        )
+        generation_result = GenerationService().generate(result)
+
+        encounter_section = generation_result.draft.sections.get("patient_and_encounter_details")
+        self.assertIsNotNone(encounter_section)
+        self.assertIn(doc_ref, encounter_section.source_references)
+        self.assertGreaterEqual(len(encounter_section.evidence_references), 1)
 
 
 if __name__ == "__main__":

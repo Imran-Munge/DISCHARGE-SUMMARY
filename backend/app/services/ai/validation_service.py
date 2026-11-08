@@ -10,6 +10,7 @@ from app.services.ai.normalization_contracts import (
     Allergy,
     Diagnosis,
     EncounterDates,
+    EvidenceReference,
     ExaminationFinding,
     FindingStatus,
     FollowUpInstruction,
@@ -164,6 +165,11 @@ class ValidationService(ValidationServiceInterface):
         # 11. Unresolved missing-information fields in draft sections
         # ------------------------------------------------------------------
         self._check_unresolved_missing_info(draft, issues)
+
+        # ------------------------------------------------------------------
+        # 12. Provider-sourced evidence is not independently verified
+        # ------------------------------------------------------------------
+        self._check_provider_evidence_not_verified(data, draft, issues)
 
         # ------------------------------------------------------------------
         # Determine overall status
@@ -558,6 +564,106 @@ class ValidationService(ValidationServiceInterface):
                         description=(
                             f"Unresolved missing information in {section_key}: {missing_field}"
                         ),
+                        section=section_key,
+                    )
+                )
+
+    def _check_provider_evidence_not_verified(
+        self,
+        data: NormalizedClinicalData,
+        draft: StructuredDischargeDraft,
+        issues: list[ValidationIssue],
+    ) -> None:
+        """Flag any NormalizedValue whose evidence is AI-derived ('provider').
+
+        Provider-generated content is NOT independently verified evidence.
+        It must not be silently accepted as clinically verified. Flag each
+        such value as a warning requiring clinician review.
+        """
+
+        def _check_normalized_value(
+            field_path: str, nv: NormalizedValue, section: str
+        ) -> None:
+            provider_refs = [
+                er
+                for er in nv.evidence_references
+                if er.evidence_source == "provider"
+            ]
+            if provider_refs:
+                source_refs = [er.source_reference for er in provider_refs]
+                issues.append(
+                    ValidationIssue(
+                        severity="warning",
+                        field=field_path,
+                        description=(
+                            f"Value '{nv.selected_value or ', '.join(nv.values) or 'not documented'}' "
+                            f"in {field_path} is supported by AI-provider-derived evidence only. "
+                            "This content is not independently verified and requires clinician confirmation."
+                        ),
+                        source_references=source_refs,
+                        section=section,
+                    )
+                )
+
+        # Check all NormalizedValue fields for provider-sourced evidence
+        demo = data.patient_demographics
+        _check_normalized_value("patient_demographics.name", demo.name, self.SECTION_PATIENT_ENCOUNTER)
+        _check_normalized_value("patient_demographics.date_of_birth", demo.date_of_birth, self.SECTION_PATIENT_ENCOUNTER)
+        _check_normalized_value("patient_demographics.gender", demo.gender, self.SECTION_PATIENT_ENCOUNTER)
+        _check_normalized_value("patient_demographics.medical_record_number", demo.medical_record_number, self.SECTION_PATIENT_ENCOUNTER)
+
+        _check_normalized_value("encounter_dates.admission_date", data.encounter_dates.admission_date, self.SECTION_ADMISSION)
+        _check_normalized_value("encounter_dates.discharge_date", data.encounter_dates.discharge_date, self.SECTION_ADMISSION)
+
+        for dx in data.diagnoses:
+            _check_normalized_value(f"final_diagnosis.name[{dx.name.selected_value or 'unknown'}]", dx.name, self.SECTION_DIAGNOSIS)
+            _check_normalized_value(f"final_diagnosis.code[{dx.code.selected_value or 'unknown'}]", dx.code, self.SECTION_DIAGNOSIS)
+
+        for entry in data.history:
+            _check_normalized_value(f"history.{entry.category}", entry.text, self.SECTION_HISTORY)
+
+        for sym in data.symptoms:
+            _check_normalized_value(f"symptoms.{sym.name.selected_value or 'unknown'}", sym.name, self.SECTION_EXAMINATION)
+
+        for finding in data.examination_findings:
+            _check_normalized_value(f"examination_findings.{finding.system}", finding.finding, self.SECTION_EXAMINATION)
+
+        for inv in data.investigations:
+            _check_normalized_value(f"investigations.{inv.name.selected_value or 'unknown'}", inv.name, self.SECTION_INVESTIGATIONS)
+            _check_normalized_value(f"investigations.{inv.name.selected_value or 'unknown'}.result", inv.result, self.SECTION_INVESTIGATIONS)
+
+        for proc in data.procedures:
+            _check_normalized_value(f"procedures.{proc.name.selected_value or 'unknown'}", proc.name, self.SECTION_PROCEDURES)
+
+        for med in data.medications:
+            _check_normalized_value(f"medications.{med.name.selected_value or 'unknown'}", med.name, self.SECTION_MEDICATIONS)
+            _check_normalized_value(f"medications.{med.name.selected_value or 'unknown'}.dosage", med.dosage, self.SECTION_MEDICATIONS)
+            _check_normalized_value(f"medications.{med.name.selected_value or 'unknown'}.route", med.route, self.SECTION_MEDICATIONS)
+            _check_normalized_value(f"medications.{med.name.selected_value or 'unknown'}.frequency", med.frequency, self.SECTION_MEDICATIONS)
+
+        for allergy in data.allergies:
+            _check_normalized_value(f"allergies.{allergy.allergen.selected_value or 'unknown'}", allergy.allergen, self.SECTION_MEDICATIONS)
+
+        for fu in data.follow_up:
+            _check_normalized_value(f"follow_up.text", fu.text, self.SECTION_FOLLOW_UP)
+            _check_normalized_value(f"follow_up.due_date", fu.due_date, self.SECTION_FOLLOW_UP)
+
+        # Also check draft section evidence_references
+        for section_key, section in draft.sections.items():
+            provider_refs = [
+                er for er in section.evidence_references if er.evidence_source == "provider"
+            ]
+            if provider_refs:
+                source_refs = [er.source_reference for er in provider_refs]
+                issues.append(
+                    ValidationIssue(
+                        severity="warning",
+                        field=section_key,
+                        description=(
+                            f"Draft section '{section_key}' contains AI-provider-derived evidence "
+                            "that is not independently verified. Clinician confirmation required."
+                        ),
+                        source_references=source_refs,
                         section=section_key,
                     )
                 )

@@ -42,6 +42,7 @@ from app.services.ai.extraction_contracts import (
     PageExtraction,
 )
 from app.services.ai.normalization_contracts import NormalizationResult
+from app.services.ai.ocr_contracts import OcrWord
 from app.services.ai.transcription_contracts import (
     TranscriptionResult,
     TranscriptionSegment as TranscriptionSegmentContract,
@@ -178,6 +179,11 @@ def save_document_extraction(
                     text=page.text,
                     source_reference=page.source_reference,
                     ocr_applied=page.ocr_applied,
+                    ocr_words=(
+                        [w.model_dump(mode="json") for w in page.ocr_words]
+                        if page.ocr_words
+                        else None
+                    ),
                 )
             )
 

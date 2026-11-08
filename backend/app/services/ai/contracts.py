@@ -4,8 +4,31 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.services.ai.transcription_contracts import TranscriptionResult
+from app.services.ai.normalization_contracts import EvidenceReference
 
 ArtifactKind = Literal["document", "audio", "transcript"]
+
+
+class EvidenceSourceInfo(BaseModel):
+    """Enriched source reference with evidence provenance information.
+
+    Carries the evidence source classification (native/ocr/transcription/provider)
+    and supporting metadata from extraction through normalization.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    source_reference: str = Field(..., description="Source reference string (e.g. upload:{uuid}#page:3)")
+    text: str = Field(..., description="Extracted text from this source")
+    evidence_source: Literal["native", "ocr", "transcription", "provider"] = Field(
+        ..., description="Origin of the evidence"
+    )
+    page_number: int | None = Field(
+        default=None, ge=1, description="Page number within the document (for native/ocr sources)"
+    )
+    ocr_word_ids: list[UUID] | None = Field(
+        default=None, description="References to persisted OCR word records (for ocr sources)"
+    )
+
 
 class SourceArtifact(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -31,12 +54,20 @@ class EncounterContext(BaseModel):
     transcript_sources: dict[UUID, str] = Field(default_factory=dict)
     transcription_results: dict[UUID, TranscriptionResult] = Field(default_factory=dict)
     document_page_sources: dict[UUID, list[tuple[str, str]]] = Field(default_factory=dict)
+    document_evidence_sources: dict[UUID, list[EvidenceSourceInfo]] = Field(
+        default_factory=dict,
+        description="Enriched evidence source info for document pages (native/ocr classification)",
+    )
     warnings: list[str] = Field(default_factory=list)
 
 class DraftSection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = ""
     source_references: list[str] = Field(default_factory=list)
+    evidence_references: list[EvidenceReference] = Field(
+        default_factory=list,
+        description="Detailed evidence provenance for each source contributing to this section",
+    )
     missing_information: list[str] = Field(default_factory=list)
     conflicts: list[str] = Field(default_factory=list)
 
