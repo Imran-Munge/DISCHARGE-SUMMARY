@@ -223,7 +223,7 @@ function DraftsPageInner() {
         </div>
 
         {loading ? (
-          <div className="drafts-loading">Loading drafts…</div>
+          <div className="drafts-loading" role="status"><span className="loading-spinner" /> Loading saved drafts…</div>
         ) : drafts.length === 0 ? (
           <div className="drafts-empty">
             <div className="drafts-empty-icon"><Icon name="file-text" size={48} /></div>

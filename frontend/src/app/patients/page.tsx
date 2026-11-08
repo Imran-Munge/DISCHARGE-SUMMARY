@@ -7,8 +7,18 @@ import { apiErrorMessage } from "../lib/api-error.js";
 import { PatientPhotoUploadError, createPatientWithOptionalPhoto, uploadPatientPhoto } from "../lib/patient-photo-flow.js";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
-type Patient = { id: string; patient_code: string; name: string; phone: string; email: string | null; created_at: string; photo_url?: string | null };
-type PatientEncounter = { id: string; status: string; summary?: { status: string } | null };
+type Patient = {
+  id: string;
+  patient_code: string;
+  name: string;
+  phone: string;
+  email: string | null;
+  created_at: string;
+  photo_url?: string | null;
+  has_active_encounter: boolean;
+  has_summary: boolean;
+  has_draft: boolean;
+};
 type PatientFilter = "all" | "active" | "summaries" | "drafts";
 const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const PHOTO_MAX_BYTES = 5 * 1024 * 1024;
@@ -20,12 +30,12 @@ export default function PatientsPage() {
   const [archiveDialog, setArchiveDialog] = useState<{ patient: Patient; action: "archive" | "restore" } | null>(null);
   const [archiveBusy, setArchiveBusy] = useState(false);
   const archiveBusyRef = useRef(false);
-  const [encountersByPatient, setEncountersByPatient] = useState<Record<string, PatientEncounter[]>>({});
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<PatientFilter>("all");
   const [openActions, setOpenActions] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [patientsLoading, setPatientsLoading] = useState(true);
   const [notice, setNotice] = useState("");
   const [form, setForm] = useState({ name: "", phone: "", email: "" });
   const [photo, setPhoto] = useState<File | null>(null);
@@ -102,7 +112,9 @@ export default function PatientsPage() {
       });
       if (!response.ok) throw new Error(await apiErrorMessage(response, "Patient photo could not be saved."));
       const updated: Patient = await response.json();
-      setPatients(current => current.map(patient => patient.id === updated.id ? updated : patient));
+      setPatients(current => current.map(patient => patient.id === updated.id
+        ? { ...updated, has_active_encounter: patient.has_active_encounter, has_summary: patient.has_summary, has_draft: patient.has_draft }
+        : patient));
       closePatientPhoto();
     } catch (error) { setNotice(error instanceof Error ? error.message : "Patient photo could not be saved."); }
     finally { setPhotoBusy(false); }
@@ -123,22 +135,15 @@ export default function PatientsPage() {
   }
 
   async function load() {
-    const response = await fetch(API + "/v1/patients", { credentials: "include", cache: "no-store" });
-    if (response.status === 401) { window.location.assign("/login"); throw new Error("Please sign in to continue."); }
-    if (!response.ok) throw new Error(await apiErrorMessage(response, "Unable to load your hospital patient records."));
-    const loaded: Patient[] = await response.json();
-    setPatients(loaded);
-    await Promise.all(loaded.map(async patient => {
-      try {
-        const encounterResponse = await fetch(API + "/v1/patients/" + patient.id + "/encounters", { credentials: "include", cache: "no-store" });
-        if (encounterResponse.ok) {
-          const encounters: PatientEncounter[] = await encounterResponse.json();
-          setEncountersByPatient(current => ({ ...current, [patient.id]: encounters }));
-        }
-      } catch {
-        // Directory cards remain usable when encounter details are temporarily unavailable.
-      }
-    }));
+    setPatientsLoading(true);
+    try {
+      const response = await fetch(API + "/v1/patients", { credentials: "include", cache: "no-store" });
+      if (response.status === 401) { window.location.assign("/login"); throw new Error("Please sign in to continue."); }
+      if (!response.ok) throw new Error(await apiErrorMessage(response, "Unable to load your hospital patient records."));
+      setPatients(await response.json());
+    } finally {
+      setPatientsLoading(false);
+    }
   }
 
   async function loadArchivedPatients() {
@@ -169,6 +174,7 @@ export default function PatientsPage() {
       } else {
         setArchivedPatients(current => current.filter(item => item.id !== updated.id));
         setPatients(current => [updated, ...current.filter(item => item.id !== updated.id)]);
+        await load();
         setNotice(`${updated.name} was restored to the active patient directory.`);
       }
       setArchiveDialog(null);
@@ -215,11 +221,9 @@ export default function PatientsPage() {
 
   const normalizeSearchValue = (value: string) => value.toLocaleLowerCase().replace(/[^a-z0-9]/g, "");
   const normalizedSearch = normalizeSearchValue(search);
-  const isActive = (patient: Patient) => (encountersByPatient[patient.id] || []).some(encounter =>
-    !["discharged", "closed", "cancelled"].includes(encounter.status.toLowerCase()));
-  const hasSummary = (patient: Patient) => (encountersByPatient[patient.id] || []).some(encounter => Boolean(encounter.summary));
-  const hasDraft = (patient: Patient) => (encountersByPatient[patient.id] || []).some(encounter =>
-    Boolean(encounter.summary) && ["draft", "in_review"].includes(encounter.summary?.status || ""));
+  const isActive = (patient: Patient) => patient.has_active_encounter;
+  const hasSummary = (patient: Patient) => patient.has_summary;
+  const hasDraft = (patient: Patient) => patient.has_draft;
   const activeCount = patients.filter(isActive).length;
   const summaryCount = patients.filter(hasSummary).length;
   const draftCount = patients.filter(hasDraft).length;
@@ -244,7 +248,6 @@ export default function PatientsPage() {
         <div><p className="patient-directory-kicker">HOSPITAL WORKSPACE</p><h1>Patient Directory</h1><p className="patient-workspace-lead">Manage patient records and discharge summaries.</p></div>
         <div className="patient-directory-tools">
           <label className="patient-directory-search"><Icon name="search" size={17}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search by name, ID, phone, or email..." aria-label="Search patients"/>{search && <button type="button" className="patient-directory-search-clear" onClick={() => setSearch("")} aria-label="Clear patient search"><Icon name="x" size={15}/></button>}</label>
-          <button type="button" className="patient-directory-notification" aria-label="Notifications"><Icon name="bell" size={18}/></button>
         </div>
       </div>
       <div className="patient-directory-stats">
@@ -273,7 +276,7 @@ export default function PatientsPage() {
       </div>
       {showArchived && <p className="management-notice">Archived records are retained and cannot be used to start new encounters.</p>}
       {notice && <p className="management-notice" role="status">{notice}</p>}
-      {visiblePatients.length ? <div className="patient-card-grid">{visiblePatients.map(patient => <article className="patient-record-card" key={patient.id}>
+      {patientsLoading ? <div className="patient-loading-grid" role="status" aria-label="Loading patients">{[0, 1, 2].map(item => <div className="patient-loading-card" key={item}><span/><i/><i/></div>)}</div> : visiblePatients.length ? <div className="patient-card-grid">{visiblePatients.map(patient => <article className="patient-record-card" key={patient.id}>
         <div className="patient-card-top">
           <span className="patient-card-mark">{patient.photo_url ? <img src={API + patient.photo_url} alt={patient.name + " patient photo"} loading="lazy" decoding="async"/> : patient.name.split(" ").map(x => x[0]).slice(0, 2).join("").toUpperCase()}</span>
           <span className="patient-card-code">{patient.patient_code}</span>

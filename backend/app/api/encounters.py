@@ -3,7 +3,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.core.authz import (
     AuthenticatedUser,
@@ -138,10 +138,23 @@ def list_drafts(
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_tenant_db),
 ):
-    encounters = db.scalars(select(Encounter).join(DischargeSummary).where(
-        DischargeSummary.status.in_(("draft", "in_review")),
-    ).order_by(Encounter.updated_at.desc())).all()
-    return [_response(encounter, db.get(Patient, encounter.patient_id)) for encounter in encounters]
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    rows = db.execute(
+        select(Encounter, Patient)
+        .join(
+            DischargeSummary,
+            (DischargeSummary.encounter_id == Encounter.id)
+            & (DischargeSummary.tenant_id == tenant_id),
+        )
+        .join(Patient, (Patient.id == Encounter.patient_id) & (Patient.tenant_id == tenant_id))
+        .options(joinedload(Encounter.summary))
+        .where(
+            Encounter.tenant_id == tenant_id,
+            DischargeSummary.status.in_(("draft", "in_review")),
+        )
+        .order_by(Encounter.updated_at.desc())
+    ).all()
+    return [_response(encounter, patient) for encounter, patient in rows]
 
 
 @router.get("/encounters/{encounter_id}", response_model=EncounterResponse)

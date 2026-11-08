@@ -3,6 +3,12 @@ import { apiErrorMessage } from "./api-error.js";
 import { invitationAcceptPayload } from "./invitation-flow.js";
 
 type LoginResult = { status: "authenticated" | "onboarding_required"; user: { is_platform_admin: boolean } | null };
+export type CurrentUser = {
+  user_id: string;
+  email: string | null;
+  memberships: { tenant_id: string; tenant_name: string; role: string }[];
+  is_platform_admin: boolean;
+};
 
 async function authFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
@@ -21,7 +27,7 @@ async function authFetch<T>(path: string, options: RequestInit = {}): Promise<T>
 }
 
 export const authApi = {
-  me: () => authFetch("/v1/auth/me"),
+  me: () => authFetch<CurrentUser>("/v1/auth/me"),
   logout: () => authFetch<void>("/v1/auth/logout", { method: "POST" }),
   passwordLogin: (username: string, password: string) =>
     authFetch<LoginResult>("/v1/auth/password/login", { method: "POST", body: JSON.stringify({ username, password }) }),

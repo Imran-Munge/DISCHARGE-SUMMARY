@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import Script from "next/script";
 import { authApi } from "../lib/auth-api";
 import { AuthNotice } from "../lib/AuthNotice";
+import { BrandLogo, BrandMark } from "../lib/BrandLogo";
 import { Icon } from "../lib/Icon";
 
 type GoogleIdentityServices = {
@@ -112,8 +113,7 @@ export default function LoginPage() {
       }} />}
       <header className="ds-login-header">
         <Link className="brand auth-brand" href="/" aria-label="Discharge Summary home">
-          <span className="brand-mark"><span/><span/><span/><span/></span>
-          <span className="brand-name">discharge<span>summary</span></span>
+          <BrandLogo />
         </Link>
 
       </header>
@@ -135,7 +135,7 @@ export default function LoginPage() {
         </div>
 
         <div className="ds-login-card">
-          <div className="ds-card-mark"><span/><span/><span/><span/></div>
+          <BrandMark className="ds-card-mark" />
           <p className="ds-card-eyebrow">YOUR HOSPITAL WORKSPACE</p>
           <h2>Welcome to<br/><span>Discharge Summary</span></h2>
           <p className="ds-card-subtitle">Sign in to access your hospital workspace</p>

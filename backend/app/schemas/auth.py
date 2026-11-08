@@ -228,6 +228,9 @@ class PatientResponse(BaseModel):
     photo_url: str | None = None
     created_at: datetime
     archived_at: datetime | None = None
+    has_active_encounter: bool = False
+    has_summary: bool = False
+    has_draft: bool = False
 
 
 class LegalAcceptanceResponse(BaseModel):

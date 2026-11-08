@@ -12,6 +12,7 @@ const inter = Inter({
 export const metadata: Metadata = {
   title: "Discharge Summary | Clinical Documentation Workspace",
   description: "Prepare source-linked hospital discharge summary drafts for clinician review and approval.",
+  icons: { icon: "/discharge-summary-mark.svg" },
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

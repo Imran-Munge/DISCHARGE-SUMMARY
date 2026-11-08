@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
+import { BrandLogo } from "../lib/BrandLogo";
 import { Icon } from "../lib/Icon";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
@@ -118,7 +119,7 @@ export default function AdminUsersPage() {
   return (
     <main className="management-page admin-users-page">
       <header className="management-header">
-        <Link className="brand" href="/admin"><span className="brand-mark"><span/><span/><span/><span/></span><span className="brand-name">discharge<span>summary</span></span></Link>
+        <Link className="brand" href="/admin" aria-label="Discharge Summary admin home"><BrandLogo /></Link>
         <button type="button" className="management-back" onClick={async () => { try { await request<void>("/v1/auth/logout", { method: "POST" }); } catch { /* Continue to sign-in if the network is unavailable. */ } window.location.assign("/login"); }}><Icon name="log-out" size={16}/> Sign out</button>
       </header>
 
