@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.services.ai.ocr_contracts import OcrWord
 
-ExtractionStatus = Literal["success", "empty", "corrupted", "unsupported", "error"]
+ExtractionStatus = Literal["success", "empty", "corrupted", "unsupported", "error", "timeout"]
 
 
 class PageExtraction(BaseModel):
@@ -43,3 +43,4 @@ class DocumentExtractionResult(BaseModel):
     page_count: int = Field(default=0, ge=0)
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
+    retryable: bool = Field(default=False, description="Whether the failure is transient and may be retried")

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import random
+import time
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -31,7 +33,75 @@ from app.services.ai.repository import (
 from app.services.audit import record_event
 from app.models import DischargeSummary
 from app.services.cloudinary_upload_storage import CloudinaryUploadStorage
-from app.services.storage import StorageUnavailable
+from app.services.storage import InvalidUpload, StorageUnavailable
+
+
+def _read_storage_with_retry(
+    storage,
+    storage_key: str,
+    content_type: str,
+    *,
+    max_retries: int | None = None,
+    base_seconds: float | None = None,
+    max_seconds: float | None = None,
+    jitter_seconds: float | None = None,
+) -> bytes:
+    """Read a private storage object with bounded retries for transient errors.
+
+    Retries on StorageUnavailable (network/infrastructure errors that may be
+    transient). Does not retry on InvalidUpload (permanent data errors such as
+    checksum mismatch, unsupported type, size limit).
+
+    Args:
+        storage: Storage client with read_private_object method.
+        storage_key: Storage key/asset ID.
+        content_type: MIME type of the object.
+        max_retries: Maximum retry attempts (overrides settings if provided).
+        base_seconds: Base delay for exponential backoff.
+        max_seconds: Maximum delay between retries.
+        jitter_seconds: Random jitter added to backoff delay.
+
+    Returns:
+        The object body as bytes.
+
+    Raises:
+        StorageUnavailable: If all retries are exhausted.
+        InvalidUpload: If the upload is permanently invalid (no retry).
+    """
+    from app.core.config import settings
+
+    max_retries = settings.STORAGE_READ_MAX_RETRIES if max_retries is None else max_retries
+    base_seconds = settings.STORAGE_READ_BASE_SECONDS if base_seconds is None else base_seconds
+    max_seconds = settings.STORAGE_READ_MAX_SECONDS if max_seconds is None else max_seconds
+    jitter_seconds = settings.EXTRACTION_RETRY_JITTER_SECONDS if jitter_seconds is None else jitter_seconds
+
+    last_exc: Exception | None = None
+    for attempt in range(max_retries + 1):
+        try:
+            return storage.read_private_object(storage_key, content_type)
+        except InvalidUpload:
+            # Permanent error: do not retry.
+            raise
+        except StorageUnavailable as exc:
+            last_exc = exc
+            if attempt < max_retries:
+                jitter = random.uniform(0, jitter_seconds)
+                delay = min(base_seconds * (2 ** attempt) + jitter, max_seconds)
+                time.sleep(delay)
+                continue
+            raise
+        except Exception as exc:
+            # Unexpected error: treat as transient, retry with backoff.
+            last_exc = exc
+            if attempt < max_retries:
+                jitter = random.uniform(0, jitter_seconds)
+                delay = min(base_seconds * (2 ** attempt) + jitter, max_seconds)
+                time.sleep(delay)
+                continue
+            raise StorageUnavailable(f"Storage read failed after {max_retries + 1} attempts: {exc}") from exc
+
+    # Should not reach here, but satisfy type checker.
+    raise StorageUnavailable(f"Storage read failed after {max_retries + 1} attempts") from last_exc
 
 
 class PipelineResult(BaseModel):
@@ -185,7 +255,11 @@ class PipelineOrchestrator:
                         document_extraction_failed = True
                         continue
 
-                    body = storage.read_private_object(artifact.storage_key, artifact.content_type)
+                    body = _read_storage_with_retry(
+                        storage,
+                        artifact.storage_key,
+                        artifact.content_type,
+                    )
 
                 extraction_result = self.document_extractor.extract(
                     upload_id=artifact.upload_id,
@@ -200,7 +274,7 @@ class PipelineOrchestrator:
                        for warning in extraction_result.warnings):
                     ocr_failed = True
 
-                if extraction_result.status in ("corrupted", "unsupported", "error", "empty"):
+                if extraction_result.status in ("corrupted", "unsupported", "error", "empty", "timeout"):
                     details = extraction_result.errors or ["No extraction details were provided."]
                     result.warnings.extend(
                         f"Document extraction {extraction_result.status}: {detail}"
@@ -302,7 +376,11 @@ class PipelineOrchestrator:
                         raise StorageUnavailable("private audio storage reference is missing")
                     if storage is None:
                         storage = CloudinaryUploadStorage()
-                    audio_body = storage.read_private_object(artifact.storage_key, artifact.content_type)
+                    audio_body = _read_storage_with_retry(
+                        storage,
+                        artifact.storage_key,
+                        artifact.content_type,
+                    )
                     transcription = self.transcription_service.transcribe(
                         upload_id=artifact.upload_id,
                         filename=artifact.filename,

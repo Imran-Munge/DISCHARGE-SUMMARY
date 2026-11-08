@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from io import BytesIO
 from typing import Optional
 from uuid import UUID
@@ -45,6 +46,8 @@ class PdfExtractor:
         # Read settings at extraction time (allows test overrides to take effect)
         self._max_pages = settings.MAX_PDF_PAGES_PER_DOCUMENT
         self._max_seconds = settings.MAX_PDF_EXTRACTION_SECONDS
+        self._ocr_page_timeout = settings.OCR_PAGE_TIMEOUT_SECONDS
+        self._pdf_render_timeout = settings.PDF_RENDER_TIMEOUT_SECONDS
 
         reader = self._read_pdf(body)
         if reader is None:
@@ -110,6 +113,20 @@ class PdfExtractor:
                 )
                 break
 
+            # Enforce per-page OCR time budget: if remaining time is less than
+            # the per-page OCR timeout, skip OCR for remaining pages and report
+            # a timeout rather than starting an OCR operation that cannot
+            # complete within the budget.
+            remaining = self._max_seconds - elapsed
+            if remaining <= 0:
+                deadline_exceeded = True
+                pages_skipped_due_to_limit = total_pages - index + 1
+                warnings.append(
+                    f"Extraction deadline reached ({self._max_seconds}s). "
+                    f"Stopped at page {index}; {pages_skipped_due_to_limit} page(s) not processed."
+                )
+                break
+
             page_text = self._extract_page_text(page)
             source_reference = f"upload:{upload_id}#page:{index}"
 
@@ -125,6 +142,17 @@ class PdfExtractor:
                 full_text_parts.append(page_text)
             else:
                 # No native text — attempt OCR if available and within limits
+                # Check if there's enough time budget for at least one OCR page
+                if remaining < self._ocr_page_timeout:
+                    deadline_exceeded = True
+                    pages_skipped_due_to_limit = total_pages - index + 1
+                    warnings.append(
+                        f"Insufficient time budget for OCR on page {index} "
+                        f"(remaining {remaining:.1f}s, need {self._ocr_page_timeout}s). "
+                        f"{pages_skipped_due_to_limit} page(s) not processed."
+                    )
+                    break
+
                 ocr_result = self._ocr_page(index, body, upload_id, ocr_page_count)
                 if ocr_result.skipped:
                     # OCR skipped due to resource limits
@@ -170,11 +198,27 @@ class PdfExtractor:
                     empty_page_numbers.append(index)
                     if ocr_result.error:
                         ocr_error_pages.append(index)
-                        warnings.append(f"Page {index} OCR failed: {ocr_result.error}")
+                        # Check if the error is a timeout
+                        if "timeout" in ocr_result.error.lower():
+                            warnings.append(f"Page {index} OCR timed out: {ocr_result.error}")
+                        else:
+                            warnings.append(f"Page {index} OCR failed: {ocr_result.error}")
                     else:
                         warnings.append(f"Page {index} contains no extractable text (may be scanned or image-only)")
 
         if not pages:
+            if deadline_exceeded:
+                return DocumentExtractionResult(
+                    upload_id=upload_id,
+                    filename=filename,
+                    content_type="application/pdf",
+                    status="timeout",
+                    page_count=0,
+                    warnings=[
+                        f"Extraction deadline reached ({self._max_seconds}s). "
+                        "No pages could be processed before the deadline."
+                    ],
+                )
             return DocumentExtractionResult(
                 upload_id=upload_id,
                 filename=filename,
@@ -203,7 +247,15 @@ class PdfExtractor:
             )
 
         full_text = "\n\n--- Page Break ---\n\n".join(full_text_parts)
-        status: ExtractionStatus = "empty" if not full_text_parts else "success"
+        # Determine status: timeout if deadline was exceeded and we have some
+        # pages but not all; otherwise success if we have any text.
+        if deadline_exceeded and not full_text_parts:
+            status: ExtractionStatus = "timeout"
+        elif deadline_exceeded:
+            # Partial success: some pages extracted before deadline
+            status = "success"
+        else:
+            status = "empty" if not full_text_parts else "success"
 
         return DocumentExtractionResult(
             upload_id=upload_id,
@@ -246,12 +298,25 @@ class PdfExtractor:
             )
 
         try:
-            images = convert_from_bytes(
-                pdf_body,
-                first_page=page_index,
-                last_page=page_index,
-                fmt="png",
-                thread_count=1,
+            # Render PDF page to image with a cooperative timeout.
+            # pdf2image calls pdftoppm as a subprocess; we cannot kill it from
+            # outside, but ThreadPoolExecutor + future.result(timeout=...) lets
+            # us stop waiting after the configured deadline. The subprocess may
+            # continue running in the background (cooperative timeout).
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(
+                    convert_from_bytes,
+                    pdf_body,
+                    first_page=page_index,
+                    last_page=page_index,
+                    fmt="png",
+                    thread_count=1,
+                )
+                images = future.result(timeout=self._pdf_render_timeout)
+        except FutureTimeoutError:
+            return OcrResult(
+                success=False,
+                error=f"PDF page rendering timed out after {self._pdf_render_timeout}s",
             )
         except Exception as exc:
             return OcrResult(

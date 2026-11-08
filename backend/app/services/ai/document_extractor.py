@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import random
+import time
 from abc import ABC, abstractmethod
 from typing import Literal, Optional
 from uuid import UUID
 
+from app.core.config import settings
 from app.services.ai.extraction_contracts import (
     DocumentExtractionResult,
     ExtractionStatus,
@@ -61,4 +64,45 @@ class DocumentExtractorService(DocumentExtractorInterface):
             )
 
         extractor = self._extractors[normalized]
-        return extractor.extract(upload_id=upload_id, filename=filename, body=body)
+
+        # Read retry configuration at extraction time (allows test overrides)
+        max_retries = settings.EXTRACTION_MAX_RETRIES
+        base_seconds = settings.EXTRACTION_RETRY_BASE_SECONDS
+        max_seconds = settings.EXTRACTION_RETRY_MAX_SECONDS
+        jitter_seconds = settings.EXTRACTION_RETRY_JITTER_SECONDS
+
+        # Attempt extraction with bounded retries for transient failures only.
+        # Retryable failures (status="error" with retryable=True) are retried
+        # with exponential backoff. Permanent failures (corrupted, unsupported,
+        # empty, timeout) and non-retryable errors are returned immediately.
+        last_result: DocumentExtractionResult | None = None
+        for attempt in range(max_retries + 1):
+            result = extractor.extract(upload_id=upload_id, filename=filename, body=body)
+            last_result = result
+
+            # Permanent or terminal statuses: do not retry.
+            if result.status in ("success", "empty", "corrupted", "unsupported", "timeout"):
+                return result
+
+            # status="error": retry only if marked retryable.
+            if result.status == "error" and result.retryable:
+                if attempt < max_retries:
+                    jitter = random.uniform(0, jitter_seconds)
+                    delay = min(base_seconds * (2 ** attempt) + jitter, max_seconds)
+                    time.sleep(delay)
+                    continue
+                # Exhausted retries: return the last error result as permanent.
+                result.retryable = False
+                return result
+
+            # Non-retryable error: do not retry.
+            return result
+
+        # Should not reach here, but return last result as a safety net.
+        return last_result if last_result is not None else DocumentExtractionResult(
+            upload_id=upload_id,
+            filename=filename,
+            content_type=content_type,
+            status="error",
+            errors=["Extraction failed after retries were exhausted"],
+        )

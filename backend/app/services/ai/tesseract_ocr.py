@@ -8,7 +8,13 @@ from uuid import UUID
 import pytesseract
 from PIL import Image, UnidentifiedImageError
 
-from app.services.ai.ocr_contracts import OcrResult, OcrWord
+from app.core.config import settings
+from app.services.ai.image_preprocessing import (
+    PreprocessingMetadata,
+    map_bbox_to_original,
+    preprocess_image,
+)
+from app.services.ai.ocr_contracts import OcrResult, OcrWord, PreprocessingInfo
 from app.services.ai.ocr_interface import OcrServiceInterface
 
 logger = logging.getLogger(__name__)
@@ -18,7 +24,7 @@ MAX_IMAGE_DIMENSION = 2000  # pixels, max width or height
 OCR_TIMEOUT_SECONDS = 30
 LOW_CONFIDENCE_THRESHOLD = 40  # below this, warn about low confidence
 
-# Tesseract returns -1 for words it cannot assign a confidence to
+# Tesseract returns -1 for words it cannot assign confidence to
 INVALID_CONFIDENCE = -1
 
 
@@ -57,20 +63,53 @@ class TesseractOcrService(OcrServiceInterface):
                 error=f"Unable to open image: {exc}",
             )
 
+        # Always preserve the original image as a fallback.
+        original_image = image.copy()
+
+        # Apply conservative image preprocessing to a working copy.
+        # If preprocessing fails at any point, fall back to the original image.
+        preprocessing_metadata = None
         try:
-            image = self._normalize_image(image)
-        except Exception as exc:
-            return OcrResult(
-                success=False,
-                error=f"Image normalization failed: {exc}",
+            preprocessing_metadata = preprocess_image(
+                image,
+                enabled=settings.OCR_PREPROCESSING_ENABLED,
+                grayscale=settings.OCR_PREPROCESS_GRAYSCALE,
+                contrast=settings.OCR_PREPROCESS_CONTRAST,
+                noise_reduction=settings.OCR_PREPROCESS_NOISE_REDUCTION,
+                deskew=settings.OCR_PREPROCESS_DESKEW,
+                threshold=settings.OCR_PREPROCESS_THRESHOLD,
+                max_skew_angle=settings.OCR_PREPROCESS_MAX_SKEW_ANGLE,
+                skew_step=settings.OCR_PREPROCESS_SKEW_STEP,
+                contrast_cutoff=settings.OCR_PREPROCESS_CONTRAST_CUTOFF,
+                noise_filter_size=settings.OCR_PREPROCESS_NOISE_FILTER_SIZE,
+            )
+            working_image, prep_meta = preprocessing_metadata
+        except Exception:
+            logger.debug("Image preprocessing failed, falling back to original", exc_info=True)
+            working_image = original_image
+            prep_meta = None
+
+        # Convert preprocessing metadata to Pydantic model for the result
+        preprocessing_info = None
+        if prep_meta is not None:
+            preprocessing_info = PreprocessingInfo(
+                applied=prep_meta.applied,
+                steps=prep_meta.steps,
+                original_size=list(prep_meta.original_size) if prep_meta.original_size else None,
+                preprocessed_size=list(prep_meta.preprocessed_size) if prep_meta.preprocessed_size else None,
+                scale_factor=prep_meta.scale_factor,
+                rotation_angle=prep_meta.rotation_angle,
+                offset_x=prep_meta.offset_x,
+                offset_y=prep_meta.offset_y,
             )
 
         try:
-            text = pytesseract.image_to_string(image, timeout=OCR_TIMEOUT_SECONDS)
+            text = pytesseract.image_to_string(working_image, timeout=OCR_TIMEOUT_SECONDS)
         except Exception as exc:
             return OcrResult(
                 success=False,
                 error=f"OCR recognition failed: {exc}",
+                preprocessing=preprocessing_info,
             )
 
         # Get word-level data via image_to_data
@@ -79,7 +118,7 @@ class TesseractOcrService(OcrServiceInterface):
 
         try:
             data = pytesseract.image_to_data(
-                image, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS
+                working_image, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS
             )
             confidences: list[float] = []
             for i in range(len(data.get("text", []))):
@@ -118,23 +157,36 @@ class TesseractOcrService(OcrServiceInterface):
                 f"OCR confidence below threshold ({average_confidence:.1f} < {LOW_CONFIDENCE_THRESHOLD})"
             )
 
+        # Remap word bounding boxes from preprocessed image coordinates
+        # back to original-image coordinates for evidence traceability.
+        remapped_words: list[OcrWord] = []
+        for word in words:
+            original_bbox = map_bbox_to_original(
+                {
+                    "left": word.left,
+                    "top": word.top,
+                    "width": word.width,
+                    "height": word.height,
+                },
+                prep_meta if prep_meta is not None else PreprocessingMetadata(),
+            )
+            remapped_words.append(
+                OcrWord(
+                    id=word.id,
+                    text=word.text,
+                    confidence=word.confidence,
+                    left=original_bbox["left"],
+                    top=original_bbox["top"],
+                    width=original_bbox["width"],
+                    height=original_bbox["height"],
+                )
+            )
+
         return OcrResult(
             success=True,
             text=text.strip(),
             confidence=average_confidence,
             warnings=warnings,
-            words=words,
+            words=remapped_words,
+            preprocessing=preprocessing_info,
         )
-
-    def _normalize_image(self, image: Image.Image) -> Image.Image:
-        """Convert to RGB and downscale if too large, returning a new image."""
-        if image.mode not in ("RGB", "L"):
-            image = image.convert("RGB")
-
-        width, height = image.size
-        if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
-            scale = min(MAX_IMAGE_DIMENSION / width, MAX_IMAGE_DIMENSION / height)
-            new_size = (int(width * scale), int(height * scale))
-            image = image.resize(new_size, Image.Resampling.LANCZOS)
-
-        return image
