@@ -2430,5 +2430,181 @@ class TestTimeoutRetryPolicy(unittest.TestCase):
             settings.EXTRACTION_RETRY_JITTER_SECONDS = original_jitter
 
 
+# ============================================================================
+# Phase 4: Multilingual OCR & Language-Aware Transcription Tests
+# ============================================================================
+
+
+class TestOcrLanguageConfiguration(unittest.TestCase):
+    """Tests for OCR language configuration and multilingual support."""
+
+    def setUp(self):
+        self.upload_id = uuid4()
+
+    def test_ocr_languages_setting_default(self):
+        """Default OCR languages setting is 'eng'."""
+        self.assertEqual(settings.OCR_LANGUAGES, "eng")
+
+    def test_ocr_language_fallback_setting(self):
+        """OCR language fallback setting defaults to 'eng'."""
+        self.assertEqual(settings.OCR_LANGUAGE_FALLBACK, "eng")
+
+    def test_ocr_result_language_fields(self):
+        """OcrResult has language tracking fields."""
+        result = OcrResult(
+            success=True,
+            text="test",
+            confidence=90.0,
+            languages_requested="eng",
+            languages_used="eng",
+            languages_available="eng,osd",
+        )
+        self.assertEqual(result.languages_requested, "eng")
+        self.assertEqual(result.languages_used, "eng")
+        self.assertEqual(result.languages_available, "eng,osd")
+
+    def test_ocr_word_language_field(self):
+        """OcrWord has optional language field."""
+        word = OcrWord(
+            text="नमस्ते",
+            confidence=85.0,
+            left=10,
+            top=20,
+            width=30,
+            height=40,
+            language="hin",
+        )
+        self.assertEqual(word.language, "hin")
+
+    def test_ocr_word_language_none(self):
+        """OcrWord language defaults to None when not detected."""
+        word = OcrWord(
+            text="hello",
+            confidence=90.0,
+            left=0,
+            top=0,
+            width=10,
+            height=10,
+        )
+        self.assertIsNone(word.language)
+
+    def test_unavailable_language_warning(self):
+        """Unavailable OCR language produces a clear warning."""
+        from app.services.ai.tesseract_ocr import TesseractOcrService
+
+        service = TesseractOcrService()
+        if not service._available:
+            self.skipTest("Tesseract not available in test environment")
+        # Create a simple valid image
+        img = Image.new("RGB", (100, 100), (255, 255, 255))
+        img_bytes = io.BytesIO()
+        img.save(img_bytes, format="PNG")
+        # Request Hindi which is not installed (only eng, osd available)
+        result = service.ocr_image(
+            image_bytes=img_bytes.getvalue(),
+            languages="hin",
+        )
+        # OCR succeeds with English fallback, but warning about Hindi is emitted
+        self.assertTrue(result.success)
+        self.assertTrue(
+            any("hin" in w and "not installed" in w for w in result.warnings),
+            f"Expected warning about unavailable Hindi language, got: {result.warnings}",
+        )
+        self.assertIn("hin", result.languages_requested)
+        # The language actually used should be English (fallback)
+        self.assertIn("eng", result.languages_used)
+
+    def test_available_language_used(self):
+        """Available OCR language is used without warning."""
+        from app.services.ai.tesseract_ocr import TesseractOcrService
+
+        service = TesseractOcrService()
+        if not service._available:
+            self.skipTest("Tesseract not available in test environment")
+        # Create a simple valid image
+        img = Image.new("RGB", (100, 100), (255, 255, 255))
+        img_bytes = io.BytesIO()
+        img.save(img_bytes, format="PNG")
+        # English should be available (eng is installed)
+        result = service.ocr_image(
+            image_bytes=img_bytes.getvalue(),
+            languages="eng",
+        )
+        self.assertTrue(result.success)
+        self.assertIn("eng", result.languages_used)
+
+    def test_source_reference_preservation_with_language(self):
+        """PageExtraction source references preserved with OCR language info."""
+        page = PageExtraction(
+            page_number=1,
+            text="नमस्ते",
+            source_reference=f"upload:{self.upload_id}#page:1",
+            ocr_applied=True,
+            ocr_words=[
+                OcrWord(
+                    text="नमस्ते",
+                    confidence=90.0,
+                    left=10,
+                    top=20,
+                    width=30,
+                    height=40,
+                    language="hin",
+                )
+            ],
+        )
+        self.assertEqual(page.source_reference, f"upload:{self.upload_id}#page:1")
+        self.assertTrue(page.ocr_applied)
+        self.assertEqual(len(page.ocr_words), 1)
+        self.assertEqual(page.ocr_words[0].language, "hin")
+        self.assertEqual(page.ocr_words[0].text, "नमस्ते")
+
+
+class TestOcrUnicodeExtraction(unittest.TestCase):
+    """Tests for Unicode text extraction in OCR."""
+
+    def setUp(self):
+        self.upload_id = uuid4()
+
+    def test_hindi_unicode_text_preserved(self):
+        """Hindi Unicode text is preserved in OcrWord text field."""
+        hindi_text = "रोगी का नाम: राम शर्मा"
+        word = OcrWord(
+            text="राम",
+            confidence=88.0,
+            left=5,
+            top=10,
+            width=20,
+            height=30,
+            language="hin",
+        )
+        self.assertEqual(word.text, "राम")
+        self.assertEqual(word.language, "hin")
+        # Verify Unicode code points are preserved (Devanagari "राम" = 3 code points: र + ा + म)
+        self.assertEqual(len(word.text), 3)
+        self.assertEqual(ord(word.text[0]), 0x0930)  # र (RA)
+        self.assertEqual(ord(word.text[1]), 0x093E)  # ा (AA vowel sign)
+        self.assertEqual(ord(word.text[2]), 0x092E)  # म (MA)
+
+    def test_mixed_english_hindi_text(self):
+        """Mixed English-Hindi text is handled correctly."""
+        mixed_text = "Patient दवा: Paracetamol 500 mg"
+        words = [
+            OcrWord(text="Patient", confidence=90.0, left=0, top=0, width=30, height=20, language="eng"),
+            OcrWord(text="दवा:", confidence=85.0, left=35, top=0, width=25, height=20, language="hin"),
+            OcrWord(text="Paracetamol", confidence=92.0, left=65, top=0, width=50, height=20, language="eng"),
+            OcrWord(text="500", confidence=95.0, left=120, top=0, width=20, height=20, language="eng"),
+            OcrWord(text="mg", confidence=95.0, left=145, top=0, width=15, height=20, language="eng"),
+        ]
+        self.assertEqual(len(words), 5)
+        eng_words = [w for w in words if w.language == "eng"]
+        hin_words = [w for w in words if w.language == "hin"]
+        self.assertEqual(len(eng_words), 4)
+        self.assertEqual(len(hin_words), 1)
+
+
+# ============================================================================
+# Phase 4 Transcription Language-Aware Tests (in test_audio_transcription.py)
+# ============================================================================
+
 if __name__ == "__main__":
     unittest.main()

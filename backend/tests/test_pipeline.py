@@ -274,6 +274,7 @@ def _make_mock_transcription_service(
         filename: str,
         content_type: str,
         body: bytes,
+        language: str | None = None,
     ) -> TranscriptionResult:
         if upload_results and upload_id in upload_results:
             return upload_results[upload_id]
@@ -284,6 +285,7 @@ def _make_mock_transcription_service(
             status="success",
             text="Transcribed audio text",
             language="en",
+            requested_language=language,
             segments=[],
             duration_seconds=10.0,
             confidence=95.0,

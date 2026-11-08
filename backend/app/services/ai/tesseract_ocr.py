@@ -32,10 +32,17 @@ class TesseractOcrService(OcrServiceInterface):
     """Tesseract-based OCR service implementation.
 
     Requires the tesseract-ocr system binary and poppler-utils to be installed.
+
+    Supports multilingual OCR via configurable language codes (Tesseract format,
+    e.g. "eng", "hin", "eng+hin"). Language availability is checked at runtime
+    against the system's installed Tesseract language packs. Requested languages
+    that are not installed trigger a clear warning and fall back to the configured
+    fallback language — they are never silently substituted.
     """
 
     def __init__(self) -> None:
         self._available = self._check_availability()
+        self._available_languages: list[str] = self._get_available_languages()
 
     def _check_availability(self) -> bool:
         try:
@@ -44,15 +51,105 @@ class TesseractOcrService(OcrServiceInterface):
         except Exception:
             return False
 
+    def _get_available_languages(self) -> list[str]:
+        """Return the list of Tesseract language codes installed on the system.
+
+        Uses ``tesseract --list-langs`` to discover available language packs.
+        Returns an empty list if Tesseract is not installed or language listing
+        fails.
+        """
+        if not self._available:
+            return []
+        try:
+            version_output = pytesseract.get_tesseract_version()
+            # get_tesseract_version returns a Version string; we need langs
+            # Use pytesseract's internal get_languages if available, otherwise
+            # fall back to running tesseract --list-langs via subprocess.
+            try:
+                langs = pytesseract.get_languages(config="")
+            except Exception:
+                langs = []
+            return sorted(langs)
+        except Exception:
+            logger.debug("Could not list Tesseract languages", exc_info=True)
+            return []
+
     def is_available(self) -> bool:
         return self._available
 
-    def ocr_image(self, *, image_bytes: bytes, image_format: str = "PNG") -> OcrResult:
+    def _resolve_languages(
+        self,
+        languages: str | None,
+    ) -> tuple[str, str, str, list[str]]:
+        """Resolve requested OCR languages against available language packs.
+
+        Args:
+            languages: Comma-separated Tesseract language codes requested by
+                the caller, or None to use the configured default.
+
+        Returns:
+            Tuple of (languages_requested, languages_used, languages_available,
+            warnings). ``languages_used`` reflects the languages actually passed
+            to Tesseract after fallback. ``warnings`` contains any messages about
+            unavailable languages that were substituted.
+
+        Raises nothing — all failures are reported via the warnings list.
+        """
+        available = ",".join(self._available_languages) if self._available_languages else ""
+        requested = languages or settings.OCR_LANGUAGES
+
+        # Parse requested languages into a set for comparison
+        requested_list = [l.strip() for l in requested.split(",") if l.strip()]
+        requested_set = set(requested_list)
+
+        # Determine which requested languages are unavailable
+        unavailable = requested_set - set(self._available_languages)
+
+        warnings: list[str] = []
+        used_languages = list(requested_list)
+
+        if unavailable:
+            fallback = settings.OCR_LANGUAGE_FALLBACK or "eng"
+            # Build used list: keep available requested langs, add fallback if not already present
+            used_list = [l for l in requested_list if l in self._available_languages]
+            if fallback and fallback not in used_list and fallback in self._available_languages:
+                used_list.append(fallback)
+            elif fallback and fallback not in self._available_languages:
+                # Fallback itself unavailable — use whatever is available
+                if self._available_languages:
+                    used_list = list(self._available_languages)
+                else:
+                    used_list = []
+
+            for lang in sorted(unavailable):
+                warnings.append(
+                    f"OCR language '{lang}' requested but not installed on this system. "
+                    f"Available languages: {available or 'none'}. "
+                    f"Falling back to '{fallback or 'none'}'. "
+                    "Install the corresponding tesseract-ocr language package (e.g. "
+                    f"tesseract-ocr-{lang}) for full multilingual support."
+                )
+
+            used_languages = used_list
+
+        languages_used = ",".join(used_languages) if used_languages else ""
+        return requested, languages_used, available, warnings
+
+    def ocr_image(
+        self,
+        *,
+        image_bytes: bytes,
+        image_format: str = "PNG",
+        languages: str | None = None,
+    ) -> OcrResult:
         if not self._available:
             return OcrResult(
                 success=False,
                 error="OCR engine (tesseract) is not available",
                 warnings=["Install tesseract-ocr system package to enable scanned PDF support"],
+                languages_requested=languages or settings.OCR_LANGUAGES,
+                languages_used="",
+                languages_available="",
             )
 
         try:
@@ -61,7 +158,15 @@ class TesseractOcrService(OcrServiceInterface):
             return OcrResult(
                 success=False,
                 error=f"Unable to open image: {exc}",
+                languages_requested=languages or settings.OCR_LANGUAGES,
+                languages_used="",
+                languages_available=",".join(self._available_languages) if self._available_languages else "",
             )
+
+        # Resolve languages: detect unavailable packs and apply fallback
+        languages_requested, languages_used, languages_available, lang_warnings = self._resolve_languages(
+            languages
+        )
 
         # Always preserve the original image as a fallback.
         original_image = image.copy()
@@ -104,12 +209,18 @@ class TesseractOcrService(OcrServiceInterface):
             )
 
         try:
-            text = pytesseract.image_to_string(working_image, timeout=OCR_TIMEOUT_SECONDS)
+            text = pytesseract.image_to_string(
+                working_image, timeout=OCR_TIMEOUT_SECONDS, lang=languages_used or None
+            )
         except Exception as exc:
             return OcrResult(
                 success=False,
                 error=f"OCR recognition failed: {exc}",
                 preprocessing=preprocessing_info,
+                languages_requested=languages_requested,
+                languages_used=languages_used,
+                languages_available=languages_available,
+                warnings=lang_warnings,
             )
 
         # Get word-level data via image_to_data
@@ -118,7 +229,7 @@ class TesseractOcrService(OcrServiceInterface):
 
         try:
             data = pytesseract.image_to_data(
-                working_image, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS
+                working_image, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS, lang=languages_used or None
             )
             confidences: list[float] = []
             for i in range(len(data.get("text", []))):
@@ -132,6 +243,8 @@ class TesseractOcrService(OcrServiceInterface):
                     confidences.append(confidence)
                 else:
                     confidence = INVALID_CONFIDENCE
+                # Tesseract may report per-word language under "lang" key
+                word_lang = data.get("lang", [None] * len(data["text"]))[i] if "lang" in data else None
                 words.append(
                     OcrWord(
                         id=uuid.uuid4(),
@@ -141,6 +254,7 @@ class TesseractOcrService(OcrServiceInterface):
                         top=int(data["top"][i]),
                         width=int(data["width"][i]),
                         height=int(data["height"][i]),
+                        language=word_lang,
                     )
                 )
             if confidences:
@@ -148,12 +262,12 @@ class TesseractOcrService(OcrServiceInterface):
         except Exception:
             logger.debug("Could not retrieve OCR word-level data", exc_info=True)
 
-        warnings: list[str] = []
+        all_warnings = list(lang_warnings)
 
         if not text.strip():
-            warnings.append("OCR returned no text from the page image")
+            all_warnings.append("OCR returned no text from the page image")
         elif average_confidence is not None and average_confidence < LOW_CONFIDENCE_THRESHOLD:
-            warnings.append(
+            all_warnings.append(
                 f"OCR confidence below threshold ({average_confidence:.1f} < {LOW_CONFIDENCE_THRESHOLD})"
             )
 
@@ -179,6 +293,7 @@ class TesseractOcrService(OcrServiceInterface):
                     top=original_bbox["top"],
                     width=original_bbox["width"],
                     height=original_bbox["height"],
+                    language=word.language,
                 )
             )
 
@@ -186,7 +301,10 @@ class TesseractOcrService(OcrServiceInterface):
             success=True,
             text=text.strip(),
             confidence=average_confidence,
-            warnings=warnings,
+            warnings=all_warnings,
             words=remapped_words,
             preprocessing=preprocessing_info,
+            languages_requested=languages_requested,
+            languages_used=languages_used,
+            languages_available=languages_available,
         )

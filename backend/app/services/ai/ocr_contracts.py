@@ -19,6 +19,10 @@ class OcrWord(BaseModel):
     preprocessed image as seen by the OCR engine. If image preprocessing
     changed dimensions (e.g. deskew), use ``preprocessing_metadata`` in
     ``OcrResult`` to map boxes back to the original image.
+
+    ``language`` is the Tesseract-detected language code for this word,
+    when available. Tesseract reports per-word language in its internal
+    data structures; this field preserves that information when present.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -31,6 +35,9 @@ class OcrWord(BaseModel):
     top: int = Field(..., ge=0, description="Top edge of bounding box (pixels)")
     width: int = Field(..., ge=0, description="Width of bounding box (pixels)")
     height: int = Field(..., ge=0, description="Height of bounding box (pixels)")
+    language: str | None = Field(
+        default=None, description="Tesseract-detected language code for this word (e.g. 'eng', 'hin')"
+    )
 
 
 class PreprocessingInfo(BaseModel):
@@ -60,6 +67,13 @@ class OcrResult(BaseModel):
 
     Fields are designed to keep OCR-derived content identifiable and
     distinguishable from natively extractable text.
+
+    Language tracking distinguishes between the languages requested by the
+    caller, the languages actually used by Tesseract, and the languages
+    available on the system. This is critical for multilingual clinical
+    documents (e.g., English + Hindi in Indian hospitals) where an
+    unavailable language pack must be reported rather than silently falling
+    back to English.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -81,4 +95,13 @@ class OcrResult(BaseModel):
     preprocessing: PreprocessingInfo | None = Field(
         default=None,
         description="Metadata about image preprocessing transformations applied",
+    )
+    languages_requested: str = Field(
+        default="", description="OCR languages requested by the caller (comma-separated Tesseract codes, e.g. 'eng,hin')"
+    )
+    languages_used: str = Field(
+        default="", description="OCR languages actually passed to Tesseract (may differ from requested if fallback occurred)"
+    )
+    languages_available: str = Field(
+        default="", description="OCR languages installed on the system (comma-separated)"
     )

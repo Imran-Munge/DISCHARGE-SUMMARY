@@ -15,6 +15,7 @@ from app.services.ai.transcription_contracts import (
     TranscriptionSegment,
 )
 from app.services.ai.transcription_service import TranscriptionService
+from app.core.config import settings
 
 UPLOAD_ID = uuid4()
 
@@ -295,6 +296,192 @@ class TestTranscriptionContracts(unittest.TestCase):
         """Test that segment end_time must be >= start_time."""
         with self.assertRaises(ValueError):
             TranscriptionSegment(start_time=5.0, end_time=2.0, text="bad segment")
+
+
+# ============================================================================
+# Phase 4: Language-Aware Transcription Tests
+# ============================================================================
+
+
+class TestTranscriptionLanguageHint(unittest.TestCase):
+    """Tests for language hint propagation in transcription."""
+
+    def test_transcription_result_language_fields(self):
+        """TranscriptionResult has language tracking fields."""
+        result = TranscriptionResult(
+            upload_id=UPLOAD_ID,
+            filename="test.wav",
+            content_type="audio/wav",
+            status="success",
+            text="नमस्ते",
+            language="hin",
+            requested_language="hi",
+            provider_language="hi",
+            provider="mock",
+        )
+        self.assertEqual(result.language, "hin")
+        self.assertEqual(result.requested_language, "hi")
+        self.assertEqual(result.provider_language, "hi")
+
+    def test_transcription_result_default_language_fields(self):
+        """TranscriptionResult language fields default to None."""
+        result = TranscriptionResult(
+            upload_id=UPLOAD_ID,
+            filename="test.wav",
+            content_type="audio/wav",
+            status="success",
+            text="Hello",
+            provider="mock",
+        )
+        self.assertIsNone(result.language)
+        self.assertIsNone(result.requested_language)
+        self.assertIsNone(result.provider_language)
+
+    def test_uncertain_terms_field(self):
+        """TranscriptionResult has uncertain_terms field."""
+        result = TranscriptionResult(
+            upload_id=UPLOAD_ID,
+            filename="test.wav",
+            content_type="audio/wav",
+            status="success",
+            text="Take 500 mg of medicine",
+            language="en",
+            provider="mock",
+            uncertain_terms=["500 mg (unclear_dosage)"],
+        )
+        self.assertEqual(len(result.uncertain_terms), 1)
+        self.assertIn("500 mg", result.uncertain_terms[0])
+
+    def test_mock_provider_accepts_language_hint(self):
+        """Mock transcription provider accepts and stores language hint."""
+        from app.services.ai.mock_transcription_provider import MockTranscriptionProvider
+
+        provider = MockTranscriptionProvider(transcript_text="नमस्ते डॉक्टर")
+        result = provider.transcribe(
+            audio_bytes=b"fake audio",
+            content_type="audio/wav",
+            language="hi",
+        )
+        self.assertEqual(result.requested_language, "hi")
+        self.assertEqual(provider.last_language, "hi")
+
+    def test_unsupported_language_warning(self):
+        """Unsupported language hint produces a warning."""
+        from app.services.ai.transcription_service import TranscriptionService
+
+        class NoOpProvider(AudioTranscriptionProvider):
+            def transcribe(self, audio_bytes: bytes, content_type: str, language: str | None = None) -> ProviderTranscriptionResult:
+                return ProviderTranscriptionResult(
+                    text="test",
+                    language="en",
+                    provider="test",
+                )
+
+        service = TranscriptionService(provider=NoOpProvider())
+        # Set allowed languages to only "en"
+        original_allowed = settings.TRANSCRIPTION_ALLOWED_LANGUAGES
+        settings.TRANSCRIPTION_ALLOWED_LANGUAGES = "en"
+        try:
+            result = service.transcribe(
+                upload_id=UPLOAD_ID,
+                filename="test.wav",
+                content_type="audio/wav",
+                body=b"fake audio",
+                language="hi",
+            )
+            # Should still succeed but with warning about unsupported language
+            self.assertTrue(
+                any("hi" in w and "not in allowed list" in w for w in result.warnings),
+                f"Expected warning about unsupported language, got: {result.warnings}",
+            )
+        finally:
+            settings.TRANSCRIPTION_ALLOWED_LANGUAGES = original_allowed
+
+    def test_language_hint_propagated_to_provider(self):
+        """Language hint is passed from service to provider."""
+        from app.services.ai.transcription_service import TranscriptionService
+
+        captured_language = []
+
+        class CapturingProvider(AudioTranscriptionProvider):
+            def transcribe(self, audio_bytes: bytes, content_type: str, language: str | None = None) -> ProviderTranscriptionResult:
+                captured_language.append(language)
+                return ProviderTranscriptionResult(
+                    text="test",
+                    language="en",
+                    requested_language=language,
+                    provider_language="en",
+                    provider="test",
+                )
+
+        service = TranscriptionService(provider=CapturingProvider())
+        service.transcribe(
+            upload_id=UPLOAD_ID,
+            filename="test.wav",
+            content_type="audio/wav",
+            body=b"fake audio",
+            language="hi",
+        )
+        self.assertEqual(captured_language, ["hi"])
+
+    def test_uncertain_medication_terms_flagged(self):
+        """Uncertain medication names and dosages are flagged."""
+        from app.services.ai.transcription_service import TranscriptionService
+
+        class UncertainProvider(AudioTranscriptionProvider):
+            def transcribe(self, audio_bytes: bytes, content_type: str, language: str | None = None) -> ProviderTranscriptionResult:
+                return ProviderTranscriptionResult(
+                    text="Take 500 mg of medicine",
+                    language="en",
+                    provider="test",
+                    segments=[
+                        TranscriptionSegment(
+                            start_time=0.0,
+                            end_time=5.0,
+                            text="Take 500 mg",
+                            confidence=45.0,
+                            uncertain=True,
+                            uncertainty_reason="unclear_dosage",
+                        ),
+                        TranscriptionSegment(
+                            start_time=5.0,
+                            end_time=10.0,
+                            text="of medicine",
+                            confidence=95.0,
+                        ),
+                    ],
+                    uncertain_terms=["500 mg (unclear_dosage)"],
+                )
+
+        service = TranscriptionService(provider=UncertainProvider())
+        result = service.transcribe(
+            upload_id=UPLOAD_ID,
+            filename="test.wav",
+            content_type="audio/wav",
+            body=b"fake audio",
+        )
+        self.assertEqual(result.status, "success")
+        self.assertEqual(len(result.uncertain_terms), 1)
+        self.assertIn("500 mg", result.uncertain_terms[0])
+        # Uncertain segment should be flagged
+        uncertain_segments = [s for s in result.segments if s.uncertain]
+        self.assertEqual(len(uncertain_segments), 1)
+        self.assertEqual(uncertain_segments[0].uncertainty_reason, "unclear_dosage")
+
+    def test_source_reference_preserved(self):
+        """Transcription result preserves upload source reference."""
+        result = TranscriptionResult(
+            upload_id=UPLOAD_ID,
+            filename="consultation.wav",
+            content_type="audio/wav",
+            status="success",
+            text="Patient consultation audio",
+            language="en",
+            requested_language="en",
+            provider="mock",
+        )
+        self.assertEqual(result.upload_id, UPLOAD_ID)
+        self.assertEqual(result.filename, "consultation.wav")
 
 
 if __name__ == "__main__":

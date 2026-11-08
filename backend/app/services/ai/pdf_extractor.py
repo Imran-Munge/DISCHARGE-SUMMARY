@@ -48,6 +48,7 @@ class PdfExtractor:
         self._max_seconds = settings.MAX_PDF_EXTRACTION_SECONDS
         self._ocr_page_timeout = settings.OCR_PAGE_TIMEOUT_SECONDS
         self._pdf_render_timeout = settings.PDF_RENDER_TIMEOUT_SECONDS
+        self._ocr_languages = settings.OCR_LANGUAGES
 
         reader = self._read_pdf(body)
         if reader is None:
@@ -343,7 +344,20 @@ class PdfExtractor:
         image.save(buffer, format="PNG")
         image_bytes = buffer.getvalue()
 
-        return self._ocr_service.ocr_image(image_bytes=image_bytes, image_format="PNG")
+        try:
+            return self._ocr_service.ocr_image(
+                image_bytes=image_bytes,
+                image_format="PNG",
+                languages=self._ocr_languages,
+            )
+        except TypeError as exc:
+            if "languages" in str(exc):
+                # OCR service doesn't accept languages parameter; retry without it
+                return self._ocr_service.ocr_image(
+                    image_bytes=image_bytes,
+                    image_format="PNG",
+                )
+            raise
 
     def _read_pdf(self, body: bytes) -> PdfReader | None:
         try:

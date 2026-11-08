@@ -119,6 +119,15 @@ class Settings(BaseSettings):
     OCR_PREPROCESS_CONTRAST_CUTOFF: float = 1.0
     OCR_PREPROCESS_NOISE_FILTER_SIZE: int = 3
 
+    # OCR language configuration (Tesseract language codes, comma-separated)
+    # Default: English only. Add "hin" for Hindi when tesseract-ocr-hin is installed.
+    OCR_LANGUAGES: str = "eng"
+    OCR_LANGUAGE_FALLBACK: str = "eng"
+
+    # Transcription language configuration
+    TRANSCRIPTION_LANGUAGE: str = "en"
+    TRANSCRIPTION_ALLOWED_LANGUAGES: str = "en,hi"
+
     @model_validator(mode="after")
     def _validate_ai_provider_credentials(self: Self) -> Self:
         """Validate AI provider credentials in production.

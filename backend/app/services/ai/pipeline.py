@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.services.ai.contracts import EncounterContext, EvidenceSourceInfo, GenerationResult
 from app.services.ai.document_extractor import DocumentExtractorService
 from app.services.ai.extraction_contracts import DocumentExtractionResult
@@ -386,6 +387,7 @@ class PipelineOrchestrator:
                         filename=artifact.filename,
                         content_type=artifact.content_type,
                         body=audio_body,
+                        language=settings.TRANSCRIPTION_LANGUAGE,
                     )
                     if transcription.status != "success" or not transcription.text.strip():
                         result.warnings.extend(transcription.errors or transcription.warnings or [
