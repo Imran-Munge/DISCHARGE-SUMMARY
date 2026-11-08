@@ -84,3 +84,4 @@ websockets==17.4
 # AI provider SDK and backend test runner
 google-genai>=1.0.0
 pytest>=8.0.0,<9.0.0
+reportlab>=4.2,<5
