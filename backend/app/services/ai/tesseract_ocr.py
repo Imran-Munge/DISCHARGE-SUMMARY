@@ -7,7 +7,7 @@ from uuid import UUID
 import pytesseract
 from PIL import Image, UnidentifiedImageError
 
-from app.services.ai.ocr_contracts import OcrResult
+from app.services.ai.ocr_contracts import OcrResult, OcrWord
 from app.services.ai.ocr_interface import OcrServiceInterface
 
 logger = logging.getLogger(__name__)
@@ -16,6 +16,9 @@ logger = logging.getLogger(__name__)
 MAX_IMAGE_DIMENSION = 2000  # pixels, max width or height
 OCR_TIMEOUT_SECONDS = 30
 LOW_CONFIDENCE_THRESHOLD = 40  # below this, warn about low confidence
+
+# Tesseract returns -1 for words it cannot assign a confidence to
+INVALID_CONFIDENCE = -1
 
 
 class TesseractOcrService(OcrServiceInterface):
@@ -69,19 +72,56 @@ class TesseractOcrService(OcrServiceInterface):
                 error=f"OCR recognition failed: {exc}",
             )
 
-        confidence = self._get_confidence(image)
+        # Get word-level data via image_to_data
+        words: list[OcrWord] = []
+        average_confidence: float | None = None
+
+        try:
+            data = pytesseract.image_to_data(
+                image, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS
+            )
+            confidences: list[float] = []
+            for i in range(len(data.get("text", []))):
+                word_text = (data["text"][i] or "").strip()
+                if not word_text:
+                    continue
+                raw_conf = data["conf"][i]
+                # Tesseract returns -1 for words it cannot assign confidence to
+                if isinstance(raw_conf, (int, float)) and raw_conf > INVALID_CONFIDENCE:
+                    confidence = float(raw_conf)
+                    confidences.append(confidence)
+                else:
+                    confidence = INVALID_CONFIDENCE
+                words.append(
+                    OcrWord(
+                        text=word_text,
+                        confidence=confidence,
+                        left=int(data["left"][i]),
+                        top=int(data["top"][i]),
+                        width=int(data["width"][i]),
+                        height=int(data["height"][i]),
+                    )
+                )
+            if confidences:
+                average_confidence = sum(confidences) / len(confidences)
+        except Exception:
+            logger.debug("Could not retrieve OCR word-level data", exc_info=True)
+
         warnings: list[str] = []
 
         if not text.strip():
             warnings.append("OCR returned no text from the page image")
-        elif confidence is not None and confidence < LOW_CONFIDENCE_THRESHOLD:
-            warnings.append(f"OCR confidence below threshold ({confidence:.1f} < {LOW_CONFIDENCE_THRESHOLD})")
+        elif average_confidence is not None and average_confidence < LOW_CONFIDENCE_THRESHOLD:
+            warnings.append(
+                f"OCR confidence below threshold ({average_confidence:.1f} < {LOW_CONFIDENCE_THRESHOLD})"
+            )
 
         return OcrResult(
             success=True,
             text=text.strip(),
-            confidence=confidence,
+            confidence=average_confidence,
             warnings=warnings,
+            words=words,
         )
 
     def _normalize_image(self, image: Image.Image) -> Image.Image:
@@ -96,14 +136,3 @@ class TesseractOcrService(OcrServiceInterface):
             image = image.resize(new_size, Image.Resampling.LANCZOS)
 
         return image
-
-    def _get_confidence(self, image: Image.Image) -> float | None:
-        """Attempt to get average OCR confidence via image_to_data."""
-        try:
-            data = pytesseract.image_to_data(image, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS)
-            confidences = [c for c in data.get("conf", []) if isinstance(c, (int, float)) and c > 0]
-            if confidences:
-                return sum(confidences) / len(confidences)
-        except Exception:
-            logger.debug("Could not retrieve OCR confidence data", exc_info=True)
-        return None

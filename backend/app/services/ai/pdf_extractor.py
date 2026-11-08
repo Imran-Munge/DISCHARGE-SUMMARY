@@ -13,7 +13,7 @@ from app.services.ai.extraction_contracts import (
     ExtractionStatus,
     PageExtraction,
 )
-from app.services.ai.ocr_contracts import OcrResult
+from app.services.ai.ocr_contracts import OcrResult, OcrWord
 from app.services.ai.ocr_interface import OcrServiceInterface
 
 # Resource limits for OCR processing
@@ -93,6 +93,7 @@ class PdfExtractor:
                             text=ocr_result.text,
                             source_reference=source_reference,
                             ocr_applied=True,
+                            ocr_words=ocr_result.words,
                         )
                     )
                     if ocr_result.text:

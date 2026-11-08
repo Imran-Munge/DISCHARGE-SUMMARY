@@ -3,6 +3,23 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class OcrWord(BaseModel):
+    """A single word recognized by OCR, with confidence and bounding box.
+
+    Confidence is an OCR engine score (0-100, or -1 when the engine cannot
+    assign a confidence). It is NOT clinical confidence and must not be
+    treated as verification of the recognized text.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(..., description="Recognized word text")
+    confidence: float = Field(..., description="OCR engine confidence (0-100, or -1 if unavailable)")
+    left: int = Field(..., ge=0, description="Left edge of bounding box (pixels)")
+    top: int = Field(..., ge=0, description="Top edge of bounding box (pixels)")
+    width: int = Field(..., ge=0, description="Width of bounding box (pixels)")
+    height: int = Field(..., ge=0, description="Height of bounding box (pixels)")
+
+
 class OcrResult(BaseModel):
     """Result of OCR processing on a single page image.
 
@@ -22,3 +39,7 @@ class OcrResult(BaseModel):
     )
     error: str | None = Field(default=None, description="Error message if OCR failed")
     warnings: list[str] = Field(default_factory=list, description="Non-fatal OCR warnings")
+    words: list[OcrWord] = Field(
+        default_factory=list,
+        description="Word-level OCR results with confidence and bounding boxes",
+    )

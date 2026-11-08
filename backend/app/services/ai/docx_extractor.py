@@ -5,7 +5,10 @@ from io import BytesIO
 from uuid import UUID
 
 from docx import Document
+from docx.oxml.ns import qn
 from docx.opc.exceptions import PackageNotFoundError
+from docx.table import Table
+from docx.text.paragraph import Paragraph
 
 from app.services.ai.extraction_contracts import (
     DocumentExtractionResult,
@@ -14,12 +17,96 @@ from app.services.ai.extraction_contracts import (
 )
 
 
+def _format_table(table: Table, table_index: int) -> str:
+    """Render a DOCX table as a structured text block preserving row/column layout.
+
+    Empty cells are preserved as empty strings between column separators so
+    column alignment is maintained across rows.
+    """
+    rows = []
+    for row in table.rows:
+        cells = []
+        for cell in row.cells:
+            cell_text = cell.text.replace("\n", " ").strip()
+            cells.append(cell_text)
+        rows.append(" | ".join(cells))
+
+    header = f"[TABLE {table_index}: rows={len(table.rows)}, cols={len(table.columns)}]"
+    separator = " | ".join(["---"] * len(table.columns))
+    lines = [header, separator] + rows
+    lines.append(f"[END TABLE {table_index}]")
+    return "\n".join(lines)
+
+
+def _detect_unsupported_content(document: Document) -> list[str]:
+    """Detect document content that cannot be reliably extracted.
+
+    Returns a list of human-readable warning messages.
+    """
+    warnings: list[str] = []
+
+    # Headers and footers
+    try:
+        for section in document.sections:
+            header_texts = [p.text for p in section.header.paragraphs if p.text.strip()]
+            if header_texts:
+                warnings.append(
+                    "Document contains header text that was not extracted "
+                    "(headers are not reliably captured by this extractor)"
+                )
+                break
+    except Exception:
+        pass
+
+    try:
+        for section in document.sections:
+            footer_texts = [p.text for p in section.footer.paragraphs if p.text.strip()]
+            if footer_texts:
+                warnings.append(
+                    "Document contains footer text that was not extracted "
+                    "(footers are not reliably captured by this extractor)"
+                )
+                break
+    except Exception:
+        pass
+
+    # Inline images / embedded media
+    try:
+        if document.inline_shapes:
+            warnings.append(
+                f"Document contains {len(document.inline_shapes)} inline image(s) "
+                "that were not extracted (images are not processed by this extractor)"
+            )
+    except Exception:
+        pass
+
+    # Embedded objects / OLE parts
+    try:
+        related_parts = document.part.related_parts
+        ole_parts = [
+            p for p in related_parts.values()
+            if "embedded" in str(p).lower() or "ole" in str(p).lower()
+        ]
+        if ole_parts:
+            warnings.append(
+                "Document contains embedded object(s) that were not extracted "
+                "(embedded objects are not processed by this extractor)"
+            )
+    except Exception:
+        pass
+
+    return warnings
+
+
 class DocxExtractor:
     """Extracts text from DOCX documents.
 
     DOCX is a flow-based format without fixed pages, so the entire document
-    is reported as a single page (page 1). Paragraph-level granularity can be
-    added later if needed.
+    is reported as a single page (page 1). Paragraphs are extracted in order,
+    followed by tables with row and column structure preserved.
+
+    Tables are rendered as pipe-separated text blocks with empty cells
+    preserved to maintain column alignment.
     """
 
     def extract(self, *, upload_id: UUID, filename: str, body: bytes) -> DocumentExtractionResult:
@@ -35,13 +122,34 @@ class DocxExtractor:
                 errors=["DOCX could not be parsed: file may be corrupted or not a valid DOCX"],
             )
 
-        paragraphs = [p.text for p in document.paragraphs if p.text.strip()]
-        full_text = "\n".join(paragraphs)
+        # Iterate body children in document order to preserve paragraph/table sequence
+        parts: list[str] = []
+        warnings: list[str] = _detect_unsupported_content(document)
+        table_count = 0
+
+        try:
+            body_element = document.element.body
+            for child in body_element.iterchildren():
+                tag = child.tag
+                if tag == qn("w:p"):
+                    para = Paragraph(child, document)
+                    para_text = (para.text or "").strip()
+                    if para_text:
+                        parts.append(para_text)
+                elif tag == qn("w:tbl"):
+                    table_count += 1
+                    table = Table(child, document)
+                    table_text = _format_table(table, table_count)
+                    parts.append(table_text)
+        except Exception:
+            # Fall back to simple paragraph extraction if ordered iteration fails
+            parts = [p.text for p in document.paragraphs if p.text.strip()]
+
+        full_text = "\n\n".join(parts)
 
         pages: list[PageExtraction] = []
-        warnings: list[str] = []
 
-        if paragraphs:
+        if full_text.strip():
             pages.append(
                 PageExtraction(
                     page_number=1,

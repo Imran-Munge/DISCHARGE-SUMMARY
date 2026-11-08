@@ -14,8 +14,12 @@ from docx import Document
 from PIL import Image, ImageDraw, ImageFont
 
 from app.services.ai.document_extractor import DocumentExtractorService
-from app.services.ai.extraction_contracts import DocumentExtractionResult, ExtractionStatus
-from app.services.ai.ocr_contracts import OcrResult
+from app.services.ai.extraction_contracts import (
+    DocumentExtractionResult,
+    ExtractionStatus,
+    PageExtraction,
+)
+from app.services.ai.ocr_contracts import OcrResult, OcrWord
 from app.services.ai.ocr_interface import OcrServiceInterface
 
 
@@ -583,6 +587,271 @@ class TestConfiguredTesseractPdfFallback(unittest.TestCase):
         self.assertEqual(result.status, "success")
         self.assertTrue(result.pages[0].ocr_applied)
         self.assertIn("SYNTHETIC CLINICAL REPORT", result.full_text.upper())
+
+
+def make_docx_with_tables(
+    paragraphs: list[str] | None = None,
+    tables: list[list[list[str]]] | None = None,
+) -> bytes:
+    """Create a synthetic DOCX with paragraphs and/or tables.
+
+    Each table is a list of rows; each row is a list of cell strings.
+    Empty strings represent empty cells.
+    """
+    doc = Document()
+    if paragraphs:
+        for text in paragraphs:
+            doc.add_paragraph(text)
+    if tables:
+        for table_data in tables:
+            if not table_data:
+                continue
+            num_rows = len(table_data)
+            num_cols = max(len(row) for row in table_data) if table_data else 0
+            table = doc.add_table(rows=num_rows, cols=num_cols)
+            for r_idx, row in enumerate(table_data):
+                for c_idx, cell_text in enumerate(row):
+                    if c_idx < len(table.columns):
+                        table.cell(r_idx, c_idx).text = cell_text
+    buffer = io.BytesIO()
+    doc.save(buffer)
+    return buffer.getvalue()
+
+
+class TestDocxTableExtraction(unittest.TestCase):
+    """Tests for DOCX table extraction with row/column preservation."""
+
+    def setUp(self):
+        self.extractor = DocumentExtractorService()
+
+    def test_docx_with_single_table(self):
+        docx_bytes = make_docx_with_tables(
+            paragraphs=["Admission note"],
+            tables=[[["Medication", "Dose", "Route"], ["Metformin", "500 mg", "Oral"]]],
+        )
+        result = self.extractor.extract(
+            upload_id=UPLOAD_ID,
+            filename="note.docx",
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            body=docx_bytes,
+        )
+
+        self.assertEqual(result.status, "success")
+        self.assertEqual(result.page_count, 1)
+        self.assertIn("[TABLE 1: rows=2, cols=3]", result.full_text)
+        self.assertIn("[END TABLE 1]", result.full_text)
+        self.assertIn("Medication | Dose | Route", result.full_text)
+        self.assertIn("Metformin | 500 mg | Oral", result.full_text)
+        self.assertIn("Admission note", result.full_text)
+
+    def test_docx_with_multiple_tables(self):
+        docx_bytes = make_docx_with_tables(
+            tables=[
+                [["Medication", "Dose"], ["Aspirin", "81 mg"]],
+                [["Lab", "Result"], ["Glucose", "95 mg/dL"]],
+            ],
+        )
+        result = self.extractor.extract(
+            upload_id=UPLOAD_ID,
+            filename="multi_table.docx",
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            body=docx_bytes,
+        )
+
+        self.assertEqual(result.status, "success")
+        self.assertIn("[TABLE 1: rows=2, cols=2]", result.full_text)
+        self.assertIn("[TABLE 2: rows=2, cols=2]", result.full_text)
+        self.assertIn("Aspirin | 81 mg", result.full_text)
+        self.assertIn("Glucose | 95 mg/dL", result.full_text)
+
+    def test_docx_with_empty_cells(self):
+        docx_bytes = make_docx_with_tables(
+            tables=[[["Medication", "Dose", "Route"], ["Metformin", "", "Oral"], ["", "500 mg", ""]]],
+        )
+        result = self.extractor.extract(
+            upload_id=UPLOAD_ID,
+            filename="empty_cells.docx",
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            body=docx_bytes,
+        )
+
+        self.assertEqual(result.status, "success")
+        # Empty cells should be preserved as empty between pipes
+        self.assertIn("Metformin |  | Oral", result.full_text)
+        self.assertIn(" | 500 mg | ", result.full_text)
+
+    def test_docx_medication_table(self):
+        docx_bytes = make_docx_with_tables(
+            tables=[[["Drug", "Strength", "Frequency"], ["Metformin", "500 mg", "BID"], ["Lisinopril", "10 mg", "QD"]]],
+        )
+        result = self.extractor.extract(
+            upload_id=UPLOAD_ID,
+            filename="meds.docx",
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            body=docx_bytes,
+        )
+
+        self.assertEqual(result.status, "success")
+        self.assertIn("Metformin | 500 mg | BID", result.full_text)
+        self.assertIn("Lisinopril | 10 mg | QD", result.full_text)
+
+    def test_docx_laboratory_table(self):
+        docx_bytes = make_docx_with_tables(
+            tables=[[["Test", "Result", "Unit", "Reference"], ["Glucose", "95", "mg/dL", "70-99"], ["Creatinine", "1.1", "mg/dL", "0.6-1.3"]]],
+        )
+        result = self.extractor.extract(
+            upload_id=UPLOAD_ID,
+            filename="labs.docx",
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            body=docx_bytes,
+        )
+
+        self.assertEqual(result.status, "success")
+        self.assertIn("Glucose | 95 | mg/dL | 70-99", result.full_text)
+        self.assertIn("Creatinine | 1.1 | mg/dL | 0.6-1.3", result.full_text)
+
+    def test_docx_paragraphs_and_tables_combined(self):
+        docx_bytes = make_docx_with_tables(
+            paragraphs=["Patient: John Doe", "Admission date: 01/15/2024"],
+            tables=[[["Diagnosis", "Code"], ["Type 2 Diabetes", "E11.9"]]],
+        )
+        result = self.extractor.extract(
+            upload_id=UPLOAD_ID,
+            filename="combined.docx",
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            body=docx_bytes,
+        )
+
+        self.assertEqual(result.status, "success")
+        self.assertIn("Patient: John Doe", result.full_text)
+        self.assertIn("Admission date: 01/15/2024", result.full_text)
+        self.assertIn("Type 2 Diabetes | E11.9", result.full_text)
+
+
+class TestOcrWordLevelData(unittest.TestCase):
+    """Tests for OCR word-level confidence and bounding boxes."""
+
+    def test_ocr_word_creation(self):
+        word = OcrWord(
+            text="metformin",
+            confidence=92.5,
+            left=100,
+            top=200,
+            width=50,
+            height=20,
+        )
+        self.assertEqual(word.text, "metformin")
+        self.assertEqual(word.confidence, 92.5)
+        self.assertEqual(word.left, 100)
+        self.assertEqual(word.top, 200)
+        self.assertEqual(word.width, 50)
+        self.assertEqual(word.height, 20)
+
+    def test_ocr_word_invalid_confidence(self):
+        """OCR word with -1 confidence (engine cannot assign confidence)."""
+        word = OcrWord(
+            text="unclear",
+            confidence=-1,
+            left=0,
+            top=0,
+            width=10,
+            height=10,
+        )
+        self.assertEqual(word.confidence, -1)
+
+    def test_ocr_result_with_words(self):
+        result = OcrResult(
+            success=True,
+            text="Hello world",
+            confidence=85.0,
+            words=[
+                OcrWord(text="Hello", confidence=90.0, left=0, top=0, width=20, height=10),
+                OcrWord(text="world", confidence=80.0, left=25, top=0, width=25, height=10),
+            ],
+        )
+        self.assertTrue(result.success)
+        self.assertEqual(len(result.words), 2)
+        self.assertEqual(result.words[0].text, "Hello")
+        self.assertEqual(result.words[1].confidence, 80.0)
+
+    def test_ocr_result_empty_words_default(self):
+        result = OcrResult(success=True, text="test", confidence=50.0)
+        self.assertEqual(result.words, [])
+
+    def test_page_extraction_with_ocr_words(self):
+        page = PageExtraction(
+            page_number=1,
+            text="OCR text",
+            source_reference=f"upload:{UPLOAD_ID}#page:1",
+            ocr_applied=True,
+            ocr_words=[
+                OcrWord(text="OCR", confidence=90.0, left=0, top=0, width=10, height=10),
+                OcrWord(text="text", confidence=85.0, left=15, top=0, width=15, height=10),
+            ],
+        )
+        self.assertTrue(page.ocr_applied)
+        self.assertEqual(len(page.ocr_words), 2)
+        self.assertEqual(page.ocr_words[0].confidence, 90.0)
+        self.assertEqual(page.ocr_words[1].confidence, 85.0)
+
+    def test_page_extraction_ocr_words_default(self):
+        page = PageExtraction(
+            page_number=1,
+            text="Native text",
+            source_reference=f"upload:{UPLOAD_ID}#page:1",
+            ocr_applied=False,
+        )
+        self.assertEqual(page.ocr_words, [])
+
+    def test_ocr_result_without_words_field(self):
+        """Backward compatibility: OcrResult without words field still works."""
+        result = OcrResult(success=True, text="legacy text", confidence=75.0)
+        self.assertTrue(result.success)
+        self.assertEqual(result.text, "legacy text")
+        self.assertEqual(result.confidence, 75.0)
+        self.assertEqual(result.words, [])
+
+
+class TestExtractionContractCompatibility(unittest.TestCase):
+    """Tests for extraction contract backward compatibility."""
+
+    def test_document_extraction_result_with_ocr_words(self):
+        result = DocumentExtractionResult(
+            upload_id=UPLOAD_ID,
+            filename="test.pdf",
+            content_type="application/pdf",
+            status="success",
+            pages=[
+                PageExtraction(
+                    page_number=1,
+                    text="Page with OCR",
+                    source_reference=f"upload:{UPLOAD_ID}#page:1",
+                    ocr_applied=True,
+                    ocr_words=[
+                        OcrWord(text="Page", confidence=90.0, left=0, top=0, width=10, height=10),
+                        OcrWord(text="with", confidence=85.0, left=15, top=0, width=15, height=10),
+                        OcrWord(text="OCR", confidence=80.0, left=35, top=0, width=10, height=10),
+                    ],
+                )
+            ],
+            full_text="Page with OCR",
+            page_count=1,
+        )
+        self.assertEqual(result.status, "success")
+        self.assertEqual(len(result.pages), 1)
+        self.assertTrue(result.pages[0].ocr_applied)
+        self.assertEqual(len(result.pages[0].ocr_words), 3)
+        self.assertEqual(result.pages[0].ocr_words[1].confidence, 85.0)
+
+    def test_page_extraction_without_ocr_words(self):
+        """PageExtraction without ocr_words still works (backward compat)."""
+        page = PageExtraction(
+            page_number=1,
+            text="Native text",
+            source_reference=f"upload:{UPLOAD_ID}#page:1",
+        )
+        self.assertFalse(page.ocr_applied)
+        self.assertEqual(page.ocr_words, [])
 
 
 if __name__ == "__main__":

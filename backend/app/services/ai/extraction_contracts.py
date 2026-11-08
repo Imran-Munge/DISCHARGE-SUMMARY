@@ -3,6 +3,8 @@ from typing import Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.services.ai.ocr_contracts import OcrWord
+
 ExtractionStatus = Literal["success", "empty", "corrupted", "unsupported", "error"]
 
 
@@ -18,6 +20,10 @@ class PageExtraction(BaseModel):
     text: str = Field(default="", description="Extracted text for this page")
     source_reference: str = Field(..., description="Reference to the source upload and page")
     ocr_applied: bool = Field(default=False, description="Whether OCR was used to extract this page")
+    ocr_words: list[OcrWord] = Field(
+        default_factory=list,
+        description="Word-level OCR results (text, confidence, bounding boxes), if OCR was applied",
+    )
 
 
 class DocumentExtractionResult(BaseModel):
