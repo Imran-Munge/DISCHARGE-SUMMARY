@@ -39,6 +39,132 @@ def _format_table(table: Table, table_index: int) -> str:
     return "\n".join(lines)
 
 
+def _count_nested_tables(table: Table) -> int:
+    """Count nested tables within a DOCX table (tables inside cells)."""
+    count = 0
+    try:
+        for row in table.rows:
+            for cell in row.cells:
+                nested = cell.tables
+                count += len(nested)
+                for nt in nested:
+                    count += _count_nested_tables(nt)
+    except Exception:
+        pass
+    return count
+
+
+def _count_merged_cells(table: Table) -> int:
+    """Count merged cells in a DOCX table.
+
+    Merged cells span multiple rows or columns. python-docx represents
+    merged cells via w:gridSpan (horizontal merge) and w:vMerge
+    (vertical merge) elements in the cell's tcPr. We inspect those
+    elements directly rather than relying on row.cells length, which
+    python-docx already resolves into individual cells.
+    """
+    merged_count = 0
+    try:
+        for row in table.rows:
+            for cell in row.cells:
+                tc_pr = cell._tc.tcPr
+                if tc_pr is None:
+                    continue
+                # Check for horizontal merge (gridSpan)
+                grid_span = tc_pr.find(qn("w:gridSpan"))
+                if grid_span is not None:
+                    try:
+                        val = int(grid_span.get(qn("w:val"), "1"))
+                        if val > 1:
+                            merged_count += 1
+                    except (ValueError, TypeError):
+                        pass
+                # Check for vertical merge (vMerge)
+                v_merge = tc_pr.find(qn("w:vMerge"))
+                if v_merge is not None:
+                    val = v_merge.get(qn("w:val"))
+                    # "continue" means this cell continues a vertical merge
+                    # from the cell above; "restart" starts a new merge.
+                    # Either way, this cell is part of a merged region.
+                    if val in ("continue", "restart", None):
+                        merged_count += 1
+    except Exception:
+        pass
+    return merged_count
+
+
+def _count_text_boxes(document: Document) -> int:
+    """Count text boxes in a DOCX document.
+
+    Text boxes are w:txbxContent elements. Each text box contains one
+    w:txbxContent element. Count distinct text boxes by counting unique
+    w:txbxContent elements in the document body.
+    """
+    count = 0
+    try:
+        body = document.element.body
+        # Text boxes are w:txbxContent elements in the body
+        text_boxes = body.findall(qn("w:txbxContent"))
+        count = len(text_boxes)
+    except Exception:
+        pass
+    return count
+
+
+def _count_shapes(document: Document) -> int:
+    """Count shape elements in a DOCX document.
+
+    Counts w:drawing elements (which contain drawingML shapes). Does NOT
+    count w:txbxContent elements — those are counted separately by
+    _count_text_boxes to avoid double counting.
+    """
+    count = 0
+    try:
+        body = document.element.body
+        drawings = body.findall(qn("w:drawing"))
+        count = len(drawings)
+    except Exception:
+        pass
+    return count
+
+
+def _count_image_parts(document: Document) -> int:
+    """Count image parts in a DOCX document via package relationships.
+
+    Inspects document.part.related_parts for image content types
+    (image/png, image/jpeg, image/gif, image/bmp, image/tiff, image/svg+xml).
+    Also inspects headers and footers for images referenced via relationships.
+    Avoids counting the same image part multiple times.
+    """
+    seen_part_names: set = set()
+    count = 0
+    try:
+        # Check document part related_parts for image content types
+        for part in document.part.related_parts.values():
+            content_type = getattr(part, "content_type", "") or ""
+            if content_type.startswith("image/") and part.partname not in seen_part_names:
+                seen_part_names.add(part.partname)
+                count += 1
+
+        # Check headers and footers for images
+        for section in document.sections:
+            if section.header:
+                for part in section.header.part.related_parts.values():
+                    content_type = getattr(part, "content_type", "") or ""
+                    if content_type.startswith("image/") and part.partname not in seen_part_names:
+                        seen_part_names.add(part.partname)
+                        count += 1
+            if section.footer:
+                for part in section.footer.part.related_parts.values():
+                    content_type = getattr(part, "content_type", "") or ""
+                    if content_type.startswith("image/") and part.partname not in seen_part_names:
+                        seen_part_names.add(part.partname)
+                        count += 1
+    except Exception:
+        pass
+    return count
+
+
 def _detect_unsupported_content(document: Document) -> list[str]:
     """Detect document content that cannot be reliably extracted.
 
@@ -71,11 +197,12 @@ def _detect_unsupported_content(document: Document) -> list[str]:
     except Exception:
         pass
 
-    # Inline images / embedded media
+    # Images
     try:
-        if document.inline_shapes:
+        image_count = _count_image_parts(document)
+        if image_count > 0:
             warnings.append(
-                f"Document contains {len(document.inline_shapes)} inline image(s) "
+                f"Document contains {image_count} image(s) "
                 "that were not extracted (images are not processed by this extractor)"
             )
     except Exception:
@@ -93,6 +220,47 @@ def _detect_unsupported_content(document: Document) -> list[str]:
                 "Document contains embedded object(s) that were not extracted "
                 "(embedded objects are not processed by this extractor)"
             )
+    except Exception:
+        pass
+
+    # Text boxes and shapes
+    try:
+        text_box_count = _count_text_boxes(document)
+        shape_count = _count_shapes(document)
+        total_unsupported_shapes = text_box_count + shape_count
+        if total_unsupported_shapes > 0:
+            warnings.append(
+                f"Document contains {total_unsupported_shapes} text box(es) or shape(s) "
+                "that were not extracted (text boxes and drawing shapes are not "
+                "processed by this extractor)"
+            )
+    except Exception:
+        pass
+
+    # Nested tables
+    try:
+        for table in document.tables:
+            nested_count = _count_nested_tables(table)
+            if nested_count > 0:
+                warnings.append(
+                    f"Document contains {nested_count} nested table(s) within tables "
+                    "that were not fully extracted (nested table structure is not "
+                    "preserved by this extractor)"
+                )
+                break
+    except Exception:
+        pass
+
+    # Merged cells
+    try:
+        for table in document.tables:
+            merged_count = _count_merged_cells(table)
+            if merged_count > 0:
+                warnings.append(
+                    f"Document contains {merged_count} merged cell(s) within tables "
+                    "that may cause column misalignment in extracted output"
+                )
+                break
     except Exception:
         pass
 

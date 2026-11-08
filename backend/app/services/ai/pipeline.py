@@ -305,7 +305,6 @@ class PipelineOrchestrator:
                     document_page_sources[artifact.upload_id] = [
                         (p.source_reference, p.text)
                         for p in extraction_result.pages
-                        if p.text.strip()
                     ]
                     document_evidence_sources[artifact.upload_id] = [
                         EvidenceSourceInfo(
@@ -314,9 +313,10 @@ class PipelineOrchestrator:
                             evidence_source="ocr" if p.ocr_applied else "native",
                             page_number=p.page_number,
                             ocr_word_ids=[w.id for w in p.ocr_words if w.id] if p.ocr_words else None,
+                            is_blank=p.is_blank,
+                            is_ocr_failed=p.is_ocr_failed,
                         )
                         for p in extraction_result.pages
-                        if p.text.strip()
                     ]
                 elif extraction_result.full_text.strip():
                     document_page_sources[artifact.upload_id] = [

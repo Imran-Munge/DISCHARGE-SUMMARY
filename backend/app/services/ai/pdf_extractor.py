@@ -98,6 +98,9 @@ class PdfExtractor:
         ocr_page_numbers: list[int] = []
         ocr_error_pages: list[int] = []
         empty_page_numbers: list[int] = []
+        blank_page_numbers: list[int] = []
+        image_only_page_numbers: list[int] = []
+        annotation_count = 0
         ocr_page_count = 0
         deadline_exceeded = False
         pages_skipped_due_to_limit = 0
@@ -130,6 +133,20 @@ class PdfExtractor:
 
             page_text = self._extract_page_text(page)
             source_reference = f"upload:{upload_id}#page:{index}"
+
+            # Detect annotations/form fields on this page
+            page_annotation_count = 0
+            try:
+                annots = page.get("/Annots")
+                if annots is not None:
+                    # pypdf may return a single DictionaryObject or an ArrayObject
+                    if hasattr(annots, "__len__"):
+                        page_annotation_count = len(annots)
+                    else:
+                        page_annotation_count = 1
+                    annotation_count += page_annotation_count
+            except Exception:
+                pass
 
             if page_text:
                 pages.append(
@@ -174,6 +191,7 @@ class PdfExtractor:
                     # OCR was applied (even if text is empty)
                     ocr_page_count += 1
                     ocr_page_numbers.append(index)
+                    is_blank_page = not ocr_result.text.strip()
                     pages.append(
                         PageExtraction(
                             page_number=index,
@@ -181,6 +199,8 @@ class PdfExtractor:
                             source_reference=source_reference,
                             ocr_applied=True,
                             ocr_words=ocr_result.words,
+                            is_image_only=True,
+                            is_blank=is_blank_page,
                         )
                     )
                     if ocr_result.text:
@@ -188,24 +208,34 @@ class PdfExtractor:
                     if ocr_result.warnings:
                         warnings.extend(ocr_result.warnings)
                 else:
+                    # OCR was attempted but failed
                     pages.append(
                         PageExtraction(
                             page_number=index,
                             text="",
                             source_reference=source_reference,
                             ocr_applied=False,
+                            is_blank=False,
+                            is_ocr_failed=True,
                         )
                     )
                     empty_page_numbers.append(index)
                     if ocr_result.error:
                         ocr_error_pages.append(index)
-                        # Check if the error is a timeout
                         if "timeout" in ocr_result.error.lower():
                             warnings.append(f"Page {index} OCR timed out: {ocr_result.error}")
+                        elif "OCR service is not available" in ocr_result.error:
+                            # OCR service unavailable AND no native text → page is blank
+                            pages[-1].is_blank = True
+                            pages[-1].is_ocr_failed = False
+                            blank_page_numbers.append(index)
                         else:
                             warnings.append(f"Page {index} OCR failed: {ocr_result.error}")
                     else:
                         warnings.append(f"Page {index} contains no extractable text (may be scanned or image-only)")
+                        blank_page_numbers.append(index)
+                        blank_page_numbers.append(index)
+                    blank_page_numbers.append(index)
 
         if not pages:
             if deadline_exceeded:
@@ -235,10 +265,28 @@ class PdfExtractor:
                 + ", ".join(str(n) for n in empty_page_numbers)
             )
 
+        if blank_page_numbers:
+            warnings.append(
+                f"{len(blank_page_numbers)} page(s) appear blank: "
+                + ", ".join(str(n) for n in blank_page_numbers)
+            )
+
+        if image_only_page_numbers:
+            warnings.append(
+                f"{len(image_only_page_numbers)} page(s) contain image-only content: "
+                + ", ".join(str(n) for n in image_only_page_numbers)
+            )
+
         if ocr_page_numbers:
             warnings.append(
                 f"{len(ocr_page_numbers)} page(s) required OCR: "
                 + ", ".join(str(n) for n in ocr_page_numbers)
+            )
+
+        if annotation_count > 0:
+            warnings.append(
+                f"{annotation_count} PDF annotation/form field(s) detected across pages "
+                "(annotations are not extracted as text)"
             )
 
         if deadline_exceeded:
@@ -267,6 +315,7 @@ class PdfExtractor:
             full_text=full_text,
             page_count=len(pages),
             warnings=warnings,
+            annotation_count=annotation_count,
         )
 
     def _ocr_page(
