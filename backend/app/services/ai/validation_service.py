@@ -172,6 +172,16 @@ class ValidationService(ValidationServiceInterface):
         self._check_provider_evidence_not_verified(data, draft, issues)
 
         # ------------------------------------------------------------------
+        # 13. Negated clinical values should not be treated as present
+        # ------------------------------------------------------------------
+        self._check_negated_values_not_treated_as_present(data, draft, issues)
+
+        # ------------------------------------------------------------------
+        # 14. Historical conditions should not be treated as current
+        # ------------------------------------------------------------------
+        self._check_historical_conditions_not_treated_as_current(data, draft, issues)
+
+        # ------------------------------------------------------------------
         # Determine overall status
         # ------------------------------------------------------------------
         status, can_proceed = self._determine_status(issues)
@@ -668,9 +678,154 @@ class ValidationService(ValidationServiceInterface):
                     )
                 )
 
-    # ------------------------------------------------------------------
-    # Status determination
-    # ------------------------------------------------------------------
+    def _check_negated_values_not_treated_as_present(
+        self,
+        data: NormalizedClinicalData,
+        draft: StructuredDischargeDraft,
+        issues: list[ValidationIssue],
+    ) -> None:
+        """Flag NormalizedValue fields where the value is negated but still
+        marked as present.
+
+        A negated value (e.g. "no penicillin allergy") means the clinical
+        fact is NOT present. Treating it as present would be clinically
+        dangerous.
+        """
+
+        def _check_normalized_value(
+            field_path: str, nv: NormalizedValue, section: str
+        ) -> None:
+            if nv.negation == "negated" and nv.status in ("present", "conflicting"):
+                source_refs = [er.source_reference for er in nv.evidence_references]
+                issues.append(
+                    ValidationIssue(
+                        severity="warning",
+                        field=field_path,
+                        description=(
+                            f"Value '{nv.selected_value or ', '.join(nv.values) or 'not documented'}' "
+                            f"in {field_path} is negated in the source text "
+                            f"(e.g. 'no {nv.selected_value or nv.values[0] if nv.values else ''}'), "
+                            f"but is marked as present. This should not be treated as a confirmed "
+                            f"clinical finding."
+                        ),
+                        source_references=source_refs,
+                        section=section,
+                    )
+                )
+
+        # Check all NormalizedValue fields
+        demo = data.patient_demographics
+        _check_normalized_value("patient_demographics.name", demo.name, self.SECTION_PATIENT_ENCOUNTER)
+        _check_normalized_value("patient_demographics.date_of_birth", demo.date_of_birth, self.SECTION_PATIENT_ENCOUNTER)
+        _check_normalized_value("patient_demographics.gender", demo.gender, self.SECTION_PATIENT_ENCOUNTER)
+        _check_normalized_value("patient_demographics.medical_record_number", demo.medical_record_number, self.SECTION_PATIENT_ENCOUNTER)
+
+        for dx in data.diagnoses:
+            _check_normalized_value(f"final_diagnosis.name[{dx.name.selected_value or 'unknown'}]", dx.name, self.SECTION_DIAGNOSIS)
+            _check_normalized_value(f"final_diagnosis.code[{dx.code.selected_value or 'unknown'}]", dx.code, self.SECTION_DIAGNOSIS)
+
+        for entry in data.history:
+            _check_normalized_value(f"history.{entry.category}", entry.text, self.SECTION_HISTORY)
+
+        for sym in data.symptoms:
+            _check_normalized_value(f"symptoms.{sym.name.selected_value or 'unknown'}", sym.name, self.SECTION_EXAMINATION)
+
+        for finding in data.examination_findings:
+            _check_normalized_value(f"examination_findings.{finding.system}", finding.finding, self.SECTION_EXAMINATION)
+
+        for inv in data.investigations:
+            _check_normalized_value(f"investigations.{inv.name.selected_value or 'unknown'}", inv.name, self.SECTION_INVESTIGATIONS)
+            _check_normalized_value(f"investigations.{inv.name.selected_value or 'unknown'}.result", inv.result, self.SECTION_INVESTIGATIONS)
+
+        for proc in data.procedures:
+            _check_normalized_value(f"procedures.{proc.name.selected_value or 'unknown'}", proc.name, self.SECTION_PROCEDURES)
+
+        for med in data.medications:
+            _check_normalized_value(f"medications.{med.name.selected_value or 'unknown'}", med.name, self.SECTION_MEDICATIONS)
+            _check_normalized_value(f"medications.{med.name.selected_value or 'unknown'}.dosage", med.dosage, self.SECTION_MEDICATIONS)
+            _check_normalized_value(f"medications.{med.name.selected_value or 'unknown'}.route", med.route, self.SECTION_MEDICATIONS)
+            _check_normalized_value(f"medications.{med.name.selected_value or 'unknown'}.frequency", med.frequency, self.SECTION_MEDICATIONS)
+
+        for allergy in data.allergies:
+            _check_normalized_value(f"allergies.{allergy.allergen.selected_value or 'unknown'}", allergy.allergen, self.SECTION_MEDICATIONS)
+
+        for fu in data.follow_up:
+            _check_normalized_value(f"follow_up.text", fu.text, self.SECTION_FOLLOW_UP)
+            _check_normalized_value(f"follow_up.due_date", fu.due_date, self.SECTION_FOLLOW_UP)
+
+    def _check_historical_conditions_not_treated_as_current(
+        self,
+        data: NormalizedClinicalData,
+        draft: StructuredDischargeDraft,
+        issues: list[ValidationIssue],
+    ) -> None:
+        """Flag values that are marked as historical but used as current.
+
+        A historical condition (e.g. "history of diabetes") should not be
+        treated as a current active condition. This check flags NormalizedValue
+        instances where temporality is "historical" but the value is still
+        marked as present/active.
+        """
+
+        def _check_normalized_value(
+            field_path: str, nv: NormalizedValue, section: str
+        ) -> None:
+            if nv.temporality == "historical" and nv.status in ("present", "conflicting"):
+                source_refs = [er.source_reference for er in nv.evidence_references]
+                issues.append(
+                    ValidationIssue(
+                        severity="warning",
+                        field=field_path,
+                        description=(
+                            f"Value '{nv.selected_value or ', '.join(nv.values) or 'not documented'}' "
+                            f"in {field_path} is documented as a historical condition "
+                            f"but is marked as present. Historical conditions should not "
+                            f"be treated as current active conditions."
+                        ),
+                        source_references=source_refs,
+                        section=section,
+                    )
+                )
+
+        # Check all NormalizedValue fields
+        demo = data.patient_demographics
+        _check_normalized_value("patient_demographics.name", demo.name, self.SECTION_PATIENT_ENCOUNTER)
+        _check_normalized_value("patient_demographics.date_of_birth", demo.date_of_birth, self.SECTION_PATIENT_ENCOUNTER)
+        _check_normalized_value("patient_demographics.gender", demo.gender, self.SECTION_PATIENT_ENCOUNTER)
+        _check_normalized_value("patient_demographics.medical_record_number", demo.medical_record_number, self.SECTION_PATIENT_ENCOUNTER)
+
+        for dx in data.diagnoses:
+            _check_normalized_value(f"final_diagnosis.name[{dx.name.selected_value or 'unknown'}]", dx.name, self.SECTION_DIAGNOSIS)
+            _check_normalized_value(f"final_diagnosis.code[{dx.code.selected_value or 'unknown'}]", dx.code, self.SECTION_DIAGNOSIS)
+
+        for entry in data.history:
+            _check_normalized_value(f"history.{entry.category}", entry.text, self.SECTION_HISTORY)
+
+        for sym in data.symptoms:
+            _check_normalized_value(f"symptoms.{sym.name.selected_value or 'unknown'}", sym.name, self.SECTION_EXAMINATION)
+
+        for finding in data.examination_findings:
+            _check_normalized_value(f"examination_findings.{finding.system}", finding.finding, self.SECTION_EXAMINATION)
+
+        for inv in data.investigations:
+            _check_normalized_value(f"investigations.{inv.name.selected_value or 'unknown'}", inv.name, self.SECTION_INVESTIGATIONS)
+            _check_normalized_value(f"investigations.{inv.name.selected_value or 'unknown'}.result", inv.result, self.SECTION_INVESTIGATIONS)
+
+        for proc in data.procedures:
+            _check_normalized_value(f"procedures.{proc.name.selected_value or 'unknown'}", proc.name, self.SECTION_PROCEDURES)
+
+        for med in data.medications:
+            _check_normalized_value(f"medications.{med.name.selected_value or 'unknown'}", med.name, self.SECTION_MEDICATIONS)
+            _check_normalized_value(f"medications.{med.name.selected_value or 'unknown'}.dosage", med.dosage, self.SECTION_MEDICATIONS)
+            _check_normalized_value(f"medications.{med.name.selected_value or 'unknown'}.route", med.route, self.SECTION_MEDICATIONS)
+            _check_normalized_value(f"medications.{med.name.selected_value or 'unknown'}.frequency", med.frequency, self.SECTION_MEDICATIONS)
+
+        for allergy in data.allergies:
+            _check_normalized_value(f"allergies.{allergy.allergen.selected_value or 'unknown'}", allergy.allergen, self.SECTION_MEDICATIONS)
+
+        for fu in data.follow_up:
+            _check_normalized_value(f"follow_up.text", fu.text, self.SECTION_FOLLOW_UP)
+            _check_normalized_value(f"follow_up.due_date", fu.due_date, self.SECTION_FOLLOW_UP)
 
     @staticmethod
     def _determine_status(

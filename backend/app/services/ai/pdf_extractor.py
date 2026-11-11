@@ -234,8 +234,6 @@ class PdfExtractor:
                     else:
                         warnings.append(f"Page {index} contains no extractable text (may be scanned or image-only)")
                         blank_page_numbers.append(index)
-                        blank_page_numbers.append(index)
-                    blank_page_numbers.append(index)
 
         if not pages:
             if deadline_exceeded:

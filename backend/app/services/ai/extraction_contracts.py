@@ -34,9 +34,6 @@ class PageExtraction(BaseModel):
     is_ocr_failed: bool = Field(
         default=False, description="Whether OCR was attempted but failed on this page"
     )
-    is_ocr_failed: bool = Field(
-        default=False, description="Whether OCR was attempted but failed on this page"
-    )
 
 
 class DocumentExtractionResult(BaseModel):

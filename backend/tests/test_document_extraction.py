@@ -2921,8 +2921,8 @@ class TestOCRFailureVsBlankPage(unittest.TestCase):
     def setUp(self):
         self.upload_id = uuid4()
 
-    def test_ocr_failed_page_is_not_blank(self):
-        """OCR failure should set is_ocr_failed=True, is_blank=False."""
+    def test_ocr_failed_page_is_not_double_counted(self):
+        """OCR failure page should appear only once in blank_page_numbers, not duplicated."""
         from unittest.mock import patch
 
         class MockOcrService:
@@ -2933,7 +2933,7 @@ class TestOCRFailureVsBlankPage(unittest.TestCase):
                 from app.services.ai.ocr_contracts import OcrResult
                 return OcrResult(
                     success=False,
-                    error="OCR engine crashed",
+                    error="Some other OCR error",  # Not timeout, not service unavailable
                 )
 
         extractor = DocumentExtractorService(ocr_service=MockOcrService())
@@ -2951,10 +2951,42 @@ class TestOCRFailureVsBlankPage(unittest.TestCase):
         page2 = result.pages[1]
         self.assertTrue(page2.is_ocr_failed)
         self.assertFalse(page2.is_blank)
-        self.assertTrue(
-            any("OCR failed" in w for w in result.warnings),
-            f"Expected OCR failure warning, got: {result.warnings}",
+        # Page 2 should appear exactly once in blank_page_numbers warning
+        blank_warnings = [w for w in result.warnings if "page(s) contain no extractable text" in w]
+        self.assertEqual(len(blank_warnings), 1)
+        warning_text = blank_warnings[0]
+        self.assertIn("1 page(s) contain no extractable text", warning_text)
+        self.assertNotIn("2 page(s) contain no extractable text", warning_text)
+
+    def test_page_extraction_is_ocr_failed_field_exists(self):
+        """PageExtraction model should have is_ocr_failed field defined once."""
+        from app.services.ai.extraction_contracts import PageExtraction
+
+        page = PageExtraction(
+            page_number=1,
+            text="",
+            source_reference=f"upload:{self.upload_id}#page:1",
+            ocr_applied=False,
+            is_blank=False,
+            is_ocr_failed=True,
         )
+        self.assertTrue(page.is_ocr_failed)
+        self.assertFalse(page.is_blank)
+        self.assertFalse(page.ocr_applied)
+
+    def test_page_extraction_fields_are_unique(self):
+        """PageExtraction should not have duplicate field definitions."""
+        from app.services.ai.extraction_contracts import PageExtraction
+        import inspect
+
+        # Get all fields defined on the model
+        fields = list(PageExtraction.model_fields.keys())
+        # Check no duplicate field names
+        self.assertEqual(len(fields), len(set(fields)),
+                         f"Duplicate fields found: {[f for f in fields if fields.count(f) > 1]}")
+        self.assertIn("is_ocr_failed", fields)
+        self.assertIn("is_blank", fields)
+        self.assertIn("is_image_only", fields)
 
     def test_ocr_service_unavailable_page_is_blank(self):
         """When OCR service is unavailable AND page has no native text, page is blank."""
@@ -3012,6 +3044,9 @@ class TestOCRFailureVsBlankPage(unittest.TestCase):
         self.assertFalse(page2.is_ocr_failed)
         self.assertTrue(page2.ocr_applied)
 
+
+if __name__ == "__main__":
+    unittest.main()
 
 class TestDocxImageDetection(unittest.TestCase):
     """Tests for DOCX image detection via package relationships."""
