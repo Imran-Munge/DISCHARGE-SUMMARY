@@ -10,6 +10,19 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 # ---------------------------------------------------------------------------
 
 FindingStatus = Literal["present", "absent", "unknown", "conflicting"]
+NegationStatus = Literal["affirmed", "negated", "uncertain", "unknown"]
+TemporalityStatus = Literal["current", "historical", "resolved", "future", "unknown"]
+RelationshipType = Literal[
+    "symptom_of",
+    "diagnosis_of",
+    "medication_for",
+    "procedure_for",
+    "allergy_to",
+    "investigation_for",
+    "follow_up_for",
+    "causes",
+    "associated_with",
+]
 
 
 class SourceReference(BaseModel):
@@ -67,6 +80,26 @@ class EvidenceReference(BaseModel):
     )
 
 
+class ClinicalRelationship(BaseModel):
+    """A relationship between two clinical entities.
+
+    Represents a semantic link between two clinical facts extracted from
+    source documents. The relationship type describes the nature of the
+    connection (e.g., symptom_of, medication_for, procedure_for).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    source_entity: str = Field(..., description="Source entity text (e.g. 'chest pain')")
+    source_field: str = Field(..., description="Field containing the source entity (e.g. 'symptoms[0].name')")
+    target_entity: str = Field(..., description="Target entity text (e.g. 'myocardial infarction')")
+    target_field: str = Field(..., description="Field containing the target entity (e.g. 'diagnoses[0].name')")
+    relationship_type: RelationshipType = Field(..., description="Type of clinical relationship")
+    source_reference: str = Field(..., description="Source reference supporting this relationship")
+    confidence: float | None = Field(
+        default=None, ge=0, le=100, description="Confidence score (0-100) for this relationship, if available"
+    )
+
+
 class NormalizedValue(BaseModel):
     """A value with traceability and conflict information.
 
@@ -75,6 +108,15 @@ class NormalizedValue(BaseModel):
 
     Every normalized value retains its supporting evidence references,
     which survive pipeline transformations and persistence.
+
+    Clinical negation and temporality are tracked separately from the
+    extraction status:
+    - negation: Whether the value is affirmed, negated, uncertain, or unknown
+    - temporality: Whether the condition is current, historical, resolved, future, or unknown
+
+    A value can be present in the text but negated (e.g. "no fever") or
+    historical (e.g. "history of diabetes"). These are distinct from the
+    extraction status which indicates whether the value was found at all.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -90,9 +132,21 @@ class NormalizedValue(BaseModel):
         description="Representative value when status is present/absent; None when unknown/conflicting",
     )
     confidence: float | None = Field(
-        default=None, ge=0, le=100, description="Confidence score (0-100), if available"
+        default=None, ge=0, le=100, description="Confidence score (0-100) for this value"
     )
     warnings: list[str] = Field(default_factory=list, description="Non-fatal warnings about this value")
+    negation: NegationStatus = Field(
+        default="unknown",
+        description="Whether the value is affirmed, negated, uncertain, or unknown",
+    )
+    temporality: TemporalityStatus = Field(
+        default="unknown",
+        description="Whether the condition is current, historical, resolved, future, or unknown",
+    )
+    relationships: list[ClinicalRelationship] = Field(
+        default_factory=list,
+        description="Clinical relationships to other extracted entities",
+    )
 
     @field_validator("values")
     @classmethod

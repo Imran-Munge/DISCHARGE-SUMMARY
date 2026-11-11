@@ -292,7 +292,7 @@ class OpenAITranscriptionProvider(AudioTranscriptionProvider):
             provider_name="openai",
         )
 
-    def transcribe(self, audio_bytes: bytes, content_type: str) -> ProviderTranscriptionResult:
+    def transcribe(self, audio_bytes: bytes, content_type: str, language: str | None = None) -> ProviderTranscriptionResult:
         """Transcribe audio using OpenAI Whisper."""
         try:
             files = {
@@ -302,6 +302,8 @@ class OpenAITranscriptionProvider(AudioTranscriptionProvider):
                 "model": "whisper-1",
                 "response_format": "json",
             }
+            if language:
+                data["language"] = language
             headers = {"Authorization": f"Bearer {self._api_key}"}
 
             last_error: Exception | None = None
@@ -326,6 +328,8 @@ class OpenAITranscriptionProvider(AudioTranscriptionProvider):
                     return ProviderTranscriptionResult(
                         text=result.get("text", ""),
                         language=result.get("language"),
+                        requested_language=language,
+                        provider_language=result.get("language"),
                         segments=[
                             TranscriptionSegment(
                                 start_time=seg.get("start", 0.0),
@@ -358,6 +362,8 @@ class OpenAITranscriptionProvider(AudioTranscriptionProvider):
             return ProviderTranscriptionResult(
                 text="",
                 language=None,
+                requested_language=language,
+                provider_language=None,
                 segments=[],
                 duration_seconds=None,
                 confidence=None,

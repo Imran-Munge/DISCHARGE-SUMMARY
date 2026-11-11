@@ -80,6 +80,54 @@ class Settings(BaseSettings):
     AI_MAX_RETRIES: int = 3
     AI_ENABLE_REAL_PROVIDERS: bool = False
 
+    # PDF extraction safety limits
+    MAX_PDF_PAGES_PER_DOCUMENT: int = 200
+    MAX_PDF_EXTRACTION_SECONDS: int = 120
+
+    # DOCX ZIP archive safety limits (defense in depth alongside upload_validation.py)
+    DOCX_MAX_ZIP_ENTRIES: int = 1000
+    DOCX_MAX_UNCOMPRESSED_BYTES: int = 50 * 1024 * 1024
+    DOCX_MAX_ENTRY_BYTES: int = 10 * 1024 * 1024
+    DOCX_MAX_COMPRESSION_RATIO: float = 50.0
+
+    # Extraction retry configuration (transient failures only)
+    EXTRACTION_MAX_RETRIES: int = 3
+    EXTRACTION_RETRY_BASE_SECONDS: float = 1.0
+    EXTRACTION_RETRY_MAX_SECONDS: float = 30.0
+    EXTRACTION_RETRY_JITTER_SECONDS: float = 0.5
+
+    # Per-OCR-page timeout (seconds) for OCR recognition + page rendering
+    OCR_PAGE_TIMEOUT_SECONDS: int = 30
+
+    # PDF page rendering timeout (seconds) for pdf2image subprocess
+    PDF_RENDER_TIMEOUT_SECONDS: int = 30
+
+    # Storage read retry configuration (transient failures only)
+    STORAGE_READ_MAX_RETRIES: int = 2
+    STORAGE_READ_BASE_SECONDS: float = 0.5
+    STORAGE_READ_MAX_SECONDS: float = 10.0
+
+    # OCR image preprocessing configuration
+    OCR_PREPROCESSING_ENABLED: bool = True
+    OCR_PREPROCESS_GRAYSCALE: bool = True
+    OCR_PREPROCESS_CONTRAST: bool = True
+    OCR_PREPROCESS_NOISE_REDUCTION: bool = True
+    OCR_PREPROCESS_DESKEW: bool = True
+    OCR_PREPROCESS_THRESHOLD: bool = True
+    OCR_PREPROCESS_MAX_SKEW_ANGLE: float = 5.0
+    OCR_PREPROCESS_SKEW_STEP: float = 0.5
+    OCR_PREPROCESS_CONTRAST_CUTOFF: float = 1.0
+    OCR_PREPROCESS_NOISE_FILTER_SIZE: int = 3
+
+    # OCR language configuration (Tesseract language codes, comma-separated)
+    # Default: English only. Add "hin" for Hindi when tesseract-ocr-hin is installed.
+    OCR_LANGUAGES: str = "eng"
+    OCR_LANGUAGE_FALLBACK: str = "eng"
+
+    # Transcription language configuration
+    TRANSCRIPTION_LANGUAGE: str = "en"
+    TRANSCRIPTION_ALLOWED_LANGUAGES: str = "en,hi"
+
     @model_validator(mode="after")
     def _validate_ai_provider_credentials(self: Self) -> Self:
         """Validate AI provider credentials in production.

@@ -11,12 +11,21 @@ class AudioTranscriptionProvider(ABC):
     """
 
     @abstractmethod
-    def transcribe(self, audio_bytes: bytes, content_type: str) -> ProviderTranscriptionResult:
+    def transcribe(
+        self,
+        audio_bytes: bytes,
+        content_type: str,
+        language: str | None = None,
+    ) -> ProviderTranscriptionResult:
         """Transcribe audio bytes into text with optional timestamps and language.
 
         Args:
             audio_bytes: Raw audio file bytes.
             content_type: MIME type of the audio (e.g. "audio/wav", "audio/mpeg").
+            language: Optional language hint (e.g. "en", "hi", or "en,hi" for
+                code-switching). Providers that do not support language hints
+                should ignore this parameter and report it in
+                ``requested_language`` without applying it.
 
         Returns:
             ProviderTranscriptionResult with recognized text, segments, language,

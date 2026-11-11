@@ -28,6 +28,12 @@ class EvidenceSourceInfo(BaseModel):
     ocr_word_ids: list[UUID] | None = Field(
         default=None, description="References to persisted OCR word records (for ocr sources)"
     )
+    is_blank: bool = Field(
+        default=False, description="Whether the page appears blank (no text extracted)"
+    )
+    is_ocr_failed: bool = Field(
+        default=False, description="Whether OCR was attempted but failed on this page"
+    )
 
 
 class SourceArtifact(BaseModel):

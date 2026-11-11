@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.services.ai.ocr_contracts import OcrWord
 
-ExtractionStatus = Literal["success", "empty", "corrupted", "unsupported", "error"]
+ExtractionStatus = Literal["success", "empty", "corrupted", "unsupported", "error", "timeout"]
 
 
 class PageExtraction(BaseModel):
@@ -23,6 +23,16 @@ class PageExtraction(BaseModel):
     ocr_words: list[OcrWord] = Field(
         default_factory=list,
         description="Word-level OCR results (text, confidence, bounding boxes), if OCR was applied",
+    )
+    is_blank: bool = Field(
+        default=False, description="Whether the page appears blank (no text, no OCR content)"
+    )
+    is_image_only: bool = Field(
+        default=False, description="Whether the page contains only image content "
+        "(no native text, OCR was required to extract text)"
+    )
+    is_ocr_failed: bool = Field(
+        default=False, description="Whether OCR was attempted but failed on this page"
     )
 
 
@@ -43,3 +53,7 @@ class DocumentExtractionResult(BaseModel):
     page_count: int = Field(default=0, ge=0)
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
+    retryable: bool = Field(default=False, description="Whether the failure is transient and may be retried")
+    annotation_count: int = Field(
+        default=0, ge=0, description="Number of PDF annotations/form fields detected on pages"
+    )

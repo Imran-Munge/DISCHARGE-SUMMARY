@@ -19,11 +19,13 @@ class MockTranscriptionProvider(AudioTranscriptionProvider):
         self.call_count = 0
         self.last_content_type: str | None = None
         self.last_audio_size: int | None = None
+        self.last_language: str | None = None
 
-    def transcribe(self, audio_bytes: bytes, content_type: str) -> ProviderTranscriptionResult:
+    def transcribe(self, audio_bytes: bytes, content_type: str, language: str | None = None) -> ProviderTranscriptionResult:
         self.call_count += 1
         self.last_content_type = content_type
         self.last_audio_size = len(audio_bytes)
+        self.last_language = language
 
         # Deterministic segments based on transcript length
         text = self._transcript_text
@@ -47,6 +49,8 @@ class MockTranscriptionProvider(AudioTranscriptionProvider):
         return ProviderTranscriptionResult(
             text=text,
             language="en",
+            requested_language=language,
+            provider_language="en",
             segments=segments,
             duration_seconds=round(segment_duration * len(segments), 2),
             confidence=95.0,
