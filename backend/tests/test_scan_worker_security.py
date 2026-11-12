@@ -489,6 +489,7 @@ class AuditAndStateIntegrityTests(unittest.TestCase):
                 text("SELECT public.finish_scan_job(:jid, :tok, 'clean', NULL)"),
                 {"jid": job_id, "tok": tok},
             ).scalar()
+            db.commit()
         self.assertTrue(result)
         with _superuser_db() as db:
             audit = db.execute(
