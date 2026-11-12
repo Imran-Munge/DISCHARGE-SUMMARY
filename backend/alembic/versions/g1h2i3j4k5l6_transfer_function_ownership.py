@@ -67,6 +67,16 @@ def _create_functions_as_owner() -> None:
     # Temporary bootstrap: function-owner needs CREATE on public schema to
     # create functions there. Revoked immediately after function creation.
     op.execute("GRANT CREATE ON SCHEMA public TO upload_scan_function_owner")
+
+    # Transfer ownership of the existing functions while still running as
+    # their current owner (the migration role). CREATE OR REPLACE cannot
+    # replace a function owned by another role, even after SET ROLE.
+    op.execute("ALTER FUNCTION public.claim_scan_job() OWNER TO upload_scan_function_owner")
+    op.execute("ALTER FUNCTION public.renew_scan_job_lease(uuid, uuid) OWNER TO upload_scan_function_owner")
+    op.execute("ALTER FUNCTION public.get_upload_for_scan(uuid, uuid) OWNER TO upload_scan_function_owner")
+    op.execute("ALTER FUNCTION public.finish_scan_job(uuid, uuid, text, text) OWNER TO upload_scan_function_owner")
+    op.execute("ALTER FUNCTION public.enqueue_backfill(int) OWNER TO upload_scan_function_owner")
+
     op.execute("SET ROLE upload_scan_function_owner")
     try:
         op.execute(f"""
