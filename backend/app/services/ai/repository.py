@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Optional
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -299,6 +299,7 @@ def save_normalization_run(
     tenant_id: UUID,
     encounter_id: UUID,
     result: NormalizationResult,
+    execution_id: UUID | None = None,
 ) -> NormalizationRun:
     """Persist a normalization result atomically.
 
@@ -308,6 +309,9 @@ def save_normalization_run(
     Previous normalization results are preserved and never overwritten.
 
     Verifies the encounter exists and belongs to the tenant.
+
+    execution_id correlates this run with a specific processing execution.
+    When None (direct callers without a job), the run is uncorrelated.
     """
     encounter = _get_encounter(db, tenant_id=tenant_id, encounter_id=encounter_id)
     if encounter is None:
@@ -342,6 +346,7 @@ def save_normalization_run(
             ),
             warnings=list(result.warnings) if result.warnings else None,
             errors=list(result.errors) if result.errors else None,
+            execution_id=execution_id,
         )
         db.add(run)
         db.flush()
@@ -360,6 +365,7 @@ def save_generation_run(
     tenant_id: UUID,
     encounter_id: UUID,
     result: GenerationResult,
+    execution_id: UUID | None = None,
 ) -> GenerationRun:
     """Persist a generation result and its draft sections atomically.
 
@@ -371,6 +377,9 @@ def save_generation_run(
 
     Verifies the encounter exists and belongs to the tenant.
     All draft sections are written with the existing section keys.
+
+    execution_id correlates this run with a specific processing execution.
+    When None (direct callers without a job), the run is uncorrelated.
     """
     encounter = _get_encounter(db, tenant_id=tenant_id, encounter_id=encounter_id)
     if encounter is None:
@@ -392,6 +401,7 @@ def save_generation_run(
             ),
             global_warnings=list(result.draft.global_warnings) if result.draft.global_warnings else None,
             input_artifact_ids=_json_safe(list(result.input_artifact_ids)) if result.input_artifact_ids else None,
+            execution_id=execution_id,
         )
         db.add(run)
         db.flush()
@@ -680,6 +690,10 @@ def claim_processing_job(
 
     Uses SELECT FOR UPDATE to ensure only one worker can claim a job.
     Returns None if the job is not found or not in 'queued' status.
+
+    Generates a fresh execution UUID on every successful claim and stores
+    it on ProcessingJob.execution_id so that all records persisted during
+    this execution can be correlated to this attempt.
     """
     job = db.scalar(
         select(ProcessingJob)
@@ -695,6 +709,7 @@ def claim_processing_job(
     now = datetime.now(timezone.utc)
     job.status = "running"
     job.started_at = now
+    job.execution_id = uuid4()
     db.flush()
     return job
 
@@ -757,5 +772,6 @@ def retry_processing_job(
     job.status = "queued"
     job.completed_at = None
     job.failure_details = None
+    job.execution_id = None
     db.flush()
     return job

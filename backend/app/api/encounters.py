@@ -179,6 +179,13 @@ def get_pipeline_status(
 
     Reconstructs workflow state from persisted records so the frontend can
     restore processing status after a refresh without re-running the pipeline.
+
+    Records are correlated to the latest processing execution via
+    ProcessingJob.execution_id. NormalizationRun and GenerationRun are
+    selected by execution_id so records from different attempts are never
+    mixed. DraftVersion and ValidationResult are linked through the selected
+    GenerationRun foreign key.
+
     Tenant-scoped: encounters belonging to another tenant return 404.
     """
     tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
@@ -186,26 +193,7 @@ def get_pipeline_status(
 
     summary = encounter.summary
 
-    # Anchor the latest processing attempt on the most recent generation run.
-    # DraftVersion (unique per generation) and ValidationResult (linked by
-    # generation_run_id) are selected via foreign keys so they belong to the
-    # same attempt. NormalizationRun and ProcessingJob have no FK to the
-    # generation run, so their latest row for the encounter is selected by
-    # created_at with a stable id tiebreaker.
-    latest_generation = db.scalar(
-        select(GenerationRun)
-        .where(GenerationRun.encounter_id == encounter_id)
-        .order_by(GenerationRun.created_at.desc(), GenerationRun.id.desc())
-        .limit(1)
-    )
-
-    latest_normalization = db.scalar(
-        select(NormalizationRun)
-        .where(NormalizationRun.encounter_id == encounter_id)
-        .order_by(NormalizationRun.created_at.desc(), NormalizationRun.id.desc())
-        .limit(1)
-    )
-
+    # Latest processing job for this encounter, deterministic ordering.
     latest_job = db.scalar(
         select(ProcessingJob)
         .where(
@@ -215,6 +203,36 @@ def get_pipeline_status(
         .order_by(ProcessingJob.created_at.desc(), ProcessingJob.id.desc())
         .limit(1)
     )
+
+    # Correlate all records to the latest execution UUID. Only records with a
+    # non-NULL execution_id can be safely attributed to a specific execution.
+    #
+    # NULL execution_id is ambiguous: it may mean pre-migration legacy data,
+    # a new queued job not yet claimed, a retried job awaiting re-claim, or a
+    # direct process_encounter() call without a job. We cannot reliably
+    # distinguish these cases, so we never fall back to encounter-level
+    # NULL-execution records. Doing so could expose a historical draft as
+    # belonging to a current job.
+    execution_id = latest_job.execution_id if latest_job else None
+
+    latest_normalization = None
+    latest_generation = None
+    if execution_id is not None:
+        # Correlated mode: select records by execution_id.
+        latest_normalization = db.scalar(
+            select(NormalizationRun)
+            .where(NormalizationRun.execution_id == execution_id)
+            .order_by(NormalizationRun.created_at.desc(), NormalizationRun.id.desc())
+            .limit(1)
+        )
+        latest_generation = db.scalar(
+            select(GenerationRun)
+            .where(GenerationRun.execution_id == execution_id)
+            .order_by(GenerationRun.created_at.desc(), GenerationRun.id.desc())
+            .limit(1)
+        )
+    # When execution_id is NULL (or no job exists), latest_normalization and
+    # latest_generation remain None. No legacy fallback is performed.
 
     latest_validation = None
     draft_version = None
@@ -230,47 +248,82 @@ def get_pipeline_status(
             .limit(1)
         )
 
+    # doctor_review_completed requires a final decision, not mere initiation.
+    # 'requested_changes' is an initiated/provisional state, not completion.
     doctor_review_completed = db.scalar(
-        select(DoctorReview).where(DoctorReview.encounter_id == encounter_id).limit(1)
+        select(DoctorReview)
+        .where(
+            DoctorReview.encounter_id == encounter_id,
+            DoctorReview.decision.in_(("approved", "rejected")),
+        )
+        .limit(1)
     ) is not None
 
-    # Reconstruct stage statuses from persisted records.
+    # Reconstruct stage statuses from persisted records. Never report
+    # build_context as success merely because a job exists or because legacy
+    # NULL-execution records exist without a current execution.
     stage_statuses: dict[str, str] = {}
-    stage_statuses["build_context"] = "success"
-    stage_statuses["extract_documents"] = "skipped"
-    stage_statuses["ocr"] = "skipped"
-    stage_statuses["transcribe_audio"] = "skipped"
-    stage_statuses["normalize"] = "skipped"
-    stage_statuses["generate_provider"] = "skipped"
-    stage_statuses["generate"] = "skipped"
-    stage_statuses["validate"] = "skipped"
-
-    if latest_job is not None:
-        stage_statuses["build_context"] = "success"
-        if latest_job.status == "queued":
-            overall_job = "queued"
-        elif latest_job.status == "running":
-            overall_job = "running"
-        elif latest_job.status == "completed":
-            overall_job = "completed"
-        elif latest_job.status == "failed":
-            overall_job = "failed"
-        else:
-            overall_job = latest_job.status
-    else:
+    if latest_job is None:
+        # No job at all: all stages are not_started. Legacy NULL-execution
+        # records are not exposed through this endpoint.
+        stage_statuses["build_context"] = "not_started"
+        stage_statuses["extract_documents"] = "not_started"
+        stage_statuses["ocr"] = "not_started"
+        stage_statuses["transcribe_audio"] = "not_started"
+        stage_statuses["normalize"] = "not_started"
+        stage_statuses["generate_provider"] = "not_started"
+        stage_statuses["generate"] = "not_started"
+        stage_statuses["validate"] = "not_started"
         overall_job = None
-
-    if latest_normalization is not None:
-        stage_statuses["normalize"] = latest_normalization.status
-        stage_statuses["generate_provider"] = "success" if latest_generation else "skipped"
-        stage_statuses["generate"] = latest_generation.status if latest_generation else "skipped"
-
-    if latest_generation is not None:
-        stage_statuses["generate_provider"] = "success"
-        stage_statuses["generate"] = latest_generation.status
-
-    if latest_validation is not None:
-        stage_statuses["validate"] = latest_validation.status
+    elif latest_job.status == "queued":
+        stage_statuses["build_context"] = "pending"
+        stage_statuses["extract_documents"] = "skipped"
+        stage_statuses["ocr"] = "skipped"
+        stage_statuses["transcribe_audio"] = "skipped"
+        stage_statuses["normalize"] = "skipped"
+        stage_statuses["generate_provider"] = "skipped"
+        stage_statuses["generate"] = "skipped"
+        stage_statuses["validate"] = "skipped"
+        overall_job = "queued"
+    elif latest_job.status == "running":
+        stage_statuses["build_context"] = "running"
+        stage_statuses["extract_documents"] = "skipped"
+        stage_statuses["ocr"] = "skipped"
+        stage_statuses["transcribe_audio"] = "skipped"
+        stage_statuses["normalize"] = "skipped"
+        stage_statuses["generate_provider"] = "skipped"
+        stage_statuses["generate"] = "skipped"
+        stage_statuses["validate"] = "skipped"
+        overall_job = "running"
+    else:
+        # completed or failed: build_context must have been reached
+        stage_statuses["build_context"] = "success"
+        if latest_normalization is not None:
+            stage_statuses["extract_documents"] = "success"
+            stage_statuses["ocr"] = "success"
+            stage_statuses["transcribe_audio"] = "skipped"
+            stage_statuses["normalize"] = latest_normalization.status
+            stage_statuses["generate_provider"] = (
+                "success" if latest_generation else "skipped"
+            )
+            stage_statuses["generate"] = (
+                latest_generation.status if latest_generation else "skipped"
+            )
+            if latest_validation is not None:
+                stage_statuses["validate"] = latest_validation.status
+            else:
+                stage_statuses["validate"] = "skipped"
+        else:
+            stage_statuses["extract_documents"] = "skipped"
+            stage_statuses["ocr"] = "skipped"
+            stage_statuses["transcribe_audio"] = "skipped"
+            stage_statuses["normalize"] = "skipped"
+            stage_statuses["generate_provider"] = "skipped"
+            stage_statuses["generate"] = "skipped"
+            stage_statuses["validate"] = "skipped"
+        overall_job: Literal["queued", "running", "completed", "failed", "cancelled"] = (
+            latest_job.status  # type: ignore[assignment]
+        )
 
     # Provider modes from persisted records.
     provider_modes: dict[str, str] = {}
@@ -279,7 +332,7 @@ def get_pipeline_status(
     if latest_generation is not None and latest_generation.provider:
         provider_modes["generation"] = latest_generation.provider
 
-    # Validation issues from the validation result linked to this attempt.
+    # Validation issues from the validation result linked to this execution.
     validation_issues = []
     validation_can_proceed = False
     warnings: list[str] = []
@@ -307,7 +360,11 @@ def get_pipeline_status(
 
     # Determine overall status.
     if latest_job is not None and latest_job.status in ("queued", "running"):
-        overall_status: Literal["success", "partial", "empty", "error", "queued", "running", "not_started"] = latest_job.status  # type: ignore[assignment]
+        overall_status: Literal[
+            "success", "partial", "empty", "error", "queued", "running", "not_started"
+        ] = latest_job.status  # type: ignore[assignment]
+    elif latest_job is not None and latest_job.status == "failed":
+        overall_status = "error"
     elif latest_generation is None:
         overall_status = "not_started"
     elif latest_validation is None:
@@ -316,9 +373,7 @@ def get_pipeline_status(
         vs = latest_validation.status
         if vs in ("critical", "errors"):
             overall_status = "error"
-        elif vs == "warning":
-            overall_status = "partial"
-        elif vs == "info_only":
+        elif vs in ("warnings", "info_only"):
             overall_status = "partial"
         else:
             overall_status = "success"
@@ -329,11 +384,17 @@ def get_pipeline_status(
     )
     summary_status = summary.status if summary else None
     pdf_eligible = bool(summary_status == "approved")
+
+    # Review eligibility: usable current draft + validation permits + summary
+    # not already approved/in_review + current execution not in a transient
+    # state (queued/running/failed/inconsistent).
+    execution_valid = latest_job is None or latest_job.status == "completed"
     can_proceed_to_review = bool(
         draft_exists
+        and draft_status_val == "draft"
         and validation_can_proceed
-        and summary_status != "approved"
-        and summary_status != "in_review"
+        and summary_status not in ("approved", "in_review")
+        and execution_valid
     )
 
     return PipelineStatusResponse(

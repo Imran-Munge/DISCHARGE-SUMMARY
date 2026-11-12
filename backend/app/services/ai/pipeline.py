@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import random
 import time
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -162,6 +162,7 @@ class PipelineOrchestrator:
         db: Session,
         tenant_id: UUID,
         encounter_id: UUID,
+        execution_id: UUID | None = None,
     ) -> PipelineResult:
         """Run the full AI processing pipeline for an encounter.
 
@@ -169,6 +170,9 @@ class PipelineOrchestrator:
             db: SQLAlchemy session.
             tenant_id: Tenant scope.
             encounter_id: Encounter scope.
+            execution_id: Optional execution UUID correlating all records
+                persisted during this execution. When None, records are
+                uncorrelated (direct callers without a processing job).
 
         Returns:
             PipelineResult with normalization, generation, and validation
@@ -500,6 +504,7 @@ class PipelineOrchestrator:
                         tenant_id=tenant_id,
                         encounter_id=encounter_id,
                         result=normalization_result,
+                        execution_id=execution_id,
                     )
             except Exception as exc:
                 result.warnings.append(
@@ -547,6 +552,7 @@ class PipelineOrchestrator:
                         tenant_id=tenant_id,
                         encounter_id=encounter_id,
                         result=generation_result,
+                        execution_id=execution_id,
                     )
 
                     # Persist draft version (always "draft" status)
@@ -693,6 +699,7 @@ class PipelineOrchestrator:
                 db=db,
                 tenant_id=tenant_id,
                 encounter_id=encounter_id,
+                execution_id=claimed_job.execution_id,
             )
 
             # Determine final job status based on pipeline result

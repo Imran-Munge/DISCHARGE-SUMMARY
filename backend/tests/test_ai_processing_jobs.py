@@ -341,6 +341,100 @@ class ProcessingJobLifecycleTests(unittest.TestCase):
             self.assertIsNone(retried)
 
     # ------------------------------------------------------------------
+    # Execution UUID correlation
+    # ------------------------------------------------------------------
+
+    def test_claim_processing_job_generates_execution_id(self):
+        """Claiming a queued job generates a fresh execution UUID."""
+        with Session(self.engine) as db:
+            tenant, user, patient, encounter = self._create_workspace(db)
+
+            job = create_processing_job(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                job_type="discharge_summary_generation",
+            )
+            db.commit()
+            self.assertIsNone(job.execution_id)
+
+            claimed = claim_processing_job(db=db, job_id=job.id)
+            db.commit()
+
+            self.assertIsNotNone(claimed)
+            self.assertIsNotNone(claimed.execution_id)
+            # execution_id is a valid UUID instance
+            self.assertIsInstance(claimed.execution_id, UUID)
+
+    def test_retry_processing_job_clears_execution_id(self):
+        """Re-queueing a failed job clears the previous execution_id."""
+        with Session(self.engine) as db:
+            tenant, user, patient, encounter = self._create_workspace(db)
+
+            job = create_processing_job(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                job_type="discharge_summary_generation",
+            )
+            db.commit()
+
+            claimed = claim_processing_job(db=db, job_id=job.id)
+            db.commit()
+            self.assertIsNotNone(claimed.execution_id)
+            execution_id_before = claimed.execution_id
+
+            fail_processing_job(db=db, job_id=job.id, failure_details="Transient")
+            db.commit()
+
+            retried = retry_processing_job(db=db, job_id=job.id)
+            db.commit()
+
+            self.assertIsNotNone(retried)
+            self.assertEqual(retried.status, "queued")
+            # execution_id is cleared on re-queue
+            self.assertIsNone(retried.execution_id)
+            # Job UUID is retained
+            self.assertEqual(retried.id, job.id)
+
+    def test_retry_reuses_job_uuid_but_new_execution_uuid(self):
+        """A retried job keeps its UUID but gets a new execution UUID on next claim."""
+        with Session(self.engine) as db:
+            tenant, user, patient, encounter = self._create_workspace(db)
+
+            job = create_processing_job(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                job_type="discharge_summary_generation",
+            )
+            db.commit()
+
+            # First claim
+            claimed_1 = claim_processing_job(db=db, job_id=job.id)
+            db.commit()
+            exec_1 = claimed_1.execution_id
+
+            fail_processing_job(db=db, job_id=job.id, failure_details="Err")
+            db.commit()
+
+            # Re-queue clears execution_id
+            retried = retry_processing_job(db=db, job_id=job.id)
+            db.commit()
+            self.assertIsNone(retried.execution_id)
+
+            # Second claim generates a new execution UUID
+            claimed_2 = claim_processing_job(db=db, job_id=job.id)
+            db.commit()
+            exec_2 = claimed_2.execution_id
+
+            # Same job UUID, different execution UUID
+            self.assertEqual(claimed_1.id, claimed_2.id)
+            self.assertIsNotNone(exec_1)
+            self.assertIsNotNone(exec_2)
+            self.assertNotEqual(exec_1, exec_2)
+
+    # ------------------------------------------------------------------
     # Idempotency: duplicate active job prevention
     # ------------------------------------------------------------------
 

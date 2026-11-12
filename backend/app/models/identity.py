@@ -569,6 +569,7 @@ class NormalizationRun(UUIDPrimaryKey, Timestamped, Base):
         ),
         Index("ix_normalization_runs_encounter", "encounter_id"),
         Index("ix_normalization_runs_tenant_created", "tenant_id", "created_at"),
+        Index("ix_normalization_runs_execution", "execution_id"),
         ForeignKeyConstraint(
             ["tenant_id", "encounter_id"],
             ["encounters.tenant_id", "encounters.id"],
@@ -590,6 +591,9 @@ class NormalizationRun(UUIDPrimaryKey, Timestamped, Base):
     errors: Mapped[list[str] | None] = mapped_column(JSONList, nullable=True)
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     model: Mapped[str | None] = mapped_column(String(128))
+    execution_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -608,6 +612,7 @@ class GenerationRun(UUIDPrimaryKey, Timestamped, Base):
         ),
         Index("ix_generation_runs_encounter", "encounter_id"),
         Index("ix_generation_runs_tenant_created", "tenant_id", "created_at"),
+        Index("ix_generation_runs_execution", "execution_id"),
         ForeignKeyConstraint(
             ["tenant_id", "encounter_id"],
             ["encounters.tenant_id", "encounters.id"],
@@ -626,6 +631,9 @@ class GenerationRun(UUIDPrimaryKey, Timestamped, Base):
     input_artifact_ids: Mapped[list[UUID] | None] = mapped_column(JSONList, nullable=True)
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     model: Mapped[str | None] = mapped_column(String(128))
+    execution_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True
+    )
 
     sections: Mapped[list["DraftSection"]] = relationship(
         back_populates="generation", cascade="all, delete-orphan"
@@ -896,6 +904,7 @@ class ProcessingJob(UUIDPrimaryKey, Timestamped, Base):
         Index("ix_processing_jobs_status_created", "status", "created_at"),
         Index("ix_processing_jobs_type_status", "job_type", "status"),
         Index("ix_processing_jobs_tenant", "tenant_id"),
+        Index("ix_processing_jobs_execution", "execution_id"),
         ForeignKeyConstraint(
             ["tenant_id"],
             ["tenants.id"],
@@ -904,7 +913,7 @@ class ProcessingJob(UUIDPrimaryKey, Timestamped, Base):
         ),
     )
 
-    tenant_id: Mapped[UUID] = mapped_column(
+    tenant_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True
     )
     encounter_id: Mapped[UUID | None] = mapped_column(
@@ -917,4 +926,7 @@ class ProcessingJob(UUIDPrimaryKey, Timestamped, Base):
     failure_details: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    execution_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True
+    )
 

@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from unittest.mock import patch
 
@@ -23,11 +24,15 @@ from app.models import (
     DraftVersion,
     Encounter,
     GenerationRun,
+    NormalizationRun,
     Patient,
+    ProcessingJob,
     Tenant,
     TenantMembership,
     UploadObject,
     User,
+    ValidationIssue,
+    ValidationResult,
 )
 from app.schemas.auth import UploadCreateRequest
 from app.schemas.encounters import EncounterCreate, EncounterUpdate
@@ -636,6 +641,892 @@ class DoctorReviewContractTests(unittest.TestCase):
             headers={"Origin": "http://localhost:3000"},
         )
         self.assertEqual(response.status_code, 422)
+
+
+class PipelineStatusContractTests(unittest.TestCase):
+    """HTTP-level contract tests for GET /v1/encounters/{id}/pipeline-status.
+
+    Verifies persisted pipeline state is exposed correctly for refresh recovery
+    and that all security/workflow rules are preserved.
+    """
+
+    def setUp(self):
+        self.engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+
+        @event.listens_for(self.engine, "connect")
+        def enable_foreign_keys(connection, _record):
+            cursor = connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+        Base.metadata.create_all(self.engine)
+        self.db = Session(self.engine)
+
+        self.tenant = Tenant(name="Pipeline Hospital", status="active", timezone="Asia/Kolkata")
+        self.doctor = User(
+            username="dr.pipe", email="doctor.pipe@example.invalid",
+            status="active", email_verified=True,
+        )
+        self.other_tenant = Tenant(name="Other Hospital", status="active", timezone="Asia/Kolkata")
+        self.other_user = User(
+            username="other.pipe", email="other.pipe@example.invalid",
+            status="active", email_verified=True,
+        )
+        self.db.add_all([self.tenant, self.doctor, self.other_tenant, self.other_user])
+        self.db.flush()
+        self.db.add_all([
+            TenantMembership(tenant_id=self.tenant.id, user_id=self.doctor.id, role="doctor", status="active"),
+            TenantMembership(tenant_id=self.other_tenant.id, user_id=self.other_user.id, role="doctor", status="active"),
+        ])
+        self.patient = Patient(
+            tenant_id=self.tenant.id, owner_user_id=self.doctor.id,
+            patient_code="PT-PIPE", name="Pipeline Patient", phone="+919876543210",
+        )
+        self.db.add(self.patient)
+        self.db.flush()
+        self.encounter = Encounter(
+            tenant_id=self.tenant.id, patient_id=self.patient.id,
+            encounter_number="ENC-PIPE-1", created_by_user_id=self.doctor.id,
+        )
+        self.db.add(self.encounter)
+        self.db.flush()
+        self.summary = DischargeSummary(
+            tenant_id=self.tenant.id, patient_id=self.patient.id,
+            encounter_id=self.encounter.id, template_type="standard",
+            status="draft", created_by_user_id=self.doctor.id, updated_by_user_id=self.doctor.id,
+        )
+        self.db.add(self.summary)
+        self.db.commit()
+
+        self.identity = AuthenticatedUser(self.doctor, AuthSession(user_id=self.doctor.id, token_hash="d" * 64), False)
+
+        def db_dependency():
+            yield self.db
+
+        def identity_dependency():
+            if self.identity is None:
+                raise HTTPException(status_code=401, detail="Authentication required")
+            return self.identity
+
+        self._old_overrides = app.dependency_overrides.copy()
+        app.dependency_overrides[get_db] = db_dependency
+        app.dependency_overrides[get_authenticated_user] = identity_dependency
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(self._old_overrides)
+        self.db.close()
+        Base.metadata.drop_all(self.engine)
+        self.engine.dispose()
+
+    def _url(self, encounter_id=None):
+        return f"/v1/encounters/{encounter_id or self.encounter.id}/pipeline-status"
+
+    def _get(self, encounter_id=None):
+        return self.client.get(
+            self._url(encounter_id),
+            headers={"Origin": "http://localhost:3000"},
+        )
+
+    def _make_generation(self, status="success", provider="mock", model="mock-v1", created_at=None,
+                         version_number=None):
+        run = GenerationRun(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            status=status, provider=provider, model=model,
+        )
+        if created_at is not None:
+            run.created_at = created_at
+        self.db.add(run)
+        self.db.flush()
+        if version_number is None:
+            max_version = self.db.scalar(
+                select(DraftVersion.version_number)
+                .where(DraftVersion.encounter_id == self.encounter.id)
+                .order_by(DraftVersion.version_number.desc())
+                .limit(1)
+            )
+            version_number = (max_version or 0) + 1
+        version = DraftVersion(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            generation_id=run.id, version_number=version_number, status="draft",
+        )
+        self.db.add(version)
+        self.db.flush()
+        return run, version
+
+    def _make_validation(self, generation, status="valid", can_proceed=True, issues=None):
+        vr = ValidationResult(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            generation_run_id=generation.id, status=status,
+            can_proceed_to_review=can_proceed, summary="validation summary",
+            issues=issues or [],
+        )
+        self.db.add(vr)
+        self.db.flush()
+        for issue in issues or []:
+            self.db.add(ValidationIssue(
+                validation_result_id=vr.id,
+                severity=issue["severity"], field=issue["field"],
+                description=issue["description"],
+                source_references=list(issue.get("source_references", [])),
+                section=issue.get("section"),
+            ))
+        self.db.commit()
+        return vr
+
+    def _make_job(self, status="completed", job_type="discharge_summary_generation", created_at=None,
+                  failure_details=None):
+        job = ProcessingJob(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            job_type=job_type, status=status, retry_count=0,
+            failure_details=failure_details,
+        )
+        if created_at is not None:
+            job.created_at = created_at
+        self.db.add(job)
+        self.db.flush()
+        return job
+
+    def _make_normalization(self, status="success", provider="mock", model="mock-v1", created_at=None,
+                            warnings=None, errors=None):
+        nr = NormalizationRun(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            provider=provider, model=model, status=status,
+            warnings=list(warnings) if warnings else None,
+            errors=list(errors) if errors else None,
+        )
+        if created_at is not None:
+            nr.created_at = created_at
+        self.db.add(nr)
+        self.db.flush()
+        return nr
+
+    def _make_job_with_execution(self, status="completed", execution_id=None,
+                                  job_type="discharge_summary_generation", created_at=None,
+                                  failure_details=None):
+        job = ProcessingJob(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            job_type=job_type, status=status, retry_count=0,
+            execution_id=execution_id, failure_details=failure_details,
+        )
+        if created_at is not None:
+            job.created_at = created_at
+        self.db.add(job)
+        self.db.flush()
+        return job
+
+    def _make_generation_with_execution(self, status="success", execution_id=None,
+                                         provider="mock", model="mock-v1", created_at=None,
+                                         version_number=None):
+        run = GenerationRun(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            status=status, provider=provider, model=model,
+            execution_id=execution_id,
+        )
+        if created_at is not None:
+            run.created_at = created_at
+        self.db.add(run)
+        self.db.flush()
+        if version_number is None:
+            max_version = self.db.scalar(
+                select(DraftVersion.version_number)
+                .where(DraftVersion.encounter_id == self.encounter.id)
+                .order_by(DraftVersion.version_number.desc())
+                .limit(1)
+            )
+            version_number = (max_version or 0) + 1
+        version = DraftVersion(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            generation_id=run.id, version_number=version_number, status="draft",
+        )
+        self.db.add(version)
+        self.db.flush()
+        return run, version
+
+    def _make_normalization_with_execution(self, status="success", execution_id=None,
+                                            provider="mock", model="mock-v1", created_at=None,
+                                            warnings=None, errors=None):
+        nr = NormalizationRun(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            provider=provider, model=model, status=status,
+            execution_id=execution_id,
+            warnings=list(warnings) if warnings else None,
+            errors=list(errors) if errors else None,
+        )
+        if created_at is not None:
+            nr.created_at = created_at
+        self.db.add(nr)
+        self.db.flush()
+        return nr
+
+    def test_no_pipeline_activity(self):
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["encounter_id"], str(self.encounter.id))
+        self.assertEqual(data["overall_status"], "not_started")
+        self.assertIsNone(data["job_status"])
+        self.assertFalse(data["draft_exists"])
+        self.assertIsNone(data["draft_version_id"])
+        self.assertFalse(data["can_proceed_to_doctor_review"])
+        self.assertFalse(data["doctor_review_completed"])
+        self.assertFalse(data["pdf_eligible"])
+
+    def test_queued_pipeline(self):
+        self._make_job(status="queued")
+        self.db.commit()
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["overall_status"], "queued")
+        self.assertEqual(data["job_status"], "queued")
+
+    def test_running_pipeline(self):
+        self._make_job(status="running")
+        self.db.commit()
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["overall_status"], "running")
+        self.assertEqual(data["job_status"], "running")
+
+    def test_successful_pipeline_with_draft(self):
+        exec_id = uuid4()
+        t = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        self._make_job_with_execution(status="completed", execution_id=exec_id, created_at=t)
+        generation, version = self._make_generation_with_execution(
+            status="success", execution_id=exec_id, created_at=t
+        )
+        self._make_validation(generation, status="valid", can_proceed=True)
+        self.db.commit()
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["overall_status"], "success")
+        self.assertEqual(data["job_status"], "completed")
+        self.assertTrue(data["draft_exists"])
+        self.assertEqual(data["draft_version_id"], str(version.id))
+        self.assertEqual(data["draft_version_number"], 1)
+        self.assertEqual(data["draft_status"], "draft")
+        self.assertTrue(data["can_proceed_to_doctor_review"])
+        self.assertFalse(data["doctor_review_completed"])
+        self.assertFalse(data["pdf_eligible"])
+
+    def test_partial_pipeline(self):
+        exec_id = uuid4()
+        t = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        self._make_job_with_execution(status="completed", execution_id=exec_id, created_at=t)
+        generation, _ = self._make_generation_with_execution(
+            status="partial", execution_id=exec_id, created_at=t
+        )
+        self._make_validation(generation, status="warnings", can_proceed=True)
+        self.db.commit()
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["overall_status"], "partial")
+        self.assertTrue(data["draft_exists"])
+
+    def test_failed_pipeline(self):
+        self._make_job_with_execution(status="failed", execution_id=uuid4(), failure_details="Provider timeout")
+        self.db.commit()
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["overall_status"], "error")
+        self.assertEqual(data["job_status"], "failed")
+        self.assertIn("Provider timeout", data["errors"])
+
+    def test_multiple_attempts_selects_latest(self):
+        exec_1 = uuid4()
+        exec_2 = uuid4()
+        base = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        t2 = base + timedelta(seconds=1)
+
+        self._make_job_with_execution(status="completed", execution_id=exec_1, created_at=base)
+        run_a, version_a = self._make_generation_with_execution(
+            status="success", execution_id=exec_1, provider="mock-a", created_at=base
+        )
+        self._make_validation(run_a, status="valid", can_proceed=True)
+
+        self._make_job_with_execution(status="completed", execution_id=exec_2, created_at=t2)
+        run_b, version_b = self._make_generation_with_execution(
+            status="success", execution_id=exec_2, provider="mock-b", created_at=t2
+        )
+        self._make_validation(run_b, status="valid", can_proceed=True)
+        self.db.commit()
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        # Latest attempt (exec_2) must be selected, not exec_1.
+        self.assertEqual(data["draft_version_id"], str(version_b.id))
+        self.assertEqual(data["provider_modes"].get("generation"), "mock-b")
+        self.assertEqual(data["draft_status"], "draft")
+
+    def test_attempt_consistency(self):
+        """Selected generation, draft version, and validation belong to the same attempt."""
+        exec_id = uuid4()
+        t = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        self._make_job_with_execution(status="completed", execution_id=exec_id, created_at=t)
+        generation, version = self._make_generation_with_execution(
+            status="success", execution_id=exec_id, created_at=t
+        )
+        vr = self._make_validation(generation, status="valid", can_proceed=True)
+        self.db.commit()
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["draft_version_id"], str(version.id))
+        self.assertTrue(data["validation_can_proceed_to_review"])
+        # Validation result linked to the same generation run.
+        self.assertEqual(str(vr.generation_run_id), str(generation.id))
+
+    def test_validation_issues_and_warnings_errors(self):
+        exec_id = uuid4()
+        t = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        self._make_job_with_execution(status="completed", execution_id=exec_id, created_at=t)
+        generation, _ = self._make_generation_with_execution(
+            status="success", execution_id=exec_id, created_at=t
+        )
+        issues = [
+            {"severity": "error", "field": "final_diagnosis", "description": "Missing final diagnosis",
+             "source_references": ["upload:uuid#page:1"], "section": "diagnosis"},
+            {"severity": "warning", "field": "medications", "description": "Dosage unclear",
+             "source_references": [], "section": "medications"},
+        ]
+        self._make_validation(generation, status="errors", can_proceed=False, issues=issues)
+        self._make_normalization_with_execution(
+            status="success", execution_id=exec_id, warnings=["norm warning"], errors=["norm error"], created_at=t
+        )
+        self.db.commit()
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(len(data["validation_issues"]), 2)
+        self.assertEqual(data["validation_issues"][0]["severity"], "error")
+        self.assertEqual(data["validation_issues"][0]["field"], "final_diagnosis")
+        self.assertEqual(data["validation_issues"][0]["source_references"], ["upload:uuid#page:1"])
+        self.assertFalse(data["validation_can_proceed_to_review"])
+        self.assertIn("norm warning", data["warnings"])
+        self.assertIn("norm error", data["errors"])
+
+    def test_missing_optional_records(self):
+        exec_id = uuid4()
+        t = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        self._make_job_with_execution(status="completed", execution_id=exec_id, created_at=t)
+        generation, version = self._make_generation_with_execution(
+            status="success", execution_id=exec_id, created_at=t
+        )
+        # No validation result, no normalization run.
+        self.db.commit()
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertTrue(data["draft_exists"])
+        self.assertEqual(data["draft_version_id"], str(version.id))
+        self.assertEqual(data["validation_issues"], [])
+        self.assertFalse(data["validation_can_proceed_to_review"])
+        self.assertFalse(data["can_proceed_to_doctor_review"])
+
+    def test_unauthorized_access(self):
+        self.identity = None
+        response = self._get()
+        self.assertEqual(response.status_code, 401)
+
+    def test_cross_tenant_access_is_404(self):
+        other_patient = Patient(
+            tenant_id=self.other_tenant.id, owner_user_id=self.other_user.id,
+            patient_code="PT-OTHER-PIPE", name="Other Patient", phone="+919876543211",
+        )
+        self.db.add(other_patient)
+        self.db.flush()
+        other_encounter = Encounter(
+            tenant_id=self.other_tenant.id, patient_id=other_patient.id,
+            encounter_number="ENC-OTHER-PIPE", created_by_user_id=self.other_user.id,
+        )
+        self.db.add(other_encounter)
+        self.db.commit()
+        response = self._get(encounter_id=other_encounter.id)
+        self.assertEqual(response.status_code, 404)
+
+    def test_non_existent_encounter(self):
+        response = self._get(encounter_id=uuid4())
+        self.assertEqual(response.status_code, 404)
+
+    def test_deterministic_ordering_when_timestamps_tie(self):
+        """Same created_at across attempts: execution_id correlation selects
+        deterministically, not by timestamp."""
+        exec_1 = uuid4()
+        exec_2 = uuid4()
+        fixed = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+        self._make_job_with_execution(status="completed", execution_id=exec_1, created_at=fixed)
+        run_a, version_a = self._make_generation_with_execution(
+            status="success", execution_id=exec_1, provider="mock-a", created_at=fixed
+        )
+
+        self._make_job_with_execution(status="completed", execution_id=exec_2, created_at=fixed)
+        run_b, version_b = self._make_generation_with_execution(
+            status="error", execution_id=exec_2, provider="mock-b", created_at=fixed
+        )
+        self.db.commit()
+
+        # Ordering by execution_id (from latest job) is fully deterministic.
+        # Repeated calls must return the same attempt.
+        first = self._get().json()
+        second = self._get().json()
+        self.assertEqual(first["draft_version_id"], second["draft_version_id"])
+        self.assertEqual(first["provider_modes"].get("generation"), second["provider_modes"].get("generation"))
+        # The selected attempt must be one of the two created runs.
+        self.assertIn(first["draft_version_id"], [str(version_a.id), str(version_b.id)])
+
+    def test_successful_attempt_1_then_running_attempt_2(self):
+        """Attempt 1 succeeds; Attempt 2 is running. Endpoint reports Attempt 2's
+        running state without exposing Attempt 1's draft as current."""
+        exec_1 = uuid4()
+        exec_2 = uuid4()
+        t1 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        t2 = datetime(2026, 1, 2, 12, 0, 0, tzinfo=timezone.utc)
+
+        self._make_job_with_execution(status="completed", execution_id=exec_1, created_at=t1)
+        gen_1, ver_1 = self._make_generation_with_execution(
+            status="success", execution_id=exec_1, version_number=1, created_at=t1
+        )
+        self._make_validation(gen_1, status="valid", can_proceed=True)
+
+        # Attempt 2: running, no generation yet. Created after Attempt 1.
+        self._make_job_with_execution(
+            status="running", execution_id=exec_2, created_at=t2,
+        )
+        self.db.commit()
+
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["overall_status"], "running")
+        self.assertEqual(data["job_status"], "running")
+        # Attempt 1's draft must NOT be exposed as current (different execution).
+        self.assertFalse(data["draft_exists"])
+        self.assertIsNone(data["draft_version_id"])
+        self.assertFalse(data["can_proceed_to_doctor_review"])
+        self.assertFalse(data["pdf_eligible"])
+
+    def test_successful_attempt_1_then_failed_attempt_2_before_generation(self):
+        """Attempt 1 succeeds; Attempt 2 fails before creating a GenerationRun.
+        Endpoint reports error and does not expose Attempt 1's draft as current."""
+        exec_1 = uuid4()
+        exec_2 = uuid4()
+        t1 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        t2 = datetime(2026, 1, 2, 12, 0, 0, tzinfo=timezone.utc)
+
+        self._make_job_with_execution(status="completed", execution_id=exec_1, created_at=t1)
+        gen_1, ver_1 = self._make_generation_with_execution(
+            status="success", execution_id=exec_1, version_number=1, created_at=t1
+        )
+        self._make_validation(gen_1, status="valid", can_proceed=True)
+
+        # Attempt 2: failed, no generation.
+        self._make_job_with_execution(
+            status="failed", execution_id=exec_2,
+            failure_details="Provider timeout", created_at=t2,
+        )
+        self.db.commit()
+
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["overall_status"], "error")
+        self.assertEqual(data["job_status"], "failed")
+        self.assertIn("Provider timeout", data["errors"])
+        # Attempt 1's draft must NOT be exposed as current (different execution).
+        self.assertFalse(data["draft_exists"])
+        self.assertIsNone(data["draft_version_id"])
+        self.assertFalse(data["can_proceed_to_doctor_review"])
+
+    def test_successful_attempt_1_then_successful_attempt_2(self):
+        """Both attempts succeed. Endpoint reports Attempt 2's data, not Attempt 1's."""
+        exec_1 = uuid4()
+        exec_2 = uuid4()
+        t1 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        t2 = datetime(2026, 1, 2, 12, 0, 0, tzinfo=timezone.utc)
+
+        self._make_job_with_execution(status="completed", execution_id=exec_1, created_at=t1)
+        gen_1, ver_1 = self._make_generation_with_execution(
+            status="success", execution_id=exec_1, provider="mock-a", version_number=1, created_at=t1
+        )
+        self._make_validation(gen_1, status="valid", can_proceed=True)
+
+        self._make_job_with_execution(
+            status="completed", execution_id=exec_2, created_at=t2,
+        )
+        gen_2, ver_2 = self._make_generation_with_execution(
+            status="success", execution_id=exec_2, provider="mock-b", version_number=2, created_at=t2
+        )
+        self._make_validation(gen_2, status="valid", can_proceed=True)
+        self.db.commit()
+
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["overall_status"], "success")
+        self.assertEqual(data["job_status"], "completed")
+        # Attempt 2's data must be selected, not Attempt 1's.
+        self.assertEqual(data["draft_version_id"], str(ver_2.id))
+        self.assertEqual(data["draft_version_number"], 2)
+        self.assertEqual(data["provider_modes"].get("generation"), "mock-b")
+        self.assertTrue(data["can_proceed_to_doctor_review"])
+
+    def test_queued_retry_no_current_execution_does_not_expose_older_draft(self):
+        """A queued retry (execution_id cleared) must not expose an older
+        draft from a previous execution as current."""
+        exec_1 = uuid4()
+        t1 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        t2 = datetime(2026, 1, 2, 12, 0, 0, tzinfo=timezone.utc)
+
+        # Attempt 1: completed with draft.
+        self._make_job_with_execution(status="completed", execution_id=exec_1, created_at=t1)
+        gen_1, ver_1 = self._make_generation_with_execution(
+            status="success", execution_id=exec_1, version_number=1, created_at=t1
+        )
+        self._make_validation(gen_1, status="valid", can_proceed=True)
+
+        # Retry: job re-queued, execution_id cleared. No new generation yet.
+        self._make_job_with_execution(
+            status="queued", execution_id=None, created_at=t2,
+        )
+        self.db.commit()
+
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["overall_status"], "queued")
+        self.assertEqual(data["job_status"], "queued")
+        # No current execution: must not expose Attempt 1's draft as current.
+        self.assertFalse(data["draft_exists"])
+        self.assertIsNone(data["draft_version_id"])
+        self.assertFalse(data["can_proceed_to_doctor_review"])
+
+    def test_missing_correlation_on_new_execution(self):
+        """A new execution UUID with no correlated records must not silently
+        substitute an older generation or draft."""
+        exec_1 = uuid4()
+        exec_2 = uuid4()
+        t1 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        t2 = datetime(2026, 1, 2, 12, 0, 0, tzinfo=timezone.utc)
+
+        # Attempt 1: completed with draft.
+        self._make_job_with_execution(status="completed", execution_id=exec_1, created_at=t1)
+        gen_1, ver_1 = self._make_generation_with_execution(
+            status="success", execution_id=exec_1, version_number=1, created_at=t1
+        )
+        self._make_validation(gen_1, status="valid", can_proceed=True)
+
+        # Attempt 2: job exists with execution_id, but no records persisted yet.
+        self._make_job_with_execution(
+            status="running", execution_id=exec_2, created_at=t2,
+        )
+        self.db.commit()
+
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["overall_status"], "running")
+        # No records for execution 2: must not fall back to execution 1's draft.
+        self.assertFalse(data["draft_exists"])
+        self.assertIsNone(data["draft_version_id"])
+
+    def test_legacy_pre_migration_compatibility(self):
+        """Pre-migration records (execution_id IS NULL) are NOT exposed through
+        this endpoint. NULL execution_id is ambiguous and cannot be reliably
+        distinguished from new uncorrelated records, so no legacy fallback is
+        performed. A historical draft must never be presented as current."""
+        # Create records without execution_id (simulating pre-migration data).
+        gen, ver = self._make_generation(status="success", version_number=1)
+        self._make_validation(gen, status="valid", can_proceed=True)
+        self.db.commit()
+
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        # No job exists and no correlated execution exists: no draft exposed.
+        self.assertEqual(data["overall_status"], "not_started")
+        self.assertIsNone(data["job_status"])
+        self.assertFalse(data["draft_exists"])
+        self.assertIsNone(data["draft_version_id"])
+        self.assertFalse(data["can_proceed_to_doctor_review"])
+        self.assertEqual(data["stage_statuses"]["build_context"], "not_started")
+
+    def test_historical_null_records_plus_new_queued_job_no_draft_exposed(self):
+        """Historical NULL-execution GenerationRun/DraftVersion + a new queued
+        job with NULL execution_id must not expose the historical draft as
+        current."""
+        exec_hist = uuid4()
+        t_hist = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        t_now = datetime(2026, 1, 2, 12, 0, 0, tzinfo=timezone.utc)
+
+        # Historical pre-migration records (NULL execution_id).
+        hist_gen = GenerationRun(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            status="success", provider="mock", model="mock-v1",
+            execution_id=None,
+        )
+        hist_gen.created_at = t_hist
+        self.db.add(hist_gen)
+        self.db.flush()
+        hist_ver = DraftVersion(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            generation_id=hist_gen.id, version_number=1, status="draft",
+        )
+        self.db.add(hist_ver)
+        self.db.flush()
+
+        # New queued job with NULL execution_id (not yet claimed).
+        self._make_job_with_execution(
+            status="queued", execution_id=None, created_at=t_now,
+        )
+        self.db.commit()
+
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["overall_status"], "queued")
+        self.assertEqual(data["job_status"], "queued")
+        # Historical draft must NOT be exposed as current.
+        self.assertFalse(data["draft_exists"])
+        self.assertIsNone(data["draft_version_id"])
+        self.assertFalse(data["can_proceed_to_doctor_review"])
+        self.assertFalse(data["pdf_eligible"])
+
+    def test_historical_null_records_plus_retried_queued_job_no_draft_exposed(self):
+        """Historical NULL-execution records + a retried queued job (execution_id
+        cleared) must not expose the historical draft as current."""
+        exec_hist = uuid4()
+        t_hist = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        t_now = datetime(2026, 1, 2, 12, 0, 0, tzinfo=timezone.utc)
+
+        # Historical pre-migration records (NULL execution_id).
+        hist_gen = GenerationRun(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            status="success", provider="mock", model="mock-v1",
+            execution_id=None,
+        )
+        hist_gen.created_at = t_hist
+        self.db.add(hist_gen)
+        self.db.flush()
+        hist_ver = DraftVersion(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            generation_id=hist_gen.id, version_number=1, status="draft",
+        )
+        self.db.add(hist_ver)
+        self.db.flush()
+
+        # Retried job: execution_id cleared, status queued.
+        self._make_job_with_execution(
+            status="queued", execution_id=None, created_at=t_now,
+        )
+        self.db.commit()
+
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["overall_status"], "queued")
+        self.assertEqual(data["job_status"], "queued")
+        # Historical draft must NOT be exposed as current.
+        self.assertFalse(data["draft_exists"])
+        self.assertIsNone(data["draft_version_id"])
+        self.assertFalse(data["can_proceed_to_doctor_review"])
+        self.assertFalse(data["pdf_eligible"])
+
+    def test_direct_process_encounter_null_execution_not_legacy(self):
+        """Records created by a direct process_encounter() call (NULL execution_id)
+        are not treated as legacy. No fallback exposes them without a correlated
+        execution."""
+        # Simulate direct process_encounter() output: NULL-execution records,
+        # no ProcessingJob at all.
+        gen = GenerationRun(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            status="success", provider="mock", model="mock-v1",
+            execution_id=None,
+        )
+        self.db.add(gen)
+        self.db.flush()
+        ver = DraftVersion(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            generation_id=gen.id, version_number=1, status="draft",
+        )
+        self.db.add(ver)
+        self.db.flush()
+        vr = ValidationResult(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            generation_run_id=gen.id, status="valid",
+            can_proceed_to_review=True, summary="validation summary",
+            issues=[],
+        )
+        self.db.add(vr)
+        self.db.commit()
+
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        # No job exists: no records exposed, even though NULL-execution
+        # records exist for this encounter.
+        self.assertEqual(data["overall_status"], "not_started")
+        self.assertFalse(data["draft_exists"])
+        self.assertFalse(data["can_proceed_to_doctor_review"])
+
+    def test_missing_execution_correlation_not_review_eligible(self):
+        """When no correlated execution exists, can_proceed_to_doctor_review
+        is False regardless of any NULL-execution records present."""
+        # NULL-execution generation + validation present, but no job.
+        gen = GenerationRun(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            status="success", provider="mock", model="mock-v1",
+            execution_id=None,
+        )
+        self.db.add(gen)
+        self.db.flush()
+        ver = DraftVersion(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            generation_id=gen.id, version_number=1, status="draft",
+        )
+        self.db.add(ver)
+        self.db.flush()
+        vr = ValidationResult(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            generation_run_id=gen.id, status="valid",
+            can_proceed_to_review=True, summary="validation summary",
+            issues=[],
+        )
+        self.db.add(vr)
+        self.db.commit()
+
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertFalse(data["can_proceed_to_doctor_review"])
+        self.assertFalse(data["draft_exists"])
+
+    def test_initiated_vs_completed_doctor_review(self):
+        """doctor_review_completed requires a final decision (approved/rejected),
+        not mere initiation (requested_changes)."""
+        gen, ver = self._make_generation(status="success", version_number=1)
+        self._make_validation(gen, status="valid", can_proceed=True)
+        self.db.commit()
+
+        # Initiated review (requested_changes) is not completed.
+        self.db.add(DoctorReview(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            draft_version_id=ver.id, reviewer_user_id=self.doctor.id,
+            decision="requested_changes", comments=None,
+        ))
+        self.db.commit()
+
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertFalse(data["doctor_review_completed"])
+
+        # Update the review to approved — now completed.
+        review = self.db.query(DoctorReview).one()
+        review.decision = "approved"
+        review.comments = None
+        self.db.commit()
+
+        response = self._get()
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertTrue(data["doctor_review_completed"])
+
+    def test_build_context_status_accuracy(self):
+        """build_context reflects actual job state, not merely job existence."""
+        # No job → not_started
+        response = self._get()
+        data = response.json()
+        self.assertEqual(data["stage_statuses"]["build_context"], "not_started")
+
+        # Queued job → pending
+        self._make_job_with_execution(status="queued")
+        self.db.commit()
+        response = self._get()
+        data = response.json()
+        self.assertEqual(data["stage_statuses"]["build_context"], "pending")
+
+        # Running job → running
+        self.db.query(ProcessingJob).delete()
+        self._make_job_with_execution(status="running")
+        self.db.commit()
+        response = self._get()
+        data = response.json()
+        self.assertEqual(data["stage_statuses"]["build_context"], "running")
+
+        # Completed job → success
+        self.db.query(ProcessingJob).delete()
+        self._make_job_with_execution(status="completed")
+        self.db.commit()
+        response = self._get()
+        data = response.json()
+        self.assertEqual(data["stage_statuses"]["build_context"], "success")
+
+    def test_review_eligibility_during_transient_states(self):
+        """can_proceed_to_doctor_review is False during queued/running/failed
+        and partial states, True only for a valid completed draft."""
+        # Queued: not eligible
+        self._make_job_with_execution(status="queued")
+        self.db.commit()
+        response = self._get()
+        data = response.json()
+        self.assertFalse(data["can_proceed_to_doctor_review"])
+
+        # Running: not eligible
+        self.db.query(ProcessingJob).delete()
+        self._make_job_with_execution(status="running")
+        self.db.commit()
+        response = self._get()
+        data = response.json()
+        self.assertFalse(data["can_proceed_to_doctor_review"])
+
+        # Failed: not eligible
+        self.db.query(ProcessingJob).delete()
+        self._make_job_with_execution(status="failed")
+        self.db.commit()
+        response = self._get()
+        data = response.json()
+        self.assertFalse(data["can_proceed_to_doctor_review"])
+
+        # Successful completed draft: eligible
+        self.db.query(ProcessingJob).delete()
+        exec_id = uuid4()
+        self._make_job_with_execution(status="completed", execution_id=exec_id)
+        gen, ver = self._make_generation_with_execution(
+            status="success", execution_id=exec_id, version_number=1
+        )
+        self._make_validation(gen, status="valid", can_proceed=True)
+        self.db.commit()
+        response = self._get()
+        data = response.json()
+        self.assertTrue(data["can_proceed_to_doctor_review"])
+
+        # Partial validation: not eligible
+        self.db.query(ProcessingJob).delete()
+        self.db.query(GenerationRun).delete()
+        self.db.query(DraftVersion).delete()
+        self.db.query(ValidationResult).delete()
+        exec_id2 = uuid4()
+        self._make_job_with_execution(status="completed", execution_id=exec_id2)
+        gen2, ver2 = self._make_generation_with_execution(
+            status="success", execution_id=exec_id2, version_number=2
+        )
+        self._make_validation(gen2, status="warnings", can_proceed=False)
+        self.db.commit()
+        response = self._get()
+        data = response.json()
+        self.assertEqual(data["overall_status"], "partial")
+        self.assertFalse(data["can_proceed_to_doctor_review"])
 
 
 if __name__ == "__main__":
