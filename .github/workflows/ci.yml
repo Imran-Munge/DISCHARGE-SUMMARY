@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install system dependencies for PDF OCR
+        run: |
+          # Hosted Ubuntu runners can temporarily lose DNS access to Ubuntu mirrors.
+          # Install both PDF rendering and OCR engines required by integration tests.
+          # Retry the complete update + install sequence with a longer backoff.
+          max_attempts=6
+          for attempt in $(seq 1 "$max_attempts"); do
+            echo "Installing Poppler and Tesseract (attempt ${attempt}/${max_attempts})..."
+
+            if sudo apt-get \
+                -o Acquire::Retries=5 \
+                -o Acquire::http::Timeout=30 \
+                -o Acquire::https::Timeout=30 \
+                -o APT::Update::Error-Mode=any \
+                update && \
+               sudo apt-get \
+                -o Acquire::Retries=5 \
+                -o Acquire::http::Timeout=30 \
+                -o Acquire::https::Timeout=30 \
+                install --yes --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-eng; then
+              echo "PDF and OCR dependencies installed successfully."
+              exit 0
+            fi
+
+            if [ "$attempt" -lt "$max_attempts" ]; then
+              delay=$((attempt * 15))
+              echo "Ubuntu mirror access failed; retrying in ${delay}s..."
+              sleep "$delay"
+            fi
+          done
+
+          echo "::error::Unable to install PDF/OCR dependencies after ${max_attempts} attempts."
+          exit 1
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+      - name: Compile backend
+        working-directory: backend
+        run: python -m compileall -q app tests
+      - name: Run backend tests
+        working-directory: backend
+        env:
+          APP_ENV: test
+          DATABASE_URL: sqlite:///./ci.db
+          OTP_HASH_SALT: ci-only-test-salt
+        run: python -m unittest discover -s tests -v
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
