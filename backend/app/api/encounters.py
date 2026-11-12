@@ -12,10 +12,19 @@ from app.core.authz import (
     get_tenant_id_from_db,
 )
 from app.models import (
-    DischargeSummary, DoctorReview, DraftVersion, Encounter, GeneratedPDF,
-    Patient, UploadObject, ValidationResult,
+    DischargeSummary,
+    DoctorReview,
+    DraftVersion,
+    Encounter,
+    GeneratedPDF,
+    GenerationRun,
+    NormalizationRun,
+    Patient,
+    ProcessingJob,
+    UploadObject,
+    ValidationResult,
 )
-from app.schemas.ai_pipeline import PipelineResponse, map_pipeline_result
+from app.schemas.ai_pipeline import PipelineResponse, PipelineStatusResponse, map_pipeline_result
 from app.schemas.encounters import (
     DoctorReviewDecisionRequest,
     DraftDetailsResponse, DraftSectionEditRequest, DraftSectionEditResponse,
@@ -154,6 +163,197 @@ def get_encounter(
     tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
     encounter = _get(db, encounter_id, tenant_id)
     return _response(encounter, db.get(Patient, encounter.patient_id))
+
+
+@router.get(
+    "/encounters/{encounter_id}/pipeline-status",
+    response_model=PipelineStatusResponse,
+    tags=["encounters"],
+)
+def get_pipeline_status(
+    encounter_id: UUID,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+) -> PipelineStatusResponse:
+    """Return the latest persisted AI pipeline status for an encounter.
+
+    Reconstructs workflow state from persisted records so the frontend can
+    restore processing status after a refresh without re-running the pipeline.
+    Tenant-scoped: encounters belonging to another tenant return 404.
+    """
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    encounter = _get(db, encounter_id, tenant_id)
+
+    summary = encounter.summary
+
+    # Anchor the latest processing attempt on the most recent generation run.
+    # DraftVersion (unique per generation) and ValidationResult (linked by
+    # generation_run_id) are selected via foreign keys so they belong to the
+    # same attempt. NormalizationRun and ProcessingJob have no FK to the
+    # generation run, so their latest row for the encounter is selected by
+    # created_at with a stable id tiebreaker.
+    latest_generation = db.scalar(
+        select(GenerationRun)
+        .where(GenerationRun.encounter_id == encounter_id)
+        .order_by(GenerationRun.created_at.desc(), GenerationRun.id.desc())
+        .limit(1)
+    )
+
+    latest_normalization = db.scalar(
+        select(NormalizationRun)
+        .where(NormalizationRun.encounter_id == encounter_id)
+        .order_by(NormalizationRun.created_at.desc(), NormalizationRun.id.desc())
+        .limit(1)
+    )
+
+    latest_job = db.scalar(
+        select(ProcessingJob)
+        .where(
+            ProcessingJob.encounter_id == encounter_id,
+            ProcessingJob.job_type == "discharge_summary_generation",
+        )
+        .order_by(ProcessingJob.created_at.desc(), ProcessingJob.id.desc())
+        .limit(1)
+    )
+
+    latest_validation = None
+    draft_version = None
+    if latest_generation is not None:
+        draft_version = db.scalar(
+            select(DraftVersion)
+            .where(DraftVersion.generation_id == latest_generation.id)
+            .limit(1)
+        )
+        latest_validation = db.scalar(
+            select(ValidationResult)
+            .where(ValidationResult.generation_run_id == latest_generation.id)
+            .limit(1)
+        )
+
+    doctor_review_completed = db.scalar(
+        select(DoctorReview).where(DoctorReview.encounter_id == encounter_id).limit(1)
+    ) is not None
+
+    # Reconstruct stage statuses from persisted records.
+    stage_statuses: dict[str, str] = {}
+    stage_statuses["build_context"] = "success"
+    stage_statuses["extract_documents"] = "skipped"
+    stage_statuses["ocr"] = "skipped"
+    stage_statuses["transcribe_audio"] = "skipped"
+    stage_statuses["normalize"] = "skipped"
+    stage_statuses["generate_provider"] = "skipped"
+    stage_statuses["generate"] = "skipped"
+    stage_statuses["validate"] = "skipped"
+
+    if latest_job is not None:
+        stage_statuses["build_context"] = "success"
+        if latest_job.status == "queued":
+            overall_job = "queued"
+        elif latest_job.status == "running":
+            overall_job = "running"
+        elif latest_job.status == "completed":
+            overall_job = "completed"
+        elif latest_job.status == "failed":
+            overall_job = "failed"
+        else:
+            overall_job = latest_job.status
+    else:
+        overall_job = None
+
+    if latest_normalization is not None:
+        stage_statuses["normalize"] = latest_normalization.status
+        stage_statuses["generate_provider"] = "success" if latest_generation else "skipped"
+        stage_statuses["generate"] = latest_generation.status if latest_generation else "skipped"
+
+    if latest_generation is not None:
+        stage_statuses["generate_provider"] = "success"
+        stage_statuses["generate"] = latest_generation.status
+
+    if latest_validation is not None:
+        stage_statuses["validate"] = latest_validation.status
+
+    # Provider modes from persisted records.
+    provider_modes: dict[str, str] = {}
+    if latest_normalization is not None and latest_normalization.provider:
+        provider_modes["normalization"] = latest_normalization.provider
+    if latest_generation is not None and latest_generation.provider:
+        provider_modes["generation"] = latest_generation.provider
+
+    # Validation issues from the validation result linked to this attempt.
+    validation_issues = []
+    validation_can_proceed = False
+    warnings: list[str] = []
+    errors: list[str] = []
+    if latest_validation is not None:
+        validation_can_proceed = bool(latest_validation.can_proceed_to_review)
+        if latest_validation.issues_detail:
+            for issue in latest_validation.issues_detail:
+                validation_issues.append({
+                    "severity": issue.severity,
+                    "field": issue.field,
+                    "description": issue.description,
+                    "source_references": list(issue.source_references),
+                    "section": issue.section,
+                })
+        if latest_validation.summary:
+            warnings.append(latest_validation.summary)
+    if latest_normalization is not None:
+        if latest_normalization.warnings:
+            warnings.extend(latest_normalization.warnings)
+        if latest_normalization.errors:
+            errors.extend(latest_normalization.errors)
+    if latest_job is not None and latest_job.failure_details:
+        errors.append(latest_job.failure_details)
+
+    # Determine overall status.
+    if latest_job is not None and latest_job.status in ("queued", "running"):
+        overall_status: Literal["success", "partial", "empty", "error", "queued", "running", "not_started"] = latest_job.status  # type: ignore[assignment]
+    elif latest_generation is None:
+        overall_status = "not_started"
+    elif latest_validation is None:
+        overall_status = latest_generation.status  # type: ignore[assignment]
+    else:
+        vs = latest_validation.status
+        if vs in ("critical", "errors"):
+            overall_status = "error"
+        elif vs == "warning":
+            overall_status = "partial"
+        elif vs == "info_only":
+            overall_status = "partial"
+        else:
+            overall_status = "success"
+
+    draft_exists = draft_version is not None
+    draft_status_val: Literal["draft", "in_review", "approved", "superseded"] | None = (
+        draft_version.status if draft_version else None  # type: ignore[assignment]
+    )
+    summary_status = summary.status if summary else None
+    pdf_eligible = bool(summary_status == "approved")
+    can_proceed_to_review = bool(
+        draft_exists
+        and validation_can_proceed
+        and summary_status != "approved"
+        and summary_status != "in_review"
+    )
+
+    return PipelineStatusResponse(
+        encounter_id=encounter_id,
+        overall_status=overall_status,
+        job_status=overall_job,
+        stage_statuses=stage_statuses,
+        provider_modes=provider_modes,
+        validation_issues=validation_issues,
+        validation_can_proceed_to_review=validation_can_proceed,
+        warnings=warnings,
+        errors=errors,
+        draft_exists=draft_exists,
+        draft_version_id=draft_version.id if draft_version else None,
+        draft_version_number=draft_version.version_number if draft_version else None,
+        draft_status=draft_status_val,
+        can_proceed_to_doctor_review=can_proceed_to_review,
+        doctor_review_completed=doctor_review_completed,
+        pdf_eligible=pdf_eligible,
+    )
 
 
 @router.post(

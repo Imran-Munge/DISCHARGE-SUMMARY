@@ -50,6 +50,36 @@ class PipelineResponse(BaseModel):
     provider_modes: dict[str, str] = Field(default_factory=dict)
 
 
+class PipelineStatusResponse(BaseModel):
+    """Latest persisted AI pipeline status for an encounter.
+
+    Reconstructs workflow state from persisted records so the frontend can
+    restore processing status after a refresh without re-running the pipeline.
+    Records are correlated by encounter and creation time; no shared attempt
+    identifier exists across job, normalization, generation, and validation
+    tables, so each table's latest row for the encounter is selected with
+    deterministic ordering (created_at desc, id desc).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    encounter_id: UUID
+    overall_status: Literal["success", "partial", "empty", "error", "queued", "running", "not_started"]
+    job_status: Literal["queued", "running", "completed", "failed", "cancelled"] | None = None
+    stage_statuses: dict[str, str] = Field(default_factory=dict)
+    provider_modes: dict[str, str] = Field(default_factory=dict)
+    validation_issues: list[ValidationIssueResponse] = Field(default_factory=list)
+    validation_can_proceed_to_review: bool = False
+    warnings: list[str] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+    draft_exists: bool = False
+    draft_version_id: UUID | None = None
+    draft_version_number: int | None = None
+    draft_status: Literal["draft", "in_review", "approved", "superseded"] | None = None
+    can_proceed_to_doctor_review: bool = False
+    doctor_review_completed: bool = False
+    pdf_eligible: bool = False
+
+
 def map_pipeline_result(result) -> PipelineResponse:
     """Map an internal PipelineResult to the public API response schema."""
     def provider_name(value) -> str | None:
