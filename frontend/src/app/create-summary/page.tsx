@@ -1344,13 +1344,31 @@ return (
                       <p>{finishState === "review" ? "The draft is now in the clinician review queue. PDF download becomes available after clinician approval." : "This page reflects the backend pipeline response. Keep this page open while processing is running."}</p>
                     </div>
                   </div>
-                  <ol className="summary-details-checklist" aria-label="AI processing stages">
-                    {processingTimeline(storedUploads, finishState, aiResponse).map((stage: { name: string; state: string; detail?: string }) => (
-                      <li className={`step-item ${stage.state === "Completed" ? "complete" : stage.state === "Running" ? "current" : "pending"}`} key={stage.name}>
-                        <span className="check-icon">{stage.state === "Completed" ? <Icon name="check" size={12} /> : stage.state === "Running" ? <Icon name="activity" size={12} /> : stage.state === "Failed" ? <Icon name="shield-alert" size={12} /> : "·"}</span>
-                        <div className="step-text"><strong>{stage.name} · {stage.state}</strong>{stage.detail && <em>{stage.detail}</em>}</div>
-                      </li>
-                    ))}
+                  <ol className="summary-pipeline-timeline" aria-label="AI processing stages">
+                    {processingTimeline(storedUploads, finishState, aiResponse, pdfStatus).map((stage: { name: string; state: string; detail?: string }, idx: number) => {
+                      const isCompleted = stage.state === "Completed";
+                      const isProcessing = stage.state === "Processing" || stage.state === "Running";
+                      const isFailed = stage.state === "Failed";
+                      const isBlocked = stage.state === "Blocked";
+                      const isWaiting = stage.state === "Waiting";
+                      const num = String(idx + 1).padStart(2, "0");
+
+                      return (
+                        <li className="step-item" key={stage.name}>
+                          <span className="step-number">{num}</span>
+                          <div className="step-content">
+                            <div className="step-row">
+                              <span className="step-name">{stage.name}</span>
+                              <span className={`step-status ${isCompleted ? "complete" : isProcessing ? "processing" : isFailed ? "failed" : isBlocked ? "blocked" : "waiting"}`}>
+                                {isCompleted && "✓ "}
+                                {stage.state}
+                              </span>
+                            </div>
+                            {stage.detail && <p className="step-detail">{stage.detail}</p>}
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ol>
                   {aiResponse?.draft?.sections && (
                     <section className="summary-review-block">

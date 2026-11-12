@@ -84,14 +84,14 @@ test("empty, mismatched, error, or malformed pipeline responses never count as s
 
 test("processing timeline reflects actual scan job status and does not claim pending files are scanned", () => {
   const queued = processingTimeline([{ status: "quarantined", scan_job_status: "queued" }], "idle", null);
-  assert.equal(queued.find((stage) => stage.name === "Security scan").state, "Waiting");
+  assert.equal(queued.find((stage) => stage.name === "Security Scan").state, "Waiting");
   const running = processingTimeline([{ status: "quarantined", scan_job_status: "running" }], "idle", null);
-  assert.equal(running.find((stage) => stage.name === "Security scan").state, "Running");
+  assert.equal(running.find((stage) => stage.name === "Security Scan").state, "Processing");
   const clean = processingTimeline([{ status: "clean", scan_job_status: "clean" }], "idle", null);
-  assert.equal(clean.find((stage) => stage.name === "Security scan").state, "Completed");
+  assert.equal(clean.find((stage) => stage.name === "Security Scan").state, "Completed");
   const failed = processingTimeline([{ status: "quarantined", scan_job_status: "failed", scan_error_code: "scanner_unavailable" }], "idle", null);
-  assert.equal(failed.find((stage) => stage.name === "Security scan").state, "Failed");
-  assert.match(failed.find((stage) => stage.name === "Security scan").detail, /scanner_unavailable/);
+  assert.equal(failed.find((stage) => stage.name === "Security Scan").state, "Failed");
+  assert.match(failed.find((stage) => stage.name === "Security Scan").detail, /scanner_unavailable/);
 });
 
 test("pipeline timeline uses backend stage results and labels mock output clearly", () => {
@@ -102,9 +102,9 @@ test("pipeline timeline uses backend stage results and labels mock output clearl
     stage_statuses: { extract_documents: "success", ocr: "skipped", transcribe_audio: "skipped", normalize: "success", generate_provider: "success", generate: "success", validate: "success" },
     errors: [], warnings: [],
   });
-  assert.equal(timeline.find((stage) => stage.name === "PDF/DOCX extraction").state, "Completed");
-  assert.equal(timeline.find((stage) => stage.name === "OCR fallback").state, "Completed");
-  assert.match(timeline.find((stage) => stage.name === "AI provider").detail, /not real AI output/);
-  assert.equal(timeline.find((stage) => stage.name === "Doctor review").state, "Waiting");
-  assert.equal(timeline.find((stage) => stage.name === "PDF generation").state, "Blocked");
+  assert.equal(timeline.find((stage) => stage.name === "PDF/DOCX Extraction").state, "Completed");
+  assert.equal(timeline.find((stage) => stage.name === "OCR Fallback").state, "Completed");
+  assert.match(timeline.find((stage) => stage.name === "AI Provider").detail, /not real AI output/);
+  assert.equal(timeline.find((stage) => stage.name === "Doctor Review").state, "Waiting");
+  assert.equal(timeline.find((stage) => stage.name === "PDF Generation").state, "Blocked");
 });

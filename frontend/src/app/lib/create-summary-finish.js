@@ -45,21 +45,21 @@ function createFinishRunner() {
   };
 }
 
-function processingTimeline(uploads, finishState, response) {
+function processingTimeline(uploads, finishState, response, pdfStatus = "idle") {
   const rejected = uploads.find((upload) => upload.status === "rejected");
   const quarantined = uploads.filter((upload) => upload.status === "quarantined");
   const queued = quarantined.some((upload) => upload.scan_job_status === "queued" || upload.scan_job_status == null);
   const scanning = quarantined.some((upload) => upload.scan_job_status === "running");
   const scanFailed = quarantined.find((upload) => upload.scan_job_status === "failed");
   const scanState = rejected || scanFailed ? "Failed"
-    : scanning ? "Running" : queued ? "Waiting"
+    : scanning ? "Processing" : queued ? "Waiting"
     : uploads.length > 0 && uploads.every((upload) => upload.status === "clean") ? "Completed" : "Waiting";
   const pipelineActive = finishState === "processing" && !response;
   const statuses = response?.stage_statuses || {};
   const toStage = (key) => {
     const value = statuses[key];
     if (value === "success") return "Completed";
-    if (value === "running") return "Running";
+    if (value === "running") return "Processing";
     if (value === "failed" || value === "error") return "Failed";
     if (value === "blocked") return "Blocked";
     if (value === "skipped") return "Completed";
@@ -70,18 +70,27 @@ function processingTimeline(uploads, finishState, response) {
   const generationState = toStage("generate");
   const providerState = toStage("generate_provider");
   const mode = response?.provider_modes?.generation;
+
+  const doctorReviewState = response?.draft && ["success", "partial"].includes(response.status)
+    ? "Waiting"
+    : response?.status === "approved" || response?.status === "completed" ? "Completed" : "Blocked";
+
+  const pdfState = pdfStatus === "ready" ? "Completed"
+    : pdfStatus === "generating" ? "Processing"
+    : pdfStatus === "failed" ? "Failed"
+    : response?.status === "approved" ? "Waiting" : "Blocked";
+
   return [
-    { name: "Security scan", state: scanState, detail: scanFailed?.scan_error_code ? `Scanner error: ${scanFailed.scan_error_code}` : rejected ? "File rejected by security validation" : undefined },
-    { name: "PDF/DOCX extraction", state: toStage("extract_documents"), detail: extractionDetail },
-    { name: "OCR fallback", state: toStage("ocr"), detail: statuses.ocr === "skipped" ? "Not needed for selectable-text documents" : undefined },
-    { name: "Audio transcription", state: toStage("transcribe_audio"), detail: statuses.transcribe_audio === "skipped" ? "No audio supplied" : undefined },
-    { name: "Clinical normalization", state: toStage("normalize"), detail: statuses.normalize === "error" ? errorDetail : undefined },
-    { name: "AI provider", state: providerState, detail: mode === "mock" ? "Mock provider; this is not real AI output" : mode ? `Provider: ${mode}` : providerState === "Failed" ? errorDetail : pipelineActive ? "Backend pipeline request is running; phase detail is returned when it finishes" : undefined },
-    { name: "Summary generation", state: generationState, detail: generationState === "Failed" ? errorDetail : undefined },
+    { name: "Security Scan", state: scanState, detail: scanFailed?.scan_error_code ? `Scanner error: ${scanFailed.scan_error_code}` : rejected ? "File rejected by security validation" : undefined },
+    { name: "PDF/DOCX Extraction", state: (pipelineActive && scanState === "Completed") ? "Processing" : toStage("extract_documents"), detail: extractionDetail },
+    { name: "OCR Fallback", state: toStage("ocr"), detail: statuses.ocr === "skipped" ? "Not needed for selectable-text documents" : undefined },
+    { name: "Audio Transcription", state: toStage("transcribe_audio"), detail: statuses.transcribe_audio === "skipped" ? "No audio supplied" : undefined },
+    { name: "Clinical Normalization", state: toStage("normalize"), detail: statuses.normalize === "error" ? errorDetail : undefined },
+    { name: "AI Provider", state: providerState, detail: mode === "mock" ? "Mock provider; this is not real AI output" : mode ? `Provider: ${mode}` : providerState === "Failed" ? errorDetail : undefined },
+    { name: "Summary Generation", state: generationState, detail: generationState === "Failed" ? errorDetail : undefined },
     { name: "Validation", state: toStage("validate"), detail: statuses.validate === "error" ? errorDetail : undefined },
-    { name: "Doctor review", state: response?.draft && ["success", "partial"].includes(response.status) ? "Waiting" : "Blocked", detail: response?.draft && ["success", "partial"].includes(response.status) ? "Clinician review and approval are required" : undefined },
-    { name: "PDF generation", state: "Blocked", detail: "Available after clinician approval" },
-    ...(pipelineActive ? [{ name: "Backend pipeline", state: "Running", detail: "The authenticated AI processing request is in progress" }] : []),
+    { name: "Doctor Review", state: doctorReviewState, detail: doctorReviewState === "Waiting" ? "Clinician review and approval are required" : undefined },
+    { name: "PDF Generation", state: pdfState, detail: pdfState === "Blocked" ? "Available after clinician approval" : undefined },
   ];
 }
 
