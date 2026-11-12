@@ -17,6 +17,7 @@ jobs:
       - name: Install system dependencies for PDF OCR
         run: |
           # Hosted Ubuntu runners can temporarily lose DNS access to Ubuntu mirrors.
+          # Install both PDF rendering and OCR engines required by integration tests.
           # Retry the complete update + install sequence with a longer backoff.
           max_attempts=6
           for attempt in $(seq 1 "$max_attempts"); do
@@ -32,7 +33,7 @@ jobs:
                 -o Acquire::Retries=5 \
                 -o Acquire::http::Timeout=30 \
                 -o Acquire::https::Timeout=30 \
-                install --yes --no-install-recommends poppler-utils; then
+                install --yes --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-eng; then
               echo "Poppler installed successfully."
               exit 0
             fi
