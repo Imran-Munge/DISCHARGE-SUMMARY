@@ -34,12 +34,9 @@ jobs:
         run: |
           # Hosted Ubuntu runners can temporarily lose DNS access to Ubuntu mirrors.
           # Install both PDF rendering and OCR engines required by integration tests.
-          # Retry the complete update + install sequence with a longer backoff.
           max_attempts=6
-
           for attempt in $(seq 1 "$max_attempts"); do
             echo "Installing Poppler and Tesseract (attempt ${attempt}/${max_attempts})..."
-
             if sudo apt-get \
                 -o Acquire::Retries=5 \
                 -o Acquire::http::Timeout=30 \
@@ -55,14 +52,12 @@ jobs:
               echo "PDF and OCR dependencies installed successfully."
               exit 0
             fi
-
             if [ "$attempt" -lt "$max_attempts" ]; then
               delay=$((attempt * 15))
               echo "Ubuntu mirror access failed; retrying in ${delay}s..."
               sleep "$delay"
             fi
           done
-
           echo "::error::Unable to install PDF/OCR dependencies after ${max_attempts} attempts."
           exit 1
 
@@ -82,6 +77,19 @@ jobs:
           ) as connection:
               for role in ("anon", "authenticated", "service_role"):
                   connection.execute(f"CREATE ROLE {role} NOLOGIN")
+
+              # The ownership-transfer migration uses SET ROLE to create
+              # SECURITY DEFINER functions as this least-privilege owner.
+              # The migration runner must be an explicit member of that role.
+              connection.execute("""
+                  CREATE ROLE upload_scan_function_owner
+                  NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+                  NOREPLICATION NOBYPASSRLS
+              """)
+              connection.execute(
+                  "GRANT upload_scan_function_owner TO postgres"
+              )
+
               connection.execute("""
                   CREATE ROLE upload_scan_worker
                   LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
