@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import Response as RawResponse
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.core.authz import (
@@ -14,7 +14,7 @@ from app.core.authz import (
     get_tenant_id_from_db,
     require_trusted_origin,
 )
-from app.models import DischargeSummary, Encounter, Patient, ProcessingJob
+from app.models import Encounter, Patient, ProcessingJob
 from app.schemas.auth import PatientCreateRequest, PatientResponse
 from app.services.otp import InvalidPhoneNumber, normalize_phone
 from app.services.patient_photo_storage import CloudinaryPatientPhotoStorage, PATIENT_PHOTO_MAX_BYTES
@@ -24,29 +24,12 @@ from app.services.audit import record_event
 router = APIRouter(prefix="/v1/patients", tags=["patients"])
 
 
-def _response(
-    patient: Patient,
-    *,
-    has_active_encounter: bool = False,
-    has_summary: bool = False,
-    has_draft: bool = False,
-) -> PatientResponse:
+def _response(patient: Patient) -> PatientResponse:
     return PatientResponse(
-        id=patient.id,
-        patient_code=patient.patient_code,
-        name=patient.name,
-        phone=patient.phone,
-        email=patient.email,
-        created_at=patient.created_at,
-        photo_url=(
-            f"/v1/patients/{patient.id}/photo?v={hashlib.sha256(patient.photo_asset_id.encode()).hexdigest()[:12]}"
-            if patient.photo_asset_id
-            else None
-        ),
+        id=patient.id, patient_code=patient.patient_code, name=patient.name,
+        phone=patient.phone, email=patient.email, created_at=patient.created_at,
+        photo_url=f"/v1/patients/{patient.id}/photo" if patient.photo_asset_id else None,
         archived_at=patient.archived_at,
-        has_active_encounter=has_active_encounter,
-        has_summary=has_summary,
-        has_draft=has_draft,
     )
 
 
@@ -56,38 +39,12 @@ def list_patients(
     db: Session = Depends(get_tenant_db),
 ):
     tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
-    has_active_encounter = (
-        select(Encounter.id)
-        .where(
-            Encounter.patient_id == Patient.id,
-            Encounter.tenant_id == tenant_id,
-            Encounter.status.notin_(("discharged", "closed", "cancelled")),
-        )
-        .exists()
-    )
-    has_summary = (
-        select(DischargeSummary.id)
-        .where(DischargeSummary.patient_id == Patient.id, DischargeSummary.tenant_id == tenant_id)
-        .exists()
-    )
-    has_draft = (
-        select(DischargeSummary.id)
-        .where(
-            DischargeSummary.patient_id == Patient.id,
-            DischargeSummary.tenant_id == tenant_id,
-            DischargeSummary.status.in_(("draft", "in_review")),
-        )
-        .exists()
-    )
-    rows = db.execute(
-        select(Patient, has_active_encounter, has_summary, has_draft)
+    rows = db.scalars(
+        select(Patient)
         .where(Patient.tenant_id == tenant_id, Patient.archived_at.is_(None))
         .order_by(Patient.created_at.desc())
     ).all()
-    return [
-        _response(patient, has_active_encounter=active, has_summary=summary, has_draft=draft)
-        for patient, active, summary, draft in rows
-    ]
+    return [_response(patient) for patient in rows]
 
 
 @router.get("/archived", response_model=list[PatientResponse])
@@ -278,7 +235,7 @@ def get_patient_photo(
 
     etag = '"' + hashlib.sha256(patient.photo_asset_id.encode()).hexdigest() + '"'
     headers = {
-        "Cache-Control": "private, max-age=300, must-revalidate",
+        "Cache-Control": "private, no-cache, must-revalidate",
         "ETag": etag,
         "Vary": "Cookie",
         "X-Content-Type-Options": "nosniff",

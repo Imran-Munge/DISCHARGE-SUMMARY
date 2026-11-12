@@ -8,13 +8,12 @@ from sqlalchemy.orm import Session
 from starlette.requests import Request
 
 from app.api.encounters import create_encounter, get_encounter, list_patient_encounters, update_encounter, delete_encounter, delete_all_drafts, list_drafts
-from app.api.patients import list_patients
 from app.api.uploads import create_upload, delete_upload, download_upload, list_encounter_uploads, upload_content
 from app.core.authz import AuthenticatedUser
 from app.db.base import Base
 from app.models import AuthSession, DischargeSummary, Encounter, Patient, Tenant, TenantMembership, UploadObject, User
 from app.schemas.auth import UploadCreateRequest
-from app.schemas.encounters import DoctorReviewDecisionRequest, EncounterCreate, EncounterUpdate
+from app.schemas.encounters import EncounterCreate, EncounterUpdate
 from app.services.storage import InvalidUpload, StorageUnavailable
 import asyncio
 import base64
@@ -22,15 +21,6 @@ import hashlib
 
 
 class EncounterWorkflowTests(unittest.TestCase):
-    def test_doctor_review_decision_request_uses_api_contract(self) -> None:
-        self.assertEqual(DoctorReviewDecisionRequest(decision="approved").decision, "approved")
-        self.assertEqual(DoctorReviewDecisionRequest(decision="rejected", comments="Needs correction").comments, "Needs correction")
-        self.assertEqual(DoctorReviewDecisionRequest(decision="requested_changes").decision, "requested_changes")
-        with self.assertRaises(Exception):
-            DoctorReviewDecisionRequest(decision="approve")
-        with self.assertRaises(Exception):
-            DoctorReviewDecisionRequest(decision="approved", unexpected=True)
-
     def setUp(self) -> None:
         self.engine = create_engine("sqlite:///:memory:")
 
@@ -92,28 +82,6 @@ class EncounterWorkflowTests(unittest.TestCase):
             self.assertEqual(update.summary.clinical_notes, "Updated notes")
             reopened = get_encounter(first.id, identity, db)
             self.assertEqual(reopened.summary.clinical_notes, "Updated notes")
-
-    def test_patient_list_includes_encounter_flags_without_per_patient_requests(self) -> None:
-        with Session(self.engine) as db:
-            tenant, user, patient, identity = self.workspace(db)
-            create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
-            other_patient = Patient(
-                tenant_id=tenant.id,
-                owner_user_id=user.id,
-                patient_code=f"PT-{uuid4().hex[:10].upper()}",
-                name="No Encounter Patient",
-                phone="+919876543211",
-            )
-            db.add(other_patient)
-            db.commit()
-
-            patient_rows = {row.id: row for row in list_patients(identity, db)}
-            self.assertTrue(patient_rows[patient.id].has_active_encounter)
-            self.assertTrue(patient_rows[patient.id].has_summary)
-            self.assertTrue(patient_rows[patient.id].has_draft)
-            self.assertFalse(patient_rows[other_patient.id].has_active_encounter)
-            self.assertFalse(patient_rows[other_patient.id].has_summary)
-            self.assertFalse(patient_rows[other_patient.id].has_draft)
 
     def test_one_summary_per_encounter_and_tenant_isolation(self) -> None:
         with Session(self.engine) as db:

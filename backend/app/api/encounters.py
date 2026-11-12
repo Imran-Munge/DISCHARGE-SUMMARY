@@ -3,7 +3,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, text
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session
 
 from app.core.authz import (
     AuthenticatedUser,
@@ -18,7 +18,7 @@ from app.models import (
 from app.schemas.ai_pipeline import PipelineResponse, map_pipeline_result
 from app.schemas.encounters import (
     DraftDetailsResponse, DraftSectionEditRequest, DraftSectionEditResponse,
-    DoctorReviewDecisionRequest, EncounterCreate, EncounterResponse, EncounterUpdate, PDFDownloadResponse,
+    EncounterCreate, EncounterResponse, EncounterUpdate, PDFDownloadResponse,
     PDFGenerationResponse, SummaryResponse,
 )
 from app.services.ai.dependencies import get_pipeline_orchestrator
@@ -138,23 +138,10 @@ def list_drafts(
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_tenant_db),
 ):
-    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
-    rows = db.execute(
-        select(Encounter, Patient)
-        .join(
-            DischargeSummary,
-            (DischargeSummary.encounter_id == Encounter.id)
-            & (DischargeSummary.tenant_id == tenant_id),
-        )
-        .join(Patient, (Patient.id == Encounter.patient_id) & (Patient.tenant_id == tenant_id))
-        .options(joinedload(Encounter.summary))
-        .where(
-            Encounter.tenant_id == tenant_id,
-            DischargeSummary.status.in_(("draft", "in_review")),
-        )
-        .order_by(Encounter.updated_at.desc())
-    ).all()
-    return [_response(encounter, patient) for encounter, patient in rows]
+    encounters = db.scalars(select(Encounter).join(DischargeSummary).where(
+        DischargeSummary.status.in_(("draft", "in_review")),
+    ).order_by(Encounter.updated_at.desc())).all()
+    return [_response(encounter, db.get(Patient, encounter.patient_id)) for encounter in encounters]
 
 
 @router.get("/encounters/{encounter_id}", response_model=EncounterResponse)
@@ -345,7 +332,8 @@ def initiate_doctor_review(
 )
 def decide_doctor_review(
     encounter_id: UUID,
-    payload: DoctorReviewDecisionRequest,
+    decision: str,
+    comments: str | None = None,
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_tenant_db),
 ) -> EncounterResponse:
@@ -354,8 +342,6 @@ def decide_doctor_review(
     Decision must be one of: 'approved', 'rejected', 'requested_changes'.
     Approved summaries cannot be regenerated or edited.
     """
-    decision = payload.decision
-    comments = payload.comments
     tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
     encounter = _get(db, encounter_id, tenant_id)
 
