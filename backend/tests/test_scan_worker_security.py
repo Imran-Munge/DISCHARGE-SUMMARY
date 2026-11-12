@@ -17,11 +17,25 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 
 
-# Superuser connection (app DATABASE_URL) for test setup and privilege checks.
-SUPERUSER_ENGINE = create_engine(settings.DATABASE_URL, pool_pre_ping=True)
+def _is_postgresql_url(url: str) -> bool:
+    return url.startswith(("postgresql://", "postgresql+"))
 
-# Worker connection (dedicated scanner role) for testing restrictions.
-WORKER_ENGINE = create_engine(settings.UPLOAD_SCAN_DATABASE_URL, pool_pre_ping=True)
+
+# These integration tests require both a PostgreSQL superuser connection and
+# the separately provisioned least-privilege worker login. Keep ordinary
+# SQLite test discovery safe; CI runs this module again against PostgreSQL.
+POSTGRES_SECURITY_TESTS_ENABLED = (
+    _is_postgresql_url(settings.DATABASE_URL)
+    and _is_postgresql_url(settings.UPLOAD_SCAN_DATABASE_URL)
+)
+
+if POSTGRES_SECURITY_TESTS_ENABLED:
+    SUPERUSER_ENGINE = create_engine(settings.DATABASE_URL, pool_pre_ping=True)
+    WORKER_ENGINE = create_engine(settings.UPLOAD_SCAN_DATABASE_URL, pool_pre_ping=True)
+else:
+    SUPERUSER_ENGINE = None
+    WORKER_ENGINE = None
+
 
 TENANT_A = None
 TENANT_B = None
@@ -87,7 +101,7 @@ def _create_scan_job(upload_id: UUID, tenant_id: UUID, status: str = "queued") -
     """Create a scan job directly (as superuser) for testing."""
     job_id = uuid4()
     with _superuser_db() as db:
-        # Reset upload to quarantined so tests can reuse it
+        # Reset upload to quarantined so tests can reuse them
         db.execute(
             text("UPDATE upload_objects SET status = 'quarantined' WHERE id = :uid"),
             {"uid": upload_id},
@@ -105,6 +119,10 @@ def _create_scan_job(upload_id: UUID, tenant_id: UUID, status: str = "queued") -
     return job_id
 
 
+@unittest.skipUnless(
+    POSTGRES_SECURITY_TESTS_ENABLED,
+    "requires PostgreSQL and a separately provisioned upload_scan_worker role",
+)
 class WorkerPrivilegeTests(unittest.TestCase):
     """Tests that the upload_scan_worker role has no direct table access."""
 
@@ -191,6 +209,10 @@ class WorkerPrivilegeTests(unittest.TestCase):
                 self.assertEqual(count, 0, f"{role} should not have EXECUTE on claim_scan_job")
 
 
+@unittest.skipUnless(
+    POSTGRES_SECURITY_TESTS_ENABLED,
+    "requires PostgreSQL and a separately provisioned upload_scan_worker role",
+)
 class JobAuthorizationTests(unittest.TestCase):
     """Tests for job claiming, leasing, fencing, and state transitions."""
 
@@ -418,11 +440,8 @@ class JobAuthorizationTests(unittest.TestCase):
             db.commit()
         self.assertTrue(result, "Infected upload should be rejected")
         with _superuser_db() as db:
-            status = db.execute(
-                text("SELECT status FROM upload_objects WHERE id = :uid"),
-                {"uid": UPLOAD_B},
-            ).scalar()
-        self.assertEqual(status, "rejected", "Infected upload must be rejected")
+            status = db.execute(text("SELECT status FROM upload_objects WHERE id = :uid"), {"uid": UPLOAD_B}).scalar()
+        self.assertEqual(status, "rejected")
 
     def test_22_concurrent_workers_cannot_claim_same_job(self):
         job_id = _create_scan_job(UPLOAD_A, TENANT_A)
@@ -450,6 +469,10 @@ class JobAuthorizationTests(unittest.TestCase):
         self.assertEqual(len(errors), 0, "No errors expected from concurrent claims")
 
 
+@unittest.skipUnless(
+    POSTGRES_SECURITY_TESTS_ENABLED,
+    "requires PostgreSQL and a separately provisioned upload_scan_worker role",
+)
 class AuditAndStateIntegrityTests(unittest.TestCase):
     """Tests for audit atomicity and state integrity."""
 
@@ -466,9 +489,7 @@ class AuditAndStateIntegrityTests(unittest.TestCase):
                 text("SELECT public.finish_scan_job(:jid, :tok, 'clean', NULL)"),
                 {"jid": job_id, "tok": tok},
             ).scalar()
-            db.commit()
         self.assertTrue(result)
-        # Verify audit event exists for the state transition
         with _superuser_db() as db:
             audit = db.execute(
                 text("""
@@ -479,17 +500,15 @@ class AuditAndStateIntegrityTests(unittest.TestCase):
                 """),
                 {"uid": UPLOAD_A},
             ).fetchone()
-        self.assertIsNotNone(audit, "Audit event must be recorded for clean transition")
+        self.assertIsNotNone(audit)
         self.assertEqual(audit[0], "upload.malware_scan")
         self.assertEqual(audit[1], "success")
-        self.assertEqual(audit[3], "quarantined")  # previous_status
-        self.assertEqual(audit[4], "clean")        # new_status
+        self.assertEqual(audit[3], "quarantined")
+        self.assertEqual(audit[4], "clean")
 
     def test_24_failed_operations_do_not_leave_partial_state(self):
-        # finish_scan_job with invalid token should not change any state
         job_id = _create_scan_job(UPLOAD_A, TENANT_A, status="running")
         with _superuser_db() as db:
-            # Set a lease token so the job is in a "claimed" state
             db.execute(
                 text("UPDATE upload_scan_jobs SET lease_token = gen_random_uuid() WHERE id = :jid"),
                 {"jid": job_id},
@@ -500,24 +519,22 @@ class AuditAndStateIntegrityTests(unittest.TestCase):
                 text("SELECT status FROM upload_objects WHERE id = :uid"),
                 {"uid": UPLOAD_A},
             ).scalar()
-        # Use a clearly-different wrong token (all zeros)
-        wrong_token = __import__('uuid').UUID(int=0)
+        wrong_token = __import__("uuid").UUID(int=0)
         with _worker_db() as db:
             result = db.execute(
                 text("SELECT public.finish_scan_job(:jid, :tok, 'clean', NULL)"),
                 {"jid": job_id, "tok": wrong_token},
             ).scalar()
             db.commit()
-        self.assertFalse(result, "Wrong token must be rejected")
+        self.assertFalse(result)
         with _superuser_db() as db:
             after_status = db.execute(
                 text("SELECT status FROM upload_objects WHERE id = :uid"),
                 {"uid": UPLOAD_A},
             ).scalar()
-        self.assertEqual(before_status, after_status, "Failed operation must not change state")
+        self.assertEqual(before_status, after_status)
 
     def test_25_worker_cannot_create_arbitrary_audit_records(self):
-        # The worker role has no INSERT on audit_events directly
         with _worker_db() as db:
             with self.assertRaises(Exception):
                 db.execute(
@@ -528,7 +545,6 @@ class AuditAndStateIntegrityTests(unittest.TestCase):
 
     def test_26_audit_append_only_behavior_intact(self):
         with _superuser_db() as db:
-            # Try to update an audit event - should fail due to SQLAlchemy event listener
             result = db.execute(
                 text("SELECT id FROM audit_events WHERE action = 'upload.malware_scan' LIMIT 1")
             ).scalar()
