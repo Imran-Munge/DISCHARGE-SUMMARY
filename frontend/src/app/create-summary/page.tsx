@@ -856,7 +856,7 @@ async function runAiProcessing() {
       onState: (state) => setFinishState(state),
     });
     if (result) {
-      setAiResponse(result.result);
+      setAiResponse(result.result as AiSummaryResponse);
       setFinishState("completed");
       await loadDraftDetails();
       showSuccessToast("AI draft generated. A clinician must review it before approval.");
@@ -1330,7 +1330,7 @@ return (
                   <div className="create-actions">
                     <button className="secondary-button" type="button" onClick={() => setStep(3)} disabled={busy}>Back</button>
                     <button className="primary-button" type="button" onClick={() => void runAiProcessing()} disabled={busy}>
-                      {busy ? "Preparing…" : finishState === "failed" ? "Retry AI processing" : "Generate AI draft"} <Icon name="sparkles" size={16} />
+                      {busy ? "Preparing…" : finishState === "failed" ? "Retry AI processing" : "Generate AI draft"} <Icon name="file-plus" size={16} />
                     </button>
                   </div>
                 </>
@@ -1346,7 +1346,7 @@ return (
                   <ol className="summary-details-checklist" aria-label="AI processing stages">
                     {processingTimeline(storedUploads, finishState, aiResponse).map((stage: { name: string; state: string; detail?: string }) => (
                       <li className={`step-item ${stage.state === "Completed" ? "complete" : stage.state === "Running" ? "current" : "pending"}`} key={stage.name}>
-                        <span className="check-icon">{stage.state === "Completed" ? <Icon name="check" size={12} /> : stage.state === "Running" ? <Icon name="loader-circle" size={12} /> : stage.state === "Failed" ? <Icon name="alert-circle" size={12} /> : "·"}</span>
+                        <span className="check-icon">{stage.state === "Completed" ? <Icon name="check" size={12} /> : stage.state === "Running" ? <Icon name="activity" size={12} /> : stage.state === "Failed" ? <Icon name="shield-alert" size={12} /> : "·"}</span>
                         <div className="step-text"><strong>{stage.name} · {stage.state}</strong>{stage.detail && <em>{stage.detail}</em>}</div>
                       </li>
                     ))}
@@ -1363,8 +1363,8 @@ return (
                       {aiResponse.draft.requires_clinician_review && <small>AI-generated content is a draft only. Verify every clinical fact, medication and instruction against the source record.</small>}
                     </section>
                   )}
-                  {aiResponse?.warnings?.length > 0 && <div className="intake-feedback">{aiResponse.warnings.join(" ")}</div>}
-                  {aiResponse?.errors?.length > 0 && <div className="intake-feedback intake-feedback-error">{aiResponse.errors.join(" ")}</div>}
+                  {Boolean(aiResponse?.warnings?.length) && <div className="intake-feedback">{aiResponse?.warnings?.join(" ")}</div>}
+                  {Boolean(aiResponse?.errors?.length) && <div className="intake-feedback intake-feedback-error">{aiResponse?.errors?.join(" ")}</div>}
                   <div className="create-actions">
                     <button className="secondary-button" type="button" onClick={() => void saveDraft()} disabled={busy}>Save as Draft</button>
                     {finishState === "completed" && <button className="primary-button" type="button" onClick={() => void markComplete()} disabled={busy || !aiResponse?.draft}>Mark Complete · Send for review</button>}
