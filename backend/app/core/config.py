@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     MALWARE_SCAN_RETRY_BASE_SECONDS: int = 15
     MALWARE_SCAN_RETRY_MAX_SECONDS: int = 1800
     UPLOAD_SCAN_DATABASE_URL: str = ""
+    SUPABASE_PROJECT_ID: str = ""
 
     CLOUDINARY_CLOUD_NAME: str = ""
     CLOUDINARY_API_KEY: str = ""

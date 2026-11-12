@@ -5,17 +5,15 @@ import logging
 import time
 from threading import Event, Thread
 
-from sqlalchemy import select
-
 from app.core.config import settings
 from app.db.scan_worker_session import ScanWorkerSessionLocal
-from app.models import UploadObject, UploadScanJob
 from app.services.cloudinary_upload_storage import CloudinaryUploadStorage
 from app.services.malware_scanner import MalwareDetected, ScannerUnavailable, scan_bytes
 from app.services.upload_scan_jobs import (
     claim_scan_job,
-    enqueue_existing_quarantined,
+    enqueue_backfill,
     finish_scan_job,
+    get_upload_for_scan,
     maintain_scan_lease,
 )
 from app.services.upload_validation import InvalidUpload, StorageUnavailable
@@ -26,7 +24,7 @@ logger = logging.getLogger("upload_scan_worker")
 
 def process_one() -> bool:
     with ScanWorkerSessionLocal() as db:
-        enqueue_existing_quarantined(db, settings.MALWARE_SCAN_BATCH_SIZE)
+        enqueue_backfill(db, settings.MALWARE_SCAN_BATCH_SIZE)
     with ScanWorkerSessionLocal() as db:
         claim = claim_scan_job(db)
     if claim is None:
@@ -35,20 +33,11 @@ def process_one() -> bool:
     error = "scanner_error"
     result = "retry"
     with ScanWorkerSessionLocal() as db:
-        job = db.scalar(select(UploadScanJob).where(
-            UploadScanJob.id == job_id, UploadScanJob.tenant_id == tenant_id,
-        ))
-        upload = db.execute(select(
-            UploadObject.id, UploadObject.tenant_id, UploadObject.storage_key,
-            UploadObject.content_type, UploadObject.expected_bytes, UploadObject.checksum_sha256,
-        ).where(
-            UploadObject.id == job.upload_id, UploadObject.tenant_id == tenant_id,
-            UploadObject.status == "quarantined",
-        )).one_or_none() if job else None
+        upload = get_upload_for_scan(db, job_id=job_id, token=token)
         if upload is not None:
             # Copy only the needed metadata before releasing the DB session.
-            asset_id, content_type = upload.storage_key, upload.content_type
-            expected_bytes, checksum = upload.expected_bytes, upload.checksum_sha256
+            asset_id, content_type = upload[0], upload[1]
+            expected_bytes, checksum = upload[2], upload[3]
         else:
             asset_id = content_type = checksum = ""
             expected_bytes = 0
