@@ -1,0 +1,1000 @@
+"""Real AI provider adapters for the discharge-summary pipeline.
+
+Implements provider adapters for document extraction/OCR, audio transcription,
+clinical normalization, and discharge-summary generation using configured
+external AI providers (OpenAI, Anthropic).
+
+All providers:
+- Read credentials exclusively from environment variables (never logged).
+- Use configurable timeouts and bounded retries.
+- Validate all provider responses against existing Pydantic contracts.
+- Preserve source references and provenance.
+- Never invent patient details, medications, dosages, diagnoses, or clinical
+  instructions.
+- Handle malformed responses and provider failures safely.
+- Always emit draft status - never "approved" or "final".
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import Any
+from uuid import UUID
+
+import httpx
+from google import genai
+
+from app.core.config import settings
+from app.services.ai.contracts import (
+    DraftSection,
+    EncounterContext,
+    GenerationResult,
+    StructuredDischargeDraft,
+)
+from app.services.ai.normalization_contracts import (
+    Allergy,
+    Diagnosis,
+    EncounterDates,
+    ExaminationFinding,
+    FindingStatus,
+    FollowUpInstruction,
+    HistoryEntry,
+    Investigation,
+    Medication,
+    NormalizationResult,
+    NormalizedClinicalData,
+    NormalizationStatus,
+    NormalizedValue,
+    PatientDemographics,
+    Procedure,
+    SourceReference,
+    Symptom,
+)
+from app.services.ai.providers import AudioTranscriptionProvider, DischargeSummaryProvider
+from app.services.ai.transcription_contracts import (
+    ProviderTranscriptionResult,
+    TranscriptionSegment,
+)
+
+
+class ProviderError(Exception):
+    """Raised when a provider call fails after all retries."""
+
+
+class _BaseAIProvider:
+    """Base class for AI provider adapters.
+
+    Provides an HTTP client with configurable timeout and bounded retry
+    logic. API keys are never logged.
+    """
+
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str,
+        provider_name: str,
+        timeout_seconds: int | None = None,
+        max_retries: int | None = None,
+    ) -> None:
+        self._api_key = api_key  # Never log this value
+        self._base_url = base_url.rstrip("/")
+        self._provider_name = provider_name
+        self._timeout = timeout_seconds if timeout_seconds is not None else settings.AI_REQUEST_TIMEOUT_SECONDS
+        self._max_retries = max_retries if max_retries is not None else settings.AI_MAX_RETRIES
+        self._client = httpx.Client(timeout=self._timeout)
+
+    def _auth_headers(self) -> dict[str, str]:
+        """Return authorization headers without exposing the API key in logs."""
+        return {"Authorization": f"Bearer {self._api_key}"}
+
+    def _post_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """POST JSON to the provider API with retries on transient failures.
+
+        Raises ProviderError if all retries fail or the response is not valid JSON.
+        """
+        headers = {"Content-Type": "application/json", **self._auth_headers()}
+        if extra_headers:
+            headers.update(extra_headers)
+
+        last_error: Exception | None = None
+        for attempt in range(self._max_retries + 1):
+            try:
+                response = self._client.post(
+                    f"{self._base_url}{path}",
+                    json=payload,
+                    headers=headers,
+                )
+                if response.status_code in (429, 500, 502, 503, 504):
+                    last_error = ProviderError(
+                        f"Provider returned HTTP {response.status_code}: {response.text[:200]}"
+                    )
+                    if attempt < self._max_retries:
+                        time.sleep(0.5 * (attempt + 1))
+                        continue
+                    raise last_error
+                response.raise_for_status()
+                return response.json()
+            except httpx.TimeoutException as exc:
+                last_error = ProviderError(f"Provider request timed out: {exc}")
+                if attempt < self._max_retries:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                raise last_error
+            except httpx.RequestError as exc:
+                last_error = ProviderError(f"Provider request failed: {exc}")
+                if attempt < self._max_retries:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                raise last_error
+        raise last_error if last_error else ProviderError("Provider request failed")
+
+    def _summarize_normalized_data(self, data: NormalizedClinicalData) -> dict[str, Any]:
+        """Create a concise summary of normalized data for the generation prompt."""
+        return {
+            "encounter_id": str(data.encounter_id),
+            "patient_demographics": {
+                "name": {
+                    "status": data.patient_demographics.name.status,
+                    "selected_value": data.patient_demographics.name.selected_value,
+                    "values": data.patient_demographics.name.values,
+                    "source_references": [sr.source_reference for sr in data.patient_demographics.name.source_references],
+                },
+                "date_of_birth": {
+                    "status": data.patient_demographics.date_of_birth.status,
+                    "selected_value": data.patient_demographics.date_of_birth.selected_value,
+                    "values": data.patient_demographics.date_of_birth.values,
+                    "source_references": [sr.source_reference for sr in data.patient_demographics.date_of_birth.source_references],
+                },
+                "gender": {
+                    "status": data.patient_demographics.gender.status,
+                    "selected_value": data.patient_demographics.gender.selected_value,
+                    "values": data.patient_demographics.gender.values,
+                    "source_references": [sr.source_reference for sr in data.patient_demographics.gender.source_references],
+                },
+                "medical_record_number": {
+                    "status": data.patient_demographics.medical_record_number.status,
+                    "selected_value": data.patient_demographics.medical_record_number.selected_value,
+                    "values": data.patient_demographics.medical_record_number.values,
+                    "source_references": [sr.source_reference for sr in data.patient_demographics.medical_record_number.source_references],
+                },
+            },
+            "encounter_dates": {
+                "admission_date": {
+                    "status": data.encounter_dates.admission_date.status,
+                    "selected_value": data.encounter_dates.admission_date.selected_value,
+                    "values": data.encounter_dates.admission_date.values,
+                    "source_references": [sr.source_reference for sr in data.encounter_dates.admission_date.source_references],
+                },
+                "discharge_date": {
+                    "status": data.encounter_dates.discharge_date.status,
+                    "selected_value": data.encounter_dates.discharge_date.selected_value,
+                    "values": data.encounter_dates.discharge_date.values,
+                    "source_references": [sr.source_reference for sr in data.encounter_dates.discharge_date.source_references],
+                },
+            },
+            "diagnoses": [
+                {
+                    "name": {"status": dx.name.status, "selected_value": dx.name.selected_value, "values": dx.name.values},
+                    "code": {"status": dx.code.status, "selected_value": dx.code.selected_value, "values": dx.code.values},
+                    "status": dx.status,
+                }
+                for dx in data.diagnoses
+            ],
+            "medications": [
+                {
+                    "name": {"status": med.name.status, "selected_value": med.name.selected_value, "values": med.name.values},
+                    "dosage": {"status": med.dosage.status, "selected_value": med.dosage.selected_value, "values": med.dosage.values},
+                    "route": {"status": med.route.status, "selected_value": med.route.selected_value, "values": med.route.values},
+                    "frequency": {"status": med.frequency.status, "selected_value": med.frequency.selected_value, "values": med.frequency.values},
+                    "status": med.status,
+                }
+                for med in data.medications
+            ],
+            "allergies": [
+                {
+                    "allergen": {"status": a.allergen.status, "selected_value": a.allergen.selected_value, "values": a.allergen.values},
+                    "reaction": {"status": a.reaction.status, "selected_value": a.reaction.selected_value, "values": a.reaction.values},
+                    "status": a.status,
+                }
+                for a in data.allergies
+            ],
+            "follow_up": [
+                {
+                    "text": {"status": fu.text.status, "selected_value": fu.text.selected_value, "values": fu.text.values},
+                    "due_date": {"status": fu.due_date.status, "selected_value": fu.due_date.selected_value, "values": fu.due_date.values},
+                }
+                for fu in data.follow_up
+            ],
+            "missing_fields": data.missing_fields,
+            "conflicting_fields": data.conflicting_fields,
+            "source_references": data.source_references,
+        }
+
+    def close(self) -> None:
+        """Close the underlying HTTP client."""
+        self._client.close()
+
+
+class _JsonParseMixin:
+    """Mixin for parsing structured JSON output from AI providers."""
+
+    @staticmethod
+    def _parse_json_response(text: str, model_type: type[Any]) -> Any:
+        """Parse a JSON response from an AI provider into a Pydantic model.
+
+        Strips markdown code fences and extracts the first JSON object found.
+        Raises ProviderError if parsing or validation fails.
+        """
+        cleaned = text.strip()
+        # Remove markdown code fences
+        if cleaned.startswith("```json"):
+            cleaned = cleaned[7:]
+        if cleaned.startswith("```"):
+            cleaned = cleaned[3:]
+        if cleaned.endswith("```"):
+            cleaned = cleaned[:-3]
+        cleaned = cleaned.strip()
+
+        # Find the first JSON object
+        start = cleaned.find("{")
+        if start < 0:
+            raise ProviderError("Provider response contains no JSON object")
+        # Find matching closing brace by scanning
+        depth = 0
+        end = -1
+        for i in range(start, len(cleaned)):
+            if cleaned[i] == "{":
+                depth += 1
+            elif cleaned[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = i + 1
+                    break
+        if end < 0:
+            raise ProviderError("Provider response has unbalanced JSON braces")
+        json_text = cleaned[start:end]
+
+        try:
+            data = json.loads(json_text)
+        except json.JSONDecodeError as exc:
+            raise ProviderError(f"Provider returned invalid JSON: {exc}") from exc
+
+        # If model_type is dict, return the parsed dict directly
+        if model_type is dict:
+            return data
+
+        try:
+            return model_type.model_validate(data)
+        except Exception as exc:
+            raise ProviderError(f"Provider response failed validation: {exc}") from exc
+
+
+class OpenAITranscriptionProvider(AudioTranscriptionProvider):
+    """OpenAI Whisper audio transcription provider.
+
+    Calls the OpenAI Whisper API to transcribe audio bytes into text.
+    """
+
+    def __init__(self, api_key: str | None = None) -> None:
+        key = api_key or settings.AI_OPENAI_API_KEY
+        if not key:
+            raise ProviderError("OpenAI API key not configured (AI_OPENAI_API_KEY)")
+        _BaseAIProvider.__init__(
+            self,
+            api_key=key,
+            base_url="https://api.openai.com/v1",
+            provider_name="openai",
+        )
+
+    def transcribe(self, audio_bytes: bytes, content_type: str, language: str | None = None) -> ProviderTranscriptionResult:
+        """Transcribe audio using OpenAI Whisper."""
+        try:
+            files = {
+                "file": (f"audio.{content_type.split('/')[-1]}", audio_bytes, content_type),
+            }
+            data = {
+                "model": "whisper-1",
+                "response_format": "json",
+            }
+            if language:
+                data["language"] = language
+            headers = {"Authorization": f"Bearer {self._api_key}"}
+
+            last_error: Exception | None = None
+            for attempt in range(self._max_retries + 1):
+                try:
+                    response = self._client.post(
+                        f"{self._base_url}/audio/transcriptions",
+                        files=files,
+                        data=data,
+                        headers=headers,
+                    )
+                    if response.status_code in (429, 500, 502, 503, 504):
+                        last_error = ProviderError(
+                            f"OpenAI Whisper returned HTTP {response.status_code}"
+                        )
+                        if attempt < self._max_retries:
+                            time.sleep(0.5 * (attempt + 1))
+                            continue
+                        raise last_error
+                    response.raise_for_status()
+                    result = response.json()
+                    return ProviderTranscriptionResult(
+                        text=result.get("text", ""),
+                        language=result.get("language"),
+                        requested_language=language,
+                        provider_language=result.get("language"),
+                        segments=[
+                            TranscriptionSegment(
+                                start_time=seg.get("start", 0.0),
+                                end_time=seg.get("end", 0.0),
+                                text=seg.get("text", ""),
+                                confidence=seg.get("confidence"),
+                            )
+                            for seg in result.get("segments", [])
+                        ],
+                        duration_seconds=result.get("duration"),
+                        confidence=None,
+                        provider="openai",
+                        model="whisper-1",
+                        warnings=[],
+                    )
+                except httpx.TimeoutException as exc:
+                    last_error = ProviderError(f"OpenAI Whisper timed out: {exc}")
+                    if attempt < self._max_retries:
+                        time.sleep(0.5 * (attempt + 1))
+                        continue
+                    raise last_error
+                except httpx.RequestError as exc:
+                    last_error = ProviderError(f"OpenAI Whisper request failed: {exc}")
+                    if attempt < self._max_retries:
+                        time.sleep(0.5 * (attempt + 1))
+                        continue
+                    raise last_error
+            raise last_error if last_error else ProviderError("OpenAI Whisper failed")
+        except Exception as exc:
+            return ProviderTranscriptionResult(
+                text="",
+                language=None,
+                requested_language=language,
+                provider_language=None,
+                segments=[],
+                duration_seconds=None,
+                confidence=None,
+                provider="openai",
+                model="whisper-1",
+                warnings=[],
+                errors=[f"Transcription failed: {exc}"],
+            )
+
+
+class AnthropicNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
+    """Anthropic Claude clinical normalization provider.
+
+    Sends encounter context text to Claude and expects structured JSON output
+    matching NormalizedClinicalData.
+    """
+
+    def __init__(self, api_key: str | None = None) -> None:
+        key = api_key or settings.AI_ANTHROPIC_API_KEY
+        if not key:
+            raise ProviderError("Anthropic API key not configured (AI_ANTHROPIC_API_KEY)")
+        _BaseAIProvider.__init__(
+            self,
+            api_key=key,
+            base_url="https://api.anthropic.com/v1",
+            provider_name="anthropic",
+        )
+
+    def normalize(self, context: EncounterContext) -> NormalizationResult:
+        """Normalize clinical information using Anthropic Claude."""
+        try:
+            # Build the text context from artifacts and transcripts
+            text_parts: list[str] = []
+            source_refs: list[str] = []
+
+            for artifact in context.artifacts:
+                if artifact.kind == "document":
+                    for page_ref, page_text in context.document_page_sources.get(artifact.upload_id, []):
+                        if page_text.strip():
+                            text_parts.append(f"[Document: {page_ref}]\n{page_text}")
+                            source_refs.append(page_ref)
+            for upload_id, transcript_text in context.transcript_sources.items():
+                text_parts.append(f"[Audio: upload:{upload_id}] {transcript_text}")
+                source_refs.append(f"upload:{upload_id}")
+
+            combined_text = "\n\n".join(text_parts) if text_parts else ""
+
+            system_prompt = (
+                "You are a clinical data normalization assistant. "
+                "Extract structured clinical information from the provided "
+                "document and audio transcript text. "
+                "Output ONLY valid JSON matching this schema: "
+                '{"patient_demographics": {"name": {"status": "present|absent|unknown|conflicting", "values": [], "selected_value": null, "source_references": [{"source_reference": "string", "raw_text": "string"}]}, "date_of_birth": {...}, "gender": {...}, "medical_record_number": {...}}, '
+                '"encounter_dates": {"admission_date": {...}, "discharge_date": {...}}, '
+                '"diagnoses": [{"name": {...}, "code": {...}, "status": "..."}], '
+                '"history": [{"category": "string", "text": {...}}], '
+                '"symptoms": [{"name": {...}, "onset": {...}, "severity": {...}}], '
+                '"examination_findings": [{"system": "string", "finding": {...}, "status": "..."}], '
+                '"investigations": [{"name": {...}, "result": {...}, "unit": {...}, "reference_range": {...}, "status": "..."}], '
+                '"procedures": [{"name": {...}, "date": {...}, "status": "..."}], '
+                '"medications": [{"name": {...}, "dosage": {...}, "route": {...}, "frequency": {...}, "status": "..."}], '
+                '"allergies": [{"allergen": {...}, "reaction": {...}, "status": "..."}], '
+                '"follow_up": [{"text": {...}, "due_date": {...}}], '
+                '"missing_fields": [], "conflicting_fields": [], '
+                '"source_references": []}'
+                "\n\n"
+                "Rules: "
+                "1. Never invent patient names, medications, dosages, diagnoses, or clinical instructions. "
+                "2. Only extract information explicitly present in the text. "
+                "3. If multiple sources disagree on a value, set status to 'conflicting' and list all values. "
+                "4. If information is not present, set status to 'unknown'. "
+                "5. source_references must reference the original upload IDs (e.g. 'upload:{uuid}#page:n'). "
+                "6. Confidence scores are 0-100 if available, otherwise null."
+            )
+
+            user_prompt = (
+                f"Encounter: {context.encounter_number}\n"
+                f"Template: {context.template_type}\n"
+                f"Clinical notes: {context.clinical_notes or 'None'}\n\n"
+                f"Source text:\n{combined_text}"
+            )
+
+            payload = {
+                "model": "claude-3-sonnet-20240229",
+                "max_tokens": 4000,
+                "system": system_prompt,
+                "messages": [
+                    {"role": "user", "content": user_prompt}
+                ],
+            }
+
+            data = self._post_json("/messages", payload)
+
+            # Extract text from Anthropic response
+            content_blocks = data.get("content", [])
+            text = ""
+            for block in content_blocks:
+                if block.get("type") == "text":
+                    text = block.get("text", "")
+                    break
+
+            if not text:
+                raise ProviderError("Anthropic returned no text content")
+
+            # Parse JSON as dict first, then add encounter_id before validation
+            norm_data_dict = self._parse_json_response(text, dict)
+            norm_data_dict["encounter_id"] = str(context.encounter_id)
+            norm_data = NormalizedClinicalData.model_validate(norm_data_dict)
+
+            # Build source reference set from normalized data
+            all_source_refs: set[str] = set()
+            for ref in norm_data.source_references:
+                all_source_refs.add(ref)
+            for sr_list in [
+                norm_data.patient_demographics.name.source_references,
+                norm_data.patient_demographics.date_of_birth.source_references,
+                norm_data.patient_demographics.gender.source_references,
+                norm_data.patient_demographics.medical_record_number.source_references,
+                norm_data.encounter_dates.admission_date.source_references,
+                norm_data.encounter_dates.discharge_date.source_references,
+            ]:
+                for sr in sr_list:
+                    all_source_refs.add(sr.source_reference)
+            for dx in norm_data.diagnoses:
+                for sr in dx.name.source_references + dx.code.source_references:
+                    all_source_refs.add(sr.source_reference)
+            for med in norm_data.medications:
+                for sr in med.name.source_references + med.dosage.source_references + med.route.source_references + med.frequency.source_references:
+                    all_source_refs.add(sr.source_reference)
+            for allergy in norm_data.allergies:
+                for sr in allergy.allergen.source_references + allergy.reaction.source_references:
+                    all_source_refs.add(sr.source_reference)
+
+            norm_data.source_references = sorted(all_source_refs)
+
+            # Determine status
+            has_clinical_data = bool(
+                norm_data.diagnoses or norm_data.medications or norm_data.allergies
+                or norm_data.symptoms or norm_data.examination_findings
+                or norm_data.investigations or norm_data.procedures
+                or norm_data.history
+            )
+            has_demo_or_dates = (
+                norm_data.patient_demographics.name.status == "present"
+                or norm_data.patient_demographics.date_of_birth.status == "present"
+                or norm_data.patient_demographics.gender.status == "present"
+                or norm_data.encounter_dates.admission_date.status == "present"
+                or norm_data.encounter_dates.discharge_date.status == "present"
+            )
+
+            if norm_data.conflicting_fields:
+                status: NormalizationStatus = "partial"
+            elif not has_clinical_data and not has_demo_or_dates:
+                status = "empty"
+            elif norm_data.missing_fields:
+                status = "partial"
+            else:
+                status = "success"
+
+            return NormalizationResult(
+                encounter_id=context.encounter_id,
+                status=status,
+                data=norm_data,
+                provider="anthropic",
+                model="claude-3-sonnet-20240229",
+                warnings=norm_data.warnings,
+                errors=[],
+            )
+
+        except ProviderError as exc:
+            return NormalizationResult(
+                encounter_id=context.encounter_id,
+                status="error",
+                data=NormalizedClinicalData(encounter_id=context.encounter_id),
+                provider="anthropic",
+                model="claude-3-sonnet-20240229",
+                warnings=[],
+                errors=["Anthropic clinical normalization failed; check provider availability and configuration."],
+            )
+
+
+class AnthropicGenerationProvider(_BaseAIProvider, _JsonParseMixin):
+    """Anthropic Claude discharge-summary generation provider.
+
+    Consumes NormalizedClinicalData and produces a StructuredDischargeDraft.
+    """
+
+    def __init__(self, api_key: str | None = None) -> None:
+        key = api_key or settings.AI_ANTHROPIC_API_KEY
+        if not key:
+            raise ProviderError("Anthropic API key not configured (AI_ANTHROPIC_API_KEY)")
+        _BaseAIProvider.__init__(
+            self,
+            api_key=key,
+            base_url="https://api.anthropic.com/v1",
+            provider_name="anthropic",
+        )
+
+    def generate(self, normalization_result: NormalizationResult) -> GenerationResult:
+        """Generate a structured discharge-summary draft from normalized data."""
+        try:
+            data: NormalizedClinicalData = normalization_result.data
+
+            system_prompt = (
+                "You are a clinical documentation assistant. "
+                "Generate a structured discharge-summary draft from the provided "
+                "normalized clinical data. Output ONLY valid JSON matching this schema: "
+                '{"sections": {"patient_and_encounter_details": {"text": "string", "source_references": [], "missing_information": [], "conflicts": []}, ...}, '
+                '"global_warnings": [], "requires_clinician_review": true}'
+                "\n\n"
+                "Rules: "
+                "1. The draft status is always 'draft' - never 'approved' or 'final'. "
+                "2. Never invent patient names, medications, dosages, diagnoses, or clinical instructions. "
+                "3. Only include information present in the normalized data. "
+                "4. If a field is missing, mark it as 'Not documented' and list it in missing_information. "
+                "5. If values conflict, list all conflicting values. "
+                "6. Preserve all source_references from the normalized data. "
+                "7. requires_clinician_review must always be true."
+            )
+
+            # Build a concise summary of normalized data for the prompt
+            data_summary = self._summarize_normalized_data(data)
+
+            payload = {
+                "model": "claude-3-sonnet-20240229",
+                "max_tokens": 4000,
+                "system": system_prompt,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": f"Normalized clinical data:\n{json.dumps(data_summary, indent=2)}\n\n"
+                                   f"Source references: {json.dumps(data.source_references)}",
+                    }
+                ],
+            }
+
+            result_data = self._post_json("/messages", payload)
+
+            content_blocks = result_data.get("content", [])
+            text = ""
+            for block in content_blocks:
+                if block.get("type") == "text":
+                    text = block.get("text", "")
+                    break
+
+            if not text:
+                raise ProviderError("Anthropic returned no text content")
+
+            draft = self._parse_json_response(text, StructuredDischargeDraft)
+            draft.status = "draft"  # Always draft, never approved
+            draft.requires_clinician_review = True
+
+            # Collect input artifact IDs from source references
+            input_artifact_ids: list[UUID] = []
+            seen: set[UUID] = set()
+            for ref in data.source_references:
+                if ref.startswith("upload:"):
+                    try:
+                        uid = UUID(ref.split(":", 1)[1])
+                        if uid not in seen:
+                            seen.add(uid)
+                            input_artifact_ids.append(uid)
+                    except ValueError:
+                        pass
+
+            return GenerationResult(
+                provider="anthropic",
+                model="claude-3-sonnet-20240229",
+                draft=draft,
+                input_artifact_ids=input_artifact_ids,
+            )
+
+        except ProviderError as exc:
+            raise ProviderError("Anthropic summary generation failed; check provider availability and configuration.") from exc
+        except Exception as exc:
+            raise ProviderError("Anthropic summary generation failed; check provider availability and configuration.") from exc
+
+    def _summarize_normalized_data(self, data: NormalizedClinicalData) -> dict[str, Any]:
+        """Create a concise summary of normalized data for the generation prompt."""
+        return {
+            "encounter_id": str(data.encounter_id),
+            "patient_demographics": {
+                "name": {
+                    "status": data.patient_demographics.name.status,
+                    "selected_value": data.patient_demographics.name.selected_value,
+                    "values": data.patient_demographics.name.values,
+                    "source_references": [sr.source_reference for sr in data.patient_demographics.name.source_references],
+                },
+                "date_of_birth": {
+                    "status": data.patient_demographics.date_of_birth.status,
+                    "selected_value": data.patient_demographics.date_of_birth.selected_value,
+                    "values": data.patient_demographics.date_of_birth.values,
+                    "source_references": [sr.source_reference for sr in data.patient_demographics.date_of_birth.source_references],
+                },
+                "gender": {
+                    "status": data.patient_demographics.gender.status,
+                    "selected_value": data.patient_demographics.gender.selected_value,
+                    "values": data.patient_demographics.gender.values,
+                    "source_references": [sr.source_reference for sr in data.patient_demographics.gender.source_references],
+                },
+                "medical_record_number": {
+                    "status": data.patient_demographics.medical_record_number.status,
+                    "selected_value": data.patient_demographics.medical_record_number.selected_value,
+                    "values": data.patient_demographics.medical_record_number.values,
+                    "source_references": [sr.source_reference for sr in data.patient_demographics.medical_record_number.source_references],
+                },
+            },
+            "encounter_dates": {
+                "admission_date": {
+                    "status": data.encounter_dates.admission_date.status,
+                    "selected_value": data.encounter_dates.admission_date.selected_value,
+                    "values": data.encounter_dates.admission_date.values,
+                    "source_references": [sr.source_reference for sr in data.encounter_dates.admission_date.source_references],
+                },
+                "discharge_date": {
+                    "status": data.encounter_dates.discharge_date.status,
+                    "selected_value": data.encounter_dates.discharge_date.selected_value,
+                    "values": data.encounter_dates.discharge_date.values,
+                    "source_references": [sr.source_reference for sr in data.encounter_dates.discharge_date.source_references],
+                },
+            },
+            "diagnoses": [
+                {
+                    "name": {"status": dx.name.status, "selected_value": dx.name.selected_value, "values": dx.name.values},
+                    "code": {"status": dx.code.status, "selected_value": dx.code.selected_value, "values": dx.code.values},
+                    "status": dx.status,
+                }
+                for dx in data.diagnoses
+            ],
+            "medications": [
+                {
+                    "name": {"status": med.name.status, "selected_value": med.name.selected_value, "values": med.name.values},
+                    "dosage": {"status": med.dosage.status, "selected_value": med.dosage.selected_value, "values": med.dosage.values},
+                    "route": {"status": med.route.status, "selected_value": med.route.selected_value, "values": med.route.values},
+                    "frequency": {"status": med.frequency.status, "selected_value": med.frequency.selected_value, "values": med.frequency.values},
+                    "status": med.status,
+                }
+                for med in data.medications
+            ],
+            "allergies": [
+                {
+                    "allergen": {"status": a.allergen.status, "selected_value": a.allergen.selected_value, "values": a.allergen.values},
+                    "reaction": {"status": a.reaction.status, "selected_value": a.reaction.selected_value, "values": a.reaction.values},
+                    "status": a.status,
+                }
+                for a in data.allergies
+            ],
+            "follow_up": [
+                {
+                    "text": {"status": fu.text.status, "selected_value": fu.text.selected_value, "values": fu.text.values},
+                    "due_date": {"status": fu.due_date.status, "selected_value": fu.due_date.selected_value, "values": fu.due_date.values},
+                }
+                for fu in data.follow_up
+            ],
+            "missing_fields": data.missing_fields,
+            "conflicting_fields": data.conflicting_fields,
+            "source_references": data.source_references,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Gemini providers
+# ---------------------------------------------------------------------------
+
+
+class GeminiNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
+    """Google Gemini clinical normalization provider.
+
+    Sends encounter context text to Gemini and expects structured JSON output
+    matching NormalizedClinicalData.
+    """
+
+    def __init__(self, api_key: str | None = None) -> None:
+        key = api_key or settings.AI_GOOGLE_API_KEY
+        if not key:
+            raise ProviderError("Google API key not configured (AI_GOOGLE_API_KEY)")
+        self._provider_name = "gemini"
+        try:
+            from google import genai
+
+            self._client = genai.Client(api_key=key)
+        except ImportError as exc:
+            raise ProviderError(
+                "google-genai SDK not installed. Run: pip install google-genai"
+            ) from exc
+        self._timeout = settings.AI_REQUEST_TIMEOUT_SECONDS
+
+    def normalize(self, context: EncounterContext) -> NormalizationResult:
+        """Normalize clinical information using Google Gemini."""
+        try:
+            # Build the text context from artifacts and transcripts
+            text_parts: list[str] = []
+            source_refs: list[str] = []
+
+            for artifact in context.artifacts:
+                if artifact.kind == "document":
+                    for page_ref, page_text in context.document_page_sources.get(artifact.upload_id, []):
+                        if page_text.strip():
+                            text_parts.append(f"[Document: {page_ref}]\n{page_text}")
+                            source_refs.append(page_ref)
+            for upload_id, transcript_text in context.transcript_sources.items():
+                text_parts.append(f"[Audio: upload:{upload_id}] {transcript_text}")
+                source_refs.append(f"upload:{upload_id}")
+
+            combined_text = "\n\n".join(text_parts) if text_parts else ""
+
+            system_prompt = (
+                "You are a clinical data normalization assistant. "
+                "Extract structured clinical information from the provided "
+                "document and audio transcript text. "
+                "Output ONLY valid JSON matching this schema: "
+                '{"patient_demographics": {"name": {"status": "present|absent|unknown|conflicting", "values": [], "selected_value": null, "source_references": [{"source_reference": "string", "raw_text": "string"}]}, "date_of_birth": {...}, "gender": {...}, "medical_record_number": {...}}, '
+                '"encounter_dates": {"admission_date": {...}, "discharge_date": {...}}, '
+                '"diagnoses": [{"name": {...}, "code": {...}, "status": "..."}], '
+                '"history": [{"category": "string", "text": {...}}], '
+                '"symptoms": [{"name": {...}, "onset": {...}, "severity": {...}}], '
+                '"examination_findings": [{"system": "string", "finding": {...}, "status": "..."}], '
+                '"investigations": [{"name": {...}, "result": {...}, "unit": {...}, "reference_range": {...}, "status": "..."}], '
+                '"procedures": [{"name": {...}, "date": {...}, "status": "..."}], '
+                '"medications": [{"name": {...}, "dosage": {...}, "route": {...}, "frequency": {...}, "status": "..."}], '
+                '"allergies": [{"allergen": {...}, "reaction": {...}, "status": "..."}], '
+                '"follow_up": [{"text": {...}, "due_date": {...}}], '
+                '"missing_fields": [], "conflicting_fields": [], '
+                '"source_references": []}'
+                "\n\n"
+                "Rules: "
+                "1. Never invent patient names, medications, dosages, diagnoses, or clinical instructions. "
+                "2. Only extract information explicitly present in the text. "
+                "3. If multiple sources disagree on a value, set status to 'conflicting' and list all values. "
+                "4. If information is not present, set status to 'unknown'. "
+                "5. source_references must reference the original upload IDs (e.g. 'upload:{uuid}#page:n'). "
+                "6. Confidence scores are 0-100 if available, otherwise null."
+            )
+
+            user_prompt = (
+                f"Encounter: {context.encounter_number}\n"
+                f"Template: {context.template_type}\n"
+                f"Clinical notes: {context.clinical_notes or 'None'}\n\n"
+                f"Source text:\n{combined_text}"
+            )
+
+            response = self._client.models.generate_content(
+                model="gemini-3.5-flash",
+                contents=[
+                    {"role": "system", "parts": [{"text": system_prompt}]},
+                    {"role": "user", "parts": [{"text": user_prompt}]},
+                ],
+            )
+
+            text = response.text or ""
+            if not text:
+                raise ProviderError("Gemini returned no text content")
+
+            # Parse JSON as dict first, then add encounter_id before validation
+            norm_data_dict = self._parse_json_response(text, dict)
+            norm_data_dict["encounter_id"] = str(context.encounter_id)
+            norm_data = NormalizedClinicalData.model_validate(norm_data_dict)
+
+            # Build source reference set from normalized data
+            all_source_refs: set[str] = set()
+            for ref in norm_data.source_references:
+                all_source_refs.add(ref)
+            for sr_list in [
+                norm_data.patient_demographics.name.source_references,
+                norm_data.patient_demographics.date_of_birth.source_references,
+                norm_data.patient_demographics.gender.source_references,
+                norm_data.patient_demographics.medical_record_number.source_references,
+                norm_data.encounter_dates.admission_date.source_references,
+                norm_data.encounter_dates.discharge_date.source_references,
+            ]:
+                for sr in sr_list:
+                    all_source_refs.add(sr.source_reference)
+            for dx in norm_data.diagnoses:
+                for sr in dx.name.source_references + dx.code.source_references:
+                    all_source_refs.add(sr.source_reference)
+            for med in norm_data.medications:
+                for sr in med.name.source_references + med.dosage.source_references + med.route.source_references + med.frequency.source_references:
+                    all_source_refs.add(sr.source_reference)
+            for allergy in norm_data.allergies:
+                for sr in allergy.allergen.source_references + allergy.reaction.source_references:
+                    all_source_refs.add(sr.source_reference)
+
+            norm_data.source_references = sorted(all_source_refs)
+
+            # Determine status
+            has_clinical_data = bool(
+                norm_data.diagnoses or norm_data.medications or norm_data.allergies
+                or norm_data.symptoms or norm_data.examination_findings
+                or norm_data.investigations or norm_data.procedures
+                or norm_data.history
+            )
+            has_demo_or_dates = (
+                norm_data.patient_demographics.name.status == "present"
+                or norm_data.patient_demographics.date_of_birth.status == "present"
+                or norm_data.patient_demographics.gender.status == "present"
+                or norm_data.encounter_dates.admission_date.status == "present"
+                or norm_data.encounter_dates.discharge_date.status == "present"
+            )
+
+            if norm_data.conflicting_fields:
+                status: NormalizationStatus = "partial"
+            elif not has_clinical_data and not has_demo_or_dates:
+                status = "empty"
+            elif norm_data.missing_fields:
+                status = "partial"
+            else:
+                status = "success"
+
+            return NormalizationResult(
+                encounter_id=context.encounter_id,
+                status=status,
+                data=norm_data,
+                provider="gemini",
+                model="gemini-3.5-flash",
+                warnings=norm_data.warnings,
+                errors=[],
+            )
+
+        except ProviderError as exc:
+            return NormalizationResult(
+                encounter_id=context.encounter_id,
+                status="error",
+                data=NormalizedClinicalData(encounter_id=context.encounter_id),
+                provider="gemini",
+                model="gemini-3.5-flash",
+                warnings=[],
+                errors=["Gemini clinical normalization failed; check provider availability and configuration."],
+            )
+        except Exception as exc:
+            return NormalizationResult(
+                encounter_id=context.encounter_id,
+                status="error",
+                data=NormalizedClinicalData(encounter_id=context.encounter_id),
+                provider="gemini",
+                model="gemini-3.5-flash",
+                warnings=[],
+                errors=["Gemini clinical normalization failed; check provider availability and configuration."],
+            )
+
+
+class GeminiGenerationProvider(_BaseAIProvider, _JsonParseMixin):
+    """Google Gemini discharge-summary generation provider.
+
+    Consumes NormalizedClinicalData and produces a StructuredDischargeDraft.
+    """
+
+    def __init__(self, api_key: str | None = None) -> None:
+        key = api_key or settings.AI_GOOGLE_API_KEY
+        if not key:
+            raise ProviderError("Google API key not configured (AI_GOOGLE_API_KEY)")
+        self._provider_name = "gemini"
+        try:
+            from google import genai
+
+            self._client = genai.Client(api_key=key)
+        except ImportError as exc:
+            raise ProviderError(
+                "google-genai SDK not installed. Run: pip install google-genai"
+            ) from exc
+        self._timeout = settings.AI_REQUEST_TIMEOUT_SECONDS
+
+    def generate(self, normalization_result: NormalizationResult) -> GenerationResult:
+        """Generate a structured discharge-summary draft from normalized data."""
+        try:
+            data: NormalizedClinicalData = normalization_result.data
+
+            system_prompt = (
+                "You are a clinical documentation assistant. "
+                "Generate a structured discharge-summary draft from the provided "
+                "normalized clinical data. Output ONLY valid JSON matching this schema: "
+                '{"sections": {"patient_and_encounter_details": {"text": "string", "source_references": [], "missing_information": [], "conflicts": []}, ...}, '
+                '"global_warnings": [], "requires_clinician_review": true}'
+                "\n\n"
+                "Rules: "
+                "1. The draft status is always 'draft' - never 'approved' or 'final'. "
+                "2. Never invent patient names, medications, dosages, diagnoses, or clinical instructions. "
+                "3. Only include information present in the normalized data. "
+                "4. If a field is missing, mark it as 'Not documented' and list it in missing_information. "
+                "5. If values conflict, list all conflicting values. "
+                "6. Preserve all source_references from the normalized data. "
+                "7. requires_clinician_review must always be true."
+            )
+
+            # Build a concise summary of normalized data for the prompt
+            data_summary = self._summarize_normalized_data(data)
+
+            response = self._client.models.generate_content(
+                model="gemini-3.5-flash",
+                contents=[
+                    {"role": "system", "parts": [{"text": system_prompt}]},
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "text": f"Normalized clinical data:\n{json.dumps(data_summary, indent=2)}\n\n"
+                                f"Source references: {json.dumps(data.source_references)}"
+                            }
+                        ],
+                    },
+                ],
+            )
+
+            text = response.text or ""
+            if not text:
+                raise ProviderError("Gemini returned no text content")
+
+            draft = self._parse_json_response(text, StructuredDischargeDraft)
+            draft.status = "draft"  # Always draft, never approved
+            draft.requires_clinician_review = True
+
+            # Collect input artifact IDs from source references
+            input_artifact_ids: list[UUID] = []
+            seen: set[UUID] = set()
+            for ref in data.source_references:
+                if ref.startswith("upload:"):
+                    try:
+                        uid = UUID(ref.split(":", 1)[1])
+                        if uid not in seen:
+                            seen.add(uid)
+                            input_artifact_ids.append(uid)
+                    except ValueError:
+                        pass
+
+            return GenerationResult(
+                provider="gemini",
+                model="gemini-3.5-flash",
+                draft=draft,
+                input_artifact_ids=input_artifact_ids,
+            )
+
+        except ProviderError as exc:
+            raise ProviderError("Gemini summary generation failed; check provider availability and configuration.") from exc
+        except Exception as exc:
+            raise ProviderError("Gemini summary generation failed; check provider availability and configuration.") from exc

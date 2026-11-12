@@ -1,0 +1,209 @@
+from typing import Literal, Self
+
+from pydantic import ModelWrapValidatorHandler, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    DATABASE_URL: str
+    APP_ENV: str = "development"
+
+    GOOGLE_CLIENT_IDS: str = ""
+    APPLE_CLIENT_IDS: str = ""
+    APPLE_WEB_CLIENT_ID: str = ""
+    APPLE_REDIRECT_URI: str = ""
+    APPLE_TEAM_ID: str = ""
+    APPLE_KEY_ID: str = ""
+    APPLE_PRIVATE_KEY_PATH: str = ""
+    PLATFORM_ADMIN_EMAIL: str = "blackmintlabs@gmail.com"
+
+    AUTH_COOKIE_NAME: str = "discharge_session"
+    AUTH_SESSION_TTL_SECONDS: int = 2592000
+    AUTH_COOKIE_SECURE: bool = False
+    AUTH_COOKIE_SAMESITE: Literal["lax", "strict", "none"] = "lax"
+    FRONTEND_ORIGINS: str = "http://localhost:3000"
+
+    SMS_PROVIDER: Literal["aws_sns", "test"] = "test"
+    SMS_REGION: str = "ap-south-1"
+    SMS_SENDER_ID: str = ""
+    SMS_TRANSACTIONAL_TYPE: str = "Transactional"
+    OTP_HASH_SALT: str = ""
+    OTP_DEFAULT_REGION: str = "IN"
+    OTP_TTL_SECONDS: int = 300
+    OTP_RESEND_COOLDOWN_SECONDS: int = 60
+    OTP_MAX_ATTEMPTS: int = 5
+    OTP_PHONE_SEND_LIMIT: int = 5
+    OTP_PHONE_SEND_WINDOW_SECONDS: int = 3600
+    OTP_IP_SEND_LIMIT: int = 10
+    OTP_IP_SEND_WINDOW_SECONDS: int = 3600
+    PASSWORD_RESET_TOKEN_TTL_SECONDS: int = 3600
+    EMAIL_PROVIDER: Literal["resend", "ses", "test"] = "test"
+    EMAIL_FROM: str = ""
+    RESEND_API_KEY: str = ""
+    INVITATION_PIN_TTL_SECONDS: int = 600
+    INVITATION_PIN_MAX_ATTEMPTS: int = 5
+    PASSWORD_RESET_BASE_URL: str = "http://localhost:3000/reset-password"
+
+    UPLOAD_BUCKET: str = ""
+    UPLOAD_REGION: str = "ap-south-1"
+    UPLOAD_KMS_KEY_ID: str = ""
+    UPLOAD_MAX_BYTES: int = 20 * 1024 * 1024
+    UPLOAD_URL_TTL_SECONDS: int = 300
+
+    MALWARE_SCANNER_HOST: str = ""
+    MALWARE_SCANNER_PORT: int = 3310
+    MALWARE_SCANNER_TIMEOUT_SECONDS: int = 90
+    MALWARE_SCAN_WORKER_POLL_SECONDS: float = 2.0
+    MALWARE_SCAN_BATCH_SIZE: int = 50
+    MALWARE_SCAN_LEASE_SECONDS: int = 600
+    MALWARE_SCAN_MAX_ATTEMPTS: int = 8
+    MALWARE_SCAN_RETRY_BASE_SECONDS: int = 15
+    MALWARE_SCAN_RETRY_MAX_SECONDS: int = 1800
+    UPLOAD_SCAN_DATABASE_URL: str = ""
+
+    CLOUDINARY_CLOUD_NAME: str = ""
+    CLOUDINARY_API_KEY: str = ""
+    CLOUDINARY_API_SECRET: str = ""
+
+    # AI provider configuration
+    AI_PROVIDER: str = "mock"
+    AI_TRANSCRIPTION_PROVIDER: str = "mock"
+    AI_NORMALIZATION_PROVIDER: str = "mock"
+    AI_GENERATION_PROVIDER: str = "mock"
+    AI_VALIDATION_PROVIDER: str = "mock"
+
+    AI_ANTHROPIC_API_KEY: str = ""
+    AI_OPENAI_API_KEY: str = ""
+    AI_GOOGLE_API_KEY: str = ""
+
+    AI_REQUEST_TIMEOUT_SECONDS: int = 30
+    AI_MAX_RETRIES: int = 3
+    AI_ENABLE_REAL_PROVIDERS: bool = False
+
+    # PDF extraction safety limits
+    MAX_PDF_PAGES_PER_DOCUMENT: int = 200
+    MAX_PDF_EXTRACTION_SECONDS: int = 120
+
+    # DOCX ZIP archive safety limits (defense in depth alongside upload_validation.py)
+    DOCX_MAX_ZIP_ENTRIES: int = 1000
+    DOCX_MAX_UNCOMPRESSED_BYTES: int = 50 * 1024 * 1024
+    DOCX_MAX_ENTRY_BYTES: int = 10 * 1024 * 1024
+    DOCX_MAX_COMPRESSION_RATIO: float = 50.0
+
+    # Extraction retry configuration (transient failures only)
+    EXTRACTION_MAX_RETRIES: int = 3
+    EXTRACTION_RETRY_BASE_SECONDS: float = 1.0
+    EXTRACTION_RETRY_MAX_SECONDS: float = 30.0
+    EXTRACTION_RETRY_JITTER_SECONDS: float = 0.5
+
+    # Per-OCR-page timeout (seconds) for OCR recognition + page rendering
+    OCR_PAGE_TIMEOUT_SECONDS: int = 30
+
+    # PDF page rendering timeout (seconds) for pdf2image subprocess
+    PDF_RENDER_TIMEOUT_SECONDS: int = 30
+
+    # Storage read retry configuration (transient failures only)
+    STORAGE_READ_MAX_RETRIES: int = 2
+    STORAGE_READ_BASE_SECONDS: float = 0.5
+    STORAGE_READ_MAX_SECONDS: float = 10.0
+
+    # OCR image preprocessing configuration
+    OCR_PREPROCESSING_ENABLED: bool = True
+    OCR_PREPROCESS_GRAYSCALE: bool = True
+    OCR_PREPROCESS_CONTRAST: bool = True
+    OCR_PREPROCESS_NOISE_REDUCTION: bool = True
+    OCR_PREPROCESS_DESKEW: bool = True
+    OCR_PREPROCESS_THRESHOLD: bool = True
+    OCR_PREPROCESS_MAX_SKEW_ANGLE: float = 5.0
+    OCR_PREPROCESS_SKEW_STEP: float = 0.5
+    OCR_PREPROCESS_CONTRAST_CUTOFF: float = 1.0
+    OCR_PREPROCESS_NOISE_FILTER_SIZE: int = 3
+
+    # OCR language configuration (Tesseract language codes, comma-separated)
+    # Default: English only. Add "hin" for Hindi when tesseract-ocr-hin is installed.
+    OCR_LANGUAGES: str = "eng"
+    OCR_LANGUAGE_FALLBACK: str = "eng"
+
+    # Transcription language configuration
+    TRANSCRIPTION_LANGUAGE: str = "en"
+    TRANSCRIPTION_ALLOWED_LANGUAGES: str = "en,hi"
+
+    @model_validator(mode="after")
+    def _validate_ai_provider_credentials(self: Self) -> Self:
+        """Validate AI provider credentials in production.
+
+        In production, if a real AI provider is configured but its API key
+        is missing, raise a clear configuration error instead of silently
+        falling back to mock providers. In development and test, mock
+        fallback is permitted unless AI_ENABLE_REAL_PROVIDERS is True.
+        """
+        enable_real = self.AI_ENABLE_REAL_PROVIDERS
+        if self.APP_ENV.lower() != "production" and not enable_real:
+            return self
+
+        # Map provider names to their required API key fields.
+        provider_api_key_fields: dict[str, str] = {
+            "openai": "AI_OPENAI_API_KEY",
+            "anthropic": "AI_ANTHROPIC_API_KEY",
+            "gemini": "AI_GOOGLE_API_KEY",
+        }
+
+        # Map provider setting fields to their value for checking.
+        provider_fields: list[str] = [
+            "AI_TRANSCRIPTION_PROVIDER",
+            "AI_NORMALIZATION_PROVIDER",
+            "AI_GENERATION_PROVIDER",
+        ]
+
+        missing: list[str] = []
+        for provider_field in provider_fields:
+            provider_name = getattr(self, provider_field) or "mock"
+            if provider_name == "mock":
+                continue
+            key_field = provider_api_key_fields.get(provider_name)
+            if key_field is None:
+                missing.append(f"{provider_field}={provider_name} but no API key field mapped")
+                continue
+            api_key = getattr(self, key_field)
+            if not api_key:
+                missing.append(f"{provider_field}={provider_name} but {key_field} is not set")
+
+        if missing:
+            raise ValueError(
+                "AI provider credentials missing: " + "; ".join(missing)
+            )
+
+        return self
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    @staticmethod
+    def _csv_values(value: str) -> tuple[str, ...]:
+        return tuple(item.strip() for item in value.split(",") if item.strip())
+
+    @property
+    def google_client_ids(self) -> tuple[str, ...]:
+        return self._csv_values(self.GOOGLE_CLIENT_IDS)
+
+    @property
+    def apple_client_ids(self) -> tuple[str, ...]:
+        return self._csv_values(self.APPLE_CLIENT_IDS)
+
+    @property
+    def frontend_origins(self) -> tuple[str, ...]:
+        origins = list(self._csv_values(self.FRONTEND_ORIGINS))
+        # Local development commonly switches between localhost and 127.0.0.1.
+        # Treat both loopback names as trusted only outside production.
+        if self.APP_ENV.lower() in {"development", "test"}:
+            for origin in ("http://localhost:3000", "http://127.0.0.1:3000"):
+                if origin not in origins:
+                    origins.append(origin)
+        return tuple(origins)
+
+
+
+settings = Settings()
