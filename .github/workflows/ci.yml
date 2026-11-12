@@ -1,4 +1,3 @@
-
 name: CI
 
 on:
@@ -10,6 +9,20 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: discharge_summary
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d discharge_summary"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
 
@@ -58,6 +71,33 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
 
+      - name: Prepare PostgreSQL scanner security roles
+        run: |
+          python - <<'PY'
+          import psycopg
+
+          with psycopg.connect(
+              "postgresql://postgres:postgres@localhost:5432/discharge_summary",
+              autocommit=True,
+          ) as connection:
+              for role in ("anon", "authenticated", "service_role"):
+                  connection.execute(f"CREATE ROLE {role} NOLOGIN")
+              connection.execute("""
+                  CREATE ROLE upload_scan_worker
+                  LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE
+                  NOREPLICATION NOBYPASSRLS
+                  PASSWORD 'ci-worker-password'
+              """)
+          PY
+
+      - name: Apply PostgreSQL migrations for scanner security tests
+        working-directory: backend
+        env:
+          APP_ENV: test
+          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/discharge_summary
+          OTP_HASH_SALT: ci-only-test-salt
+        run: python -m alembic upgrade head
+
       - name: Compile backend
         working-directory: backend
         run: python -m compileall -q app tests
@@ -69,6 +109,15 @@ jobs:
           DATABASE_URL: sqlite:///./ci.db
           OTP_HASH_SALT: ci-only-test-salt
         run: python -m unittest discover -s tests -v
+
+      - name: Run PostgreSQL scanner security tests
+        working-directory: backend
+        env:
+          APP_ENV: test
+          DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/discharge_summary
+          UPLOAD_SCAN_DATABASE_URL: postgresql+psycopg://upload_scan_worker:ci-worker-password@localhost:5432/discharge_summary
+          OTP_HASH_SALT: ci-only-test-salt
+        run: python -m unittest discover -s tests -p 'test_scan_worker_security.py' -v
 
   frontend:
     runs-on: ubuntu-latest
