@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
@@ -92,6 +92,37 @@ class AiPipelineDependencyTests(unittest.TestCase):
         self.assertEqual(response.warnings, [])
         self.assertEqual(response.errors, [])
 
+    def test_map_pipeline_result_with_valid_execution_id(self):
+        from app.services.ai.pipeline import PipelineResult
+
+        execution_id = uuid4()
+        result = PipelineResult(encounter_id=uuid4(), execution_id=execution_id, status="success")
+        response = map_pipeline_result(result)
+        self.assertEqual(response.execution_id, execution_id)
+        self.assertIsInstance(response.execution_id, UUID)
+
+    def test_map_pipeline_result_with_none_execution_id(self):
+        from app.services.ai.pipeline import PipelineResult
+
+        result = PipelineResult(encounter_id=uuid4(), execution_id=None, status="success")
+        response = map_pipeline_result(result)
+        self.assertIsNone(response.execution_id)
+
+    def test_map_pipeline_result_preserves_execution_id(self):
+        from app.services.ai.pipeline import PipelineResult
+
+        encounter_id = uuid4()
+        execution_id = uuid4()
+        result = PipelineResult(
+            encounter_id=encounter_id,
+            execution_id=execution_id,
+            status="partial",
+        )
+        response = map_pipeline_result(result)
+        self.assertEqual(response.execution_id, execution_id)
+        self.assertEqual(response.encounter_id, encounter_id)
+        self.assertEqual(response.status, "partial")
+
 
 class AiPipelineAPITests(unittest.TestCase):
     """Tests for the POST /v1/encounters/{encounter_id}/ai-summary endpoint."""
@@ -174,6 +205,7 @@ class AiPipelineAPITests(unittest.TestCase):
             mock_orchestrator = MagicMock(spec=PipelineOrchestrator)
             mock_result = MagicMock()
             mock_result.encounter_id = encounter.id
+            mock_result.execution_id = uuid4()
             mock_result.status = "success"
             mock_result.generation_result = None
             mock_result.validation_result = None
@@ -191,6 +223,7 @@ class AiPipelineAPITests(unittest.TestCase):
 
             self.assertIsInstance(response, PipelineResponse)
             self.assertEqual(response.encounter_id, encounter.id)
+            self.assertEqual(response.execution_id, mock_result.execution_id)
             self.assertEqual(response.status, "success")
             mock_orchestrator.process_encounter_with_job.assert_called_once_with(
                 db=db,
@@ -215,6 +248,7 @@ class AiPipelineAPITests(unittest.TestCase):
             mock_orchestrator = MagicMock(spec=PipelineOrchestrator)
             mock_result = MagicMock()
             mock_result.encounter_id = encounter.id
+            mock_result.execution_id = uuid4()
             mock_result.status = "partial"
             mock_result.generation_result = GenerationResult(
                 provider="mock",
@@ -334,6 +368,7 @@ class AiPipelineAPITests(unittest.TestCase):
             mock_orchestrator = MagicMock(spec=PipelineOrchestrator)
             mock_result = MagicMock()
             mock_result.encounter_id = encounter.id
+            mock_result.execution_id = uuid4()
             mock_result.status = "success"
             mock_result.generation_result = None
             mock_result.validation_result = None
@@ -384,6 +419,7 @@ class AiPipelineAPITests(unittest.TestCase):
             mock_orchestrator = MagicMock(spec=PipelineOrchestrator)
             mock_result = MagicMock()
             mock_result.encounter_id = encounter.id
+            mock_result.execution_id = uuid4()
             mock_result.status = "error"
             mock_result.generation_result = GenerationResult(
                 provider="mock",
@@ -446,6 +482,7 @@ class AiPipelineAPITests(unittest.TestCase):
             mock_orchestrator = MagicMock(spec=PipelineOrchestrator)
             mock_result = MagicMock()
             mock_result.encounter_id = encounter.id
+            mock_result.execution_id = uuid4()
             mock_result.status = "partial"
             mock_result.generation_result = None
             mock_result.validation_result = None
@@ -488,6 +525,7 @@ class AiPipelineAPITests(unittest.TestCase):
                 mock_orchestrator = MagicMock(spec=PipelineOrchestrator)
                 mock_result = MagicMock()
                 mock_result.encounter_id = encounter.id
+                mock_result.execution_id = uuid4()
                 mock_result.status = "partial"
                 mock_result.generation_result = None
                 mock_result.validation_result = None

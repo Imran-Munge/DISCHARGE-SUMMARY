@@ -124,6 +124,7 @@ jobs:
           APP_ENV: test
           DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/discharge_summary
           UPLOAD_SCAN_DATABASE_URL: postgresql+psycopg://upload_scan_worker:ci-worker-password@localhost:5432/discharge_summary
+          SCANNER_SECURITY_TEST_ENABLED: "true"
           OTP_HASH_SALT: ci-only-test-salt
         run: python -m unittest discover -s tests -p 'test_scan_worker_security.py' -v
 

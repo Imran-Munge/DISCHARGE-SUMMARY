@@ -113,7 +113,7 @@ class _BaseAIProvider:
             if total_timeout_seconds is not None
             else settings.AI_PROVIDER_TOTAL_TIMEOUT_SECONDS
         )
-        self._client = httpx.Client(timeout=self._timeout)
+        self._client = httpx.Client(timeout=self._timeout, base_url=self._base_url or None)
 
     def _auth_headers(self) -> dict[str, str]:
         """Return authorization headers without exposing the API key in logs."""
@@ -143,7 +143,7 @@ class _BaseAIProvider:
                 ) from last_error
             try:
                 response = self._client.post(
-                    f"{self._base_url}{path}",
+                    path,
                     json=payload,
                     headers=headers,
                     timeout=min(self._timeout, remaining),

@@ -3,9 +3,15 @@
 These tests use real PostgreSQL connections to verify RLS policies, role
 privileges, SECURITY DEFINER function behavior, and cross-tenant isolation.
 SQLite or mocked sessions are NOT used for database security assertions.
+
+A dedicated isolated PostgreSQL test database is required. Set
+SCANNER_SECURITY_TEST_ENABLED=true and configure DATABASE_URL and
+UPLOAD_SCAN_DATABASE_URL to point to an isolated test database with the
+upload_scan_worker role and RLS policies before running these tests.
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 import unittest
@@ -25,9 +31,14 @@ def _is_postgresql_url(url: str) -> bool:
 # These integration tests require both a PostgreSQL superuser connection and
 # the separately provisioned least-privilege worker login. Keep ordinary
 # SQLite test discovery safe; CI runs this module again against PostgreSQL.
+#
+# SCANNER_SECURITY_TEST_ENABLED must be explicitly set to "true" to opt in.
+# Without a dedicated isolated PostgreSQL test database, these tests are
+# skipped rather than run against a shared/production database.
 POSTGRES_SECURITY_TESTS_ENABLED = (
     _is_postgresql_url(settings.DATABASE_URL)
     and _is_postgresql_url(settings.UPLOAD_SCAN_DATABASE_URL)
+    and os.environ.get("SCANNER_SECURITY_TEST_ENABLED", "").lower() == "true"
 )
 
 if POSTGRES_SECURITY_TESTS_ENABLED:
