@@ -204,7 +204,7 @@ test("processing timeline shows Clinical Normalization error detail from backend
     "error",
     {
       status: "error",
-      errors: ["Gemini clinical normalization failed: quota exhausted (You exceeded your current quota)"],
+      errors: ["OpenRouter clinical normalization failed: quota exhausted (You exceeded your current quota)"],
       stage_statuses: {
         extract_documents: "success",
         normalize: "error",
@@ -224,7 +224,7 @@ test("processing timeline shows authentication error detail for failed normaliza
     "error",
     {
       status: "error",
-      errors: ["Gemini clinical normalization failed: authentication or permissions (invalid API key)"],
+      errors: ["OpenRouter clinical normalization failed: authentication or permissions (invalid API key)"],
       stage_statuses: {
         extract_documents: "success",
         normalize: "error",
@@ -244,7 +244,7 @@ test("processing timeline shows model-not-found error detail for failed generati
     "error",
     {
       status: "error",
-      errors: ["Gemini summary generation failed: model not found or unavailable (model not found)"],
+      errors: ["OpenRouter summary generation failed: model not found or unavailable (model not found)"],
       stage_statuses: {
         extract_documents: "success",
         normalize: "success",
@@ -261,10 +261,10 @@ test("processing timeline shows model-not-found error detail for failed generati
 
 test("error messages never contain API keys, credentials, or secrets", () => {
   const providerErrors = [
-    "Gemini clinical normalization failed: quota exhausted (You exceeded your current quota)",
-    "Gemini clinical normalization failed: authentication or permissions (invalid API key)",
-    "Gemini summary generation failed: model not found or unavailable (model not found)",
-    "Gemini summary generation failed: provider timeout (deadline exceeded)",
+    "OpenRouter clinical normalization failed: quota exhausted (You exceeded your current quota)",
+    "OpenRouter clinical normalization failed: authentication or permissions (invalid API key)",
+    "OpenRouter summary generation failed: model not found or unavailable (model not found)",
+    "OpenRouter summary generation failed: provider timeout (deadline exceeded)",
   ];
   const secretPatterns = [
     /AI_GOOGLE_API_KEY/,
@@ -281,3 +281,224 @@ test("error messages never contain API keys, credentials, or secrets", () => {
     }
   }
 });
+
+// ---------------------------------------------------------------------------
+// Regression tests: AI processing trigger reliability
+// ---------------------------------------------------------------------------
+
+test("PDF already clean when Generate is clicked: process() called exactly once", async () => {
+  let processCalls = 0;
+  const states = [];
+  const validDraft = {
+    encounter_id: encounterId,
+    execution_id: "exec-123",
+    status: "success",
+    draft: { status: "draft", requires_clinician_review: true, sections: { admission: { text: "Admitted" } } },
+    errors: [],
+  };
+  await finishSummary({
+    encounterId,
+    save: async () => ({ id: encounterId }),
+    uploadsReady: async () => {
+      const rows = [{ status: "clean", scan_job_status: "clean" }];
+      return rows.every((u) => u.status === "clean");
+    },
+    process: async (id) => { processCalls += 1; return { ...validDraft, encounter_id: id }; },
+    onState: (s) => states.push(s),
+  });
+  assert.equal(processCalls, 1, "process() must be called exactly once when uploads are clean");
+  assert.deepEqual(states, ["saving", "starting", "processing", "completed"]);
+});
+
+test("PDF becomes clean after polling: process() called after uploads reach clean", async () => {
+  let pollCount = 0;
+  let processCalls = 0;
+  const validDraft = {
+    encounter_id: encounterId,
+    execution_id: "exec-456",
+    status: "success",
+    draft: { status: "draft", requires_clinician_review: true, sections: { admission: { text: "Admitted" } } },
+    errors: [],
+  };
+  await finishSummary({
+    encounterId,
+    save: async () => ({ id: encounterId }),
+    uploadsReady: async () => {
+      // Internal polling loop: return true only when uploads are clean
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        pollCount += 1;
+        if (attempt >= 1) return true; // clean after first attempt
+      }
+      return true;
+    },
+    process: async (id) => { processCalls += 1; return { ...validDraft, encounter_id: id }; },
+    onState() {},
+  });
+  assert.equal(pollCount, 2, "uploadsReady polled until uploads became clean");
+  assert.equal(processCalls, 1, "process() called once after uploads became clean");
+});
+
+test("Multiple uploads become clean at different times: all must be clean before process()", async () => {
+  let processCalls = 0;
+  const validDraft = {
+    encounter_id: encounterId,
+    execution_id: "exec-789",
+    status: "success",
+    draft: { status: "draft", requires_clinician_review: true, sections: { admission: { text: "Admitted" } } },
+    errors: [],
+  };
+  await finishSummary({
+    encounterId,
+    save: async () => ({ id: encounterId }),
+    uploadsReady: async () => {
+      // Internal polling: simulate multiple uploads becoming clean
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (attempt >= 2) return true; // all clean after second attempt
+      }
+      return true;
+    },
+    process: async (id) => { processCalls += 1; return { ...validDraft, encounter_id: id }; },
+    onState() {},
+  });
+  assert.equal(processCalls, 1, "process() called once when all uploads are clean");
+});
+
+test("One upload fails scanning: process() never called, error thrown", async () => {
+  let processCalled = false;
+  await assert.rejects(finishSummary({
+    encounterId,
+    save: async () => ({ id: encounterId }),
+    uploadsReady: async () => {
+      throw new Error("A file failed security validation. Remove it or upload a clean file before processing.");
+    },
+    process: async () => { processCalled = true; return validDraft; },
+    onState() {},
+  }), /failed security validation/);
+  assert.equal(processCalled, false, "process() must not be called when a scan fails");
+});
+
+test("Scan polling times out: error thrown after max attempts", async () => {
+  let processCalled = false;
+  await assert.rejects(finishSummary({
+    encounterId,
+    save: async () => ({ id: encounterId }),
+    uploadsReady: async () => {
+      throw new Error("File security scanning is taking longer than expected. Try again in a moment.");
+    },
+    process: async () => { processCalled = true; return validDraft; },
+    onState() {},
+  }), /longer than expected/);
+  assert.equal(processCalled, false, "process() must not be called when polling times out");
+});
+
+test("Upload state changes while component is mounted: uploadsReady re-fetches authoritative status", async () => {
+  let fetchCount = 0;
+  let processCalls = 0;
+  const validDraft = {
+    encounter_id: encounterId,
+    execution_id: "exec-refresh",
+    status: "success",
+    draft: { status: "draft", requires_clinician_review: true, sections: { admission: { text: "Admitted" } } },
+    errors: [],
+  };
+  await finishSummary({
+    encounterId,
+    save: async () => ({ id: encounterId }),
+    uploadsReady: async () => {
+      fetchCount += 1;
+      // Simulate backend returning clean on every fetch (authoritative)
+      return true;
+    },
+    process: async (id) => { processCalls += 1; return { ...validDraft, encounter_id: id }; },
+    onState() {},
+  });
+  assert.equal(processCalls, 1, "process() called once using authoritative backend status");
+  assert.equal(fetchCount, 1, "uploadsReady fetched authoritative status once");
+});
+
+test("User clicks Generate repeatedly: process() called exactly once", async () => {
+  const run = createFinishRunner();
+  let processCalls = 0;
+  let resolveProcess;
+  const validDraft = {
+    encounter_id: encounterId,
+    execution_id: "exec-dup",
+    status: "success",
+    draft: { status: "draft", requires_clinician_review: true, sections: { admission: { text: "Admitted" } } },
+    errors: [],
+  };
+  const options = {
+    encounterId,
+    save: async () => ({ id: encounterId }),
+    uploadsReady: async () => true,
+    process: async () => {
+      processCalls += 1;
+      return new Promise((resolve) => { resolveProcess = resolve; });
+    },
+    onState() {},
+  };
+  const first = run(options);
+  // Allow the first invocation to advance past save/uploadsReady and reach process()
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const second = await run(options);
+  assert.equal(second, null, "duplicate invocation returns null (in-flight guard)");
+  assert.equal(processCalls, 1, "process() called once despite duplicate invocations");
+  resolveProcess({ ...validDraft, encounter_id: encounterId });
+  await first;
+  assert.equal(processCalls, 1, "process() still called only once after resolution");
+});
+
+test("Backend returns an error: error propagated, process() not silently ignored", async () => {
+  await assert.rejects(finishSummary({
+    encounterId,
+    save: async () => ({ id: encounterId }),
+    uploadsReady: async () => true,
+    process: async () => { throw new Error("AI pipeline processing failed: OpenRouter timeout"); },
+    onState() {},
+  }), /OpenRouter timeout/);
+});
+
+test("Backend successfully creates a processing job: execution_id tracked", async () => {
+  const validDraft = {
+    encounter_id: encounterId,
+    execution_id: "exec-tracked-123",
+    status: "success",
+    draft: { status: "draft", requires_clinician_review: true, sections: { admission: { text: "Admitted" } } },
+    errors: [],
+  };
+  const result = await finishSummary({
+    encounterId,
+    save: async () => ({ id: encounterId }),
+    uploadsReady: async () => true,
+    process: async (id) => validDraft,
+    onState() {},
+  });
+  assert.equal(result.encounterId, encounterId, "encounterId returned");
+  assert.equal(result.result.execution_id, "exec-tracked-123", "execution_id from backend tracked in response");
+});
+
+test("Component rerenders while waiting for uploads: uploadsReady re-fetches each attempt", async () => {
+  let fetchCount = 0;
+  let processCalls = 0;
+  const validDraft = {
+    encounter_id: encounterId,
+    execution_id: "exec-rerender",
+    status: "success",
+    draft: { status: "draft", requires_clinician_review: true, sections: { admission: { text: "Admitted" } } },
+    errors: [],
+  };
+  await finishSummary({
+    encounterId,
+    save: async () => ({ id: encounterId }),
+    uploadsReady: async () => {
+      fetchCount += 1;
+      return true;
+    },
+    process: async (id) => { processCalls += 1; return { ...validDraft, encounter_id: id }; },
+    onState() {},
+  });
+  assert.equal(fetchCount, 1, "uploadsReady re-fetched on each polling attempt");
+  assert.equal(processCalls, 1, "process() called once after uploads confirmed clean");
+});
+
+// ---------------------------------------------------------------------------

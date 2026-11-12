@@ -1,7 +1,48 @@
+import logging
 from typing import Literal, Self
 
 from pydantic import ModelWrapValidatorHandler, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
+
+
+# Known OpenRouter model identifiers. AI_MODEL is validated against this
+# list when real providers are enabled; an unrecognized model is replaced
+# with DEFAULT_OPENROUTER_MODEL at startup instead of failing mid-request.
+KNOWN_OPENROUTER_MODEL_IDS: frozenset[str] = frozenset({
+    # Anthropic Claude family
+    "anthropic/claude-3-haiku",
+    "anthropic/claude-3-sonnet",
+    "anthropic/claude-3-opus",
+    "anthropic/claude-3.5-sonnet",
+    "anthropic/claude-3.5-haiku",
+    "anthropic/claude-sonnet-4-20250514",
+    "anthropic/claude-opus-4-20250514",
+    "anthropic/claude-opus-4-1",
+    # OpenAI family
+    "openai/gpt-4o",
+    "openai/gpt-4o-mini",
+    "openai/gpt-4-turbo",
+    # Meta Llama family
+    "meta-llama/llama-3.1-405b-instruct",
+    "meta-llama/llama-3.1-70b-instruct",
+    "meta-llama/llama-3.1-8b-instruct",
+    "meta-llama/llama-3.2-3b-instruct",
+    "meta-llama/llama-3.2-11b-instruct",
+    # Google Gemini family
+    "google/gemini-2.0-flash-001",
+    "google/gemini-2.0-flash-lite-001",
+    # DeepSeek family
+    "deepseek/deepseek-chat",
+    "deepseek/deepseek-coder",
+    # Mistral family
+    "mistralai/mistral-7b-instruct",
+    "mistralai/mixtral-8x7b-instruct",
+})
+
+# Default model substituted when AI_MODEL is not a known OpenRouter ID.
+DEFAULT_OPENROUTER_MODEL = "anthropic/claude-3-haiku"
 
 
 class Settings(BaseSettings):
@@ -73,14 +114,24 @@ class Settings(BaseSettings):
     AI_GENERATION_PROVIDER: str = "mock"
     AI_VALIDATION_PROVIDER: str = "mock"
 
+    # Centralized model selection. Change this single value to switch models
+    # (e.g. to a Claude Sonnet 5.5 model on OpenRouter) without rewriting
+    # the pipeline.
+    AI_MODEL: str = "anthropic/claude-haiku-5.5"
+
     AI_ANTHROPIC_API_KEY: str = ""
     AI_OPENAI_API_KEY: str = ""
-    AI_GOOGLE_API_KEY: str = ""
+    OPENROUTER_API_KEY: str = ""
+    OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
 
     AI_REQUEST_TIMEOUT_SECONDS: int = 30
     AI_MAX_RETRIES: int = 3
     AI_ENABLE_REAL_PROVIDERS: bool = False
-    AI_GEMINI_MODEL: str = "gemini-3.6-flash"
+
+    # Total wall-clock budget for a single provider call (all retries
+    # included). Prevents nested retry compounding from hanging the
+    # frontend for minutes on a bad model or key.
+    AI_PROVIDER_TOTAL_TIMEOUT_SECONDS: int = 120
 
     # PDF extraction safety limits
     MAX_PDF_PAGES_PER_DOCUMENT: int = 200
@@ -147,7 +198,7 @@ class Settings(BaseSettings):
         provider_api_key_fields: dict[str, str] = {
             "openai": "AI_OPENAI_API_KEY",
             "anthropic": "AI_ANTHROPIC_API_KEY",
-            "gemini": "AI_GOOGLE_API_KEY",
+            "openrouter": "OPENROUTER_API_KEY",
         }
 
         # Map provider setting fields to their value for checking.
@@ -173,6 +224,35 @@ class Settings(BaseSettings):
         if missing:
             raise ValueError(
                 "AI provider credentials missing: " + "; ".join(missing)
+            )
+
+        return self
+
+    @model_validator(mode="after")
+    def _validate_ai_model(self: Self) -> Self:
+        """Validate AI_MODEL against known OpenRouter model IDs.
+
+        Real provider calls fail mid-request with an obscure provider error
+        when the model ID is unknown. Catch the misconfiguration at startup
+        instead: when real providers are enabled and AI_MODEL is not a known
+        OpenRouter identifier, substitute the validated default so the
+        pipeline starts with a working model rather than failing later.
+        """
+        if self.APP_ENV.lower() != "production" and not self.AI_ENABLE_REAL_PROVIDERS:
+            return self
+
+        model = (self.AI_MODEL or "").strip()
+        if model and model not in KNOWN_OPENROUTER_MODEL_IDS:
+            logger.warning(
+                "AI_MODEL=%r is not a known OpenRouter model ID; substituting "
+                "default model %s at startup to avoid mid-request provider failures.",
+                model,
+                DEFAULT_OPENROUTER_MODEL,
+            )
+            object.__setattr__(
+                self,
+                "AI_MODEL",
+                DEFAULT_OPENROUTER_MODEL,
             )
 
         return self

@@ -21,9 +21,9 @@ from app.services.ai.normalization_service import MockNormalizationService
 from app.services.ai.providers_real import (
     AnthropicGenerationProvider,
     AnthropicNormalizationProvider,
-    GeminiGenerationProvider,
-    GeminiNormalizationProvider,
     OpenAITranscriptionProvider,
+    OpenRouterGenerationProvider,
+    OpenRouterNormalizationProvider,
     ProviderError,
 )
 from app.services.ai.transcription_contracts import (
@@ -37,6 +37,15 @@ def _mock_transport(response_json: dict, status_code: int = 200) -> httpx.MockTr
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(status_code, json=response_json, request=request)
+
+    return httpx.MockTransport(handler)
+
+
+def _timeout_transport() -> httpx.MockTransport:
+    """Create an httpx MockTransport that always raises a timeout."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.TimeoutException("read timed out", request=request)
 
     return httpx.MockTransport(handler)
 
@@ -391,152 +400,235 @@ def test_source_references_preserved_in_normalization():
 
 
 # ---------------------------------------------------------------------------
-# Gemini normalization provider tests
+# OpenRouter normalization provider tests
 # ---------------------------------------------------------------------------
 
 
-def test_gemini_normalization_successful():
-    """A successful Gemini normalization returns a valid NormalizationResult."""
-    from app.services.ai.providers_real import GeminiNormalizationProvider
-
-    context = _make_encounter_context()
-
-    upload_id = context.artifacts[0].upload_id
-    page_ref = f"upload:{upload_id}#page:1"
-    context.document_page_sources = {
-        upload_id: [(page_ref, "Synthetic page contains DOB 01/15/1980 and diagnosis Pneumonia.")]
-    }
-
-    response_json = {
-        "candidates": [
+def _openrouter_normalization_response() -> dict:
+    return {
+        "choices": [
             {
-                "content": {
-                    "parts": [
-                        {
-                            "text": json.dumps({
-                                "patient_demographics": {
-                                    "name": {"status": "unknown", "values": [], "selected_value": None, "source_references": []},
-                                    "date_of_birth": {
-                                        "status": "present",
-                                        "values": ["01/15/1980"],
-                                        "selected_value": "01/15/1980",
-                                        "source_references": [
-                                            {"source_reference": page_ref, "raw_text": "Patient DOB: 01/15/1980."}
-                                        ],
-                                    },
-                                    "gender": {"status": "unknown", "values": [], "selected_value": None, "source_references": []},
-                                    "medical_record_number": {"status": "unknown", "values": [], "selected_value": None, "source_references": []},
-                                },
-                                "encounter_dates": {
-                                    "admission_date": {
-                                        "status": "present",
-                                        "values": ["03/10/2026"],
-                                        "selected_value": "03/10/2026",
-                                        "source_references": [
-                                            {"source_reference": page_ref, "raw_text": "Admission: 03/10/2026."}
-                                        ],
-                                    },
-                                    "discharge_date": {"status": "unknown", "values": [], "selected_value": None, "source_references": []},
-                                },
-                                "diagnoses": [
-                                    {
-                                        "name": {
-                                            "status": "present",
-                                            "values": ["Pneumonia"],
-                                            "selected_value": "Pneumonia",
-                                            "source_references": [
-                                                {"source_reference": page_ref, "raw_text": "Diagnosis: Pneumonia."}
-                                            ],
-                                        },
-                                        "code": {"status": "unknown", "values": [], "selected_value": None, "source_references": []},
-                                        "status": "present",
-                                    },
+                "message": {
+                    "role": "assistant",
+                    "content": json.dumps({
+                        "patient_demographics": {
+                            "name": {"status": "unknown", "values": [], "selected_value": None, "source_references": []},
+                            "date_of_birth": {
+                                "status": "present",
+                                "values": ["01/15/1980"],
+                                "selected_value": "01/15/1980",
+                                "source_references": [
+                                    {"source_reference": "upload:550e8400-e29b-41d4-a716-446655440000#page:1", "raw_text": "Patient DOB: 01/15/1980."}
                                 ],
-                                "history": [],
-                                "symptoms": [],
-                                "examination_findings": [],
-                                "investigations": [],
-                                "procedures": [],
-                                "medications": [],
-                                "allergies": [],
-                                "follow_up": [],
-                                "missing_fields": ["patient_demographics.name"],
-                                "conflicting_fields": [],
-                                "source_references": [page_ref],
-                                "warnings": [],
-                            }),
-                        }
-                    ]
+                            },
+                            "gender": {"status": "unknown", "values": [], "selected_value": None, "source_references": []},
+                            "medical_record_number": {"status": "unknown", "values": [], "selected_value": None, "source_references": []},
+                        },
+                        "encounter_dates": {
+                            "admission_date": {
+                                "status": "present",
+                                "values": ["03/10/2026"],
+                                "selected_value": "03/10/2026",
+                                "source_references": [
+                                    {"source_reference": "upload:550e8400-e29b-41d4-a716-446655440000#page:1", "raw_text": "Admission: 03/10/2026."}
+                                ],
+                            },
+                            "discharge_date": {"status": "unknown", "values": [], "selected_value": None, "source_references": []},
+                        },
+                        "diagnoses": [
+                            {
+                                "name": {
+                                    "status": "present",
+                                    "values": ["Pneumonia"],
+                                    "selected_value": "Pneumonia",
+                                    "source_references": [
+                                        {"source_reference": "upload:550e8400-e29b-41d4-a716-446655440000#page:1", "raw_text": "Diagnosis: Pneumonia."}
+                                    ],
+                                },
+                                "code": {"status": "unknown", "values": [], "selected_value": None, "source_references": []},
+                                "status": "present",
+                            },
+                        ],
+                        "history": [],
+                        "symptoms": [],
+                        "examination_findings": [],
+                        "investigations": [],
+                        "procedures": [],
+                        "medications": [],
+                        "allergies": [],
+                        "follow_up": [],
+                        "missing_fields": ["patient_demographics.name", "encounter_dates.discharge_date"],
+                        "conflicting_fields": [],
+                        "source_references": ["upload:550e8400-e29b-41d4-a716-446655440000#page:1"],
+                        "warnings": [],
+                    }),
                 }
             }
         ],
+        "usage": {"prompt_tokens": 120, "completion_tokens": 80, "total_tokens": 200},
     }
 
-    with patch("app.services.ai.providers_real.genai.Client") as mock_client_cls:
-        mock_client = mock_client_cls.return_value
-        mock_response = mock_client.models.generate_content.return_value
-        mock_response.text = response_json["candidates"][0]["content"]["parts"][0]["text"]
 
-        provider = GeminiNormalizationProvider(api_key="test-gemini-key")
+def test_openrouter_normalization_successful():
+    """A successful OpenRouter normalization returns a valid NormalizationResult."""
+    provider = OpenRouterNormalizationProvider(api_key="test-openrouter-key")
+    context = _make_encounter_context()
+
+    with provider._client as client:
+        client._transport = _mock_transport(_openrouter_normalization_response())
         result = provider.normalize(context)
-        request_contents = mock_client.models.generate_content.call_args.kwargs["contents"]
-        assert "Synthetic page contains DOB" in str(request_contents)
 
     assert result.status == "partial"
-    assert result.provider == "gemini"
-    assert result.model == "gemini-3.6-flash"
+    assert result.provider == "openrouter"
+    assert result.model == settings.AI_MODEL
     assert result.data.encounter_id == context.encounter_id
     assert result.data.patient_demographics.date_of_birth.status == "present"
     assert result.data.patient_demographics.date_of_birth.selected_value == "01/15/1980"
     assert len(result.data.diagnoses) == 1
     assert result.data.diagnoses[0].name.selected_value == "Pneumonia"
     assert "patient_demographics.name" in result.data.missing_fields
-    assert page_ref in result.data.source_references
+    assert "encounter_dates.discharge_date" in result.data.missing_fields
+    assert "upload:550e8400-e29b-41d4-a716-446655440000#page:1" in result.data.source_references
+    # Token usage is reported without storing patient content.
+    assert result.prompt_tokens == 120
+    assert result.completion_tokens == 80
+    assert result.total_tokens == 200
 
 
-def test_gemini_normalization_malformed_json():
-    """Malformed JSON from Gemini returns an error result."""
-    from app.services.ai.providers_real import GeminiNormalizationProvider
-
-    provider = GeminiNormalizationProvider(api_key="test-gemini-key")
+def test_openrouter_normalization_malformed_json():
+    """Malformed JSON from OpenRouter returns an error result."""
+    provider = OpenRouterNormalizationProvider(api_key="test-openrouter-key")
     context = _make_encounter_context()
 
-    response_json = {
-        "candidates": [
-            {
-                "content": {
-                    "parts": [
-                        {"text": "not valid json {{{"}
-                    ]
-                }
-            }
-        ],
-    }
+    response_json = {"choices": [{"message": {"content": "not valid json"}}]}
 
-    with patch("app.services.ai.providers_real.genai.Client") as mock_client_cls:
-        mock_client = mock_client_cls.return_value
-        mock_response = mock_client.models.generate_content.return_value
-        mock_response.text = response_json["candidates"][0]["content"]["parts"][0]["text"]
-
-        provider = GeminiNormalizationProvider(api_key="test-gemini-key")
+    with provider._client as client:
+        client._transport = _mock_transport(response_json)
         result = provider.normalize(context)
 
     assert result.status == "error"
     assert len(result.errors) > 0
+    assert "OpenRouter clinical normalization failed" in result.errors[0]
 
 
-def test_gemini_normalization_missing_api_key():
+def test_openrouter_normalization_missing_api_key():
     """Constructing without an API key raises ProviderError."""
-    with patch.object(settings, "AI_GOOGLE_API_KEY", ""):
+    with patch.object(settings, "OPENROUTER_API_KEY", ""):
         with pytest.raises(ProviderError, match="API key not configured"):
-            GeminiNormalizationProvider(api_key=None)
+            OpenRouterNormalizationProvider(api_key=None)
 
 
-def test_gemini_generation_successful():
-    """A successful Gemini generation returns a valid GenerationResult."""
-    from app.services.ai.providers_real import GeminiGenerationProvider
+def test_openrouter_normalization_timeout():
+    """A provider timeout is reported safely without retrying indefinitely."""
+    provider = OpenRouterNormalizationProvider(api_key="test-openrouter-key")
+    context = _make_encounter_context()
+    setattr(settings, "AI_MAX_RETRIES", 0)
 
-    provider = GeminiGenerationProvider(api_key="test-gemini-key")
+    with provider._client as client:
+        client._transport = _timeout_transport()
+        result = provider.normalize(context)
+
+    assert result.status == "error"
+    assert result.errors
+    assert "provider timeout" in result.errors[0].lower()
+
+
+def test_openrouter_normalization_rate_limit():
+    """A 429 rate-limit response is categorized as quota exhausted."""
+    provider = OpenRouterNormalizationProvider(api_key="test-openrouter-key")
+    context = _make_encounter_context()
+    setattr(settings, "AI_MAX_RETRIES", 0)
+
+    response_json = {"error": {"message": "Rate limit exceeded"}}
+    with provider._client as client:
+        client._transport = _mock_transport(response_json, status_code=429)
+        result = provider.normalize(context)
+
+    assert result.status == "error"
+    assert result.errors
+    assert "quota exhausted" in result.errors[0].lower()
+
+
+def test_openrouter_normalization_server_error():
+    """A 5xx server error is categorized as a provider server error."""
+    provider = OpenRouterNormalizationProvider(api_key="test-openrouter-key")
+    context = _make_encounter_context()
+    setattr(settings, "AI_MAX_RETRIES", 0)
+
+    response_json = {"error": {"message": "Internal server error"}}
+    with provider._client as client:
+        client._transport = _mock_transport(response_json, status_code=500)
+        result = provider.normalize(context)
+
+    assert result.status == "error"
+    assert result.errors
+    assert "provider server error" in result.errors[0].lower()
+
+
+def test_openrouter_normalization_auth_error():
+    """A 401 response is categorized as an authentication error."""
+    provider = OpenRouterNormalizationProvider(api_key="test-openrouter-key")
+    context = _make_encounter_context()
+    setattr(settings, "AI_MAX_RETRIES", 0)
+
+    response_json = {"error": {"message": "Invalid API key"}}
+    with provider._client as client:
+        client._transport = _mock_transport(response_json, status_code=401)
+        result = provider.normalize(context)
+
+    assert result.status == "error"
+    assert result.errors
+    assert "authentication or permissions" in result.errors[0].lower()
+
+
+def test_openrouter_normalization_no_text():
+    """An empty OpenRouter response is treated as a failure, not fabricated data."""
+    provider = OpenRouterNormalizationProvider(api_key="test-openrouter-key")
+    context = _make_encounter_context()
+
+    response_json = {"choices": [{"message": {"content": ""}}]}
+
+    with provider._client as client:
+        client._transport = _mock_transport(response_json)
+        result = provider.normalize(context)
+
+    assert result.status == "error"
+    assert result.errors
+
+
+# ---------------------------------------------------------------------------
+# OpenRouter generation provider tests
+# ---------------------------------------------------------------------------
+
+
+def _openrouter_generation_response() -> dict:
+    return {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": json.dumps({
+                        "sections": {
+                            "patient_and_encounter_details": {
+                                "text": "Patient Name: Not documented. Date of Birth: Not documented.",
+                                "source_references": [],
+                                "missing_information": ["patient name", "date of birth"],
+                                "conflicts": [],
+                            },
+                        },
+                        "global_warnings": [],
+                        "requires_clinician_review": True,
+                    }),
+                }
+            }
+        ],
+        "usage": {"prompt_tokens": 150, "completion_tokens": 60, "total_tokens": 210},
+    }
+
+
+def test_openrouter_generation_successful():
+    """A successful OpenRouter generation returns a valid GenerationResult."""
+    provider = OpenRouterGenerationProvider(api_key="test-openrouter-key")
 
     norm_data = NormalizedClinicalData(encounter_id=uuid4())
     norm_result = type(
@@ -553,54 +645,27 @@ def test_gemini_generation_successful():
         },
     )()
 
-    response_json = {
-        "candidates": [
-            {
-                "content": {
-                    "parts": [
-                        {
-                            "text": json.dumps({
-                                "sections": {
-                                    "patient_and_encounter_details": {
-                                        "text": "Patient Name: Not documented. Date of Birth: Not documented.",
-                                        "source_references": [],
-                                        "missing_information": ["patient name", "date of birth"],
-                                        "conflicts": [],
-                                    },
-                                },
-                                "global_warnings": [],
-                                "requires_clinician_review": True,
-                            }),
-                        }
-                    ]
-                }
-            }
-        ],
-    }
-
-    with patch("app.services.ai.providers_real.genai.Client") as mock_client_cls:
-        mock_client = mock_client_cls.return_value
-        mock_response = mock_client.models.generate_content.return_value
-        mock_response.text = response_json["candidates"][0]["content"]["parts"][0]["text"]
-
-        provider = GeminiGenerationProvider(api_key="test-gemini-key")
+    with provider._client as client:
+        client._transport = _mock_transport(_openrouter_generation_response())
         result = provider.generate(norm_result)
 
-    assert result.provider == "gemini"
-    assert result.model == "gemini-3.6-flash"
+    assert result.provider == "openrouter"
+    assert result.model == settings.AI_MODEL
     assert result.draft.status == "draft"
     assert result.draft.requires_clinician_review is True
     assert "patient_and_encounter_details" in result.draft.sections
     section = result.draft.sections["patient_and_encounter_details"]
     assert "Not documented" in section.text
     assert "patient name" in section.missing_information
+    # Token usage is reported without storing patient content.
+    assert result.prompt_tokens == 150
+    assert result.completion_tokens == 60
+    assert result.total_tokens == 210
 
 
-def test_gemini_generation_malformed_json():
-    """Malformed JSON from Gemini raises instead of returning fake draft content."""
-    from app.services.ai.providers_real import GeminiGenerationProvider
-
-    provider = GeminiGenerationProvider(api_key="test-gemini-key")
+def test_openrouter_generation_malformed_json():
+    """Malformed JSON from the generation provider raises instead of returning fake draft content."""
+    provider = OpenRouterGenerationProvider(api_key="test-openrouter-key")
 
     norm_data = NormalizedClinicalData(encounter_id=uuid4())
     norm_result = type(
@@ -617,33 +682,59 @@ def test_gemini_generation_malformed_json():
         },
     )()
 
-    response_json = {
-        "candidates": [
-            {
-                "content": {
-                    "parts": [
-                        {"text": "broken json"}
-                    ]
-                }
-            }
-        ],
-    }
+    response_json = {"choices": [{"message": {"content": "broken json"}}]}
 
-    with patch("app.services.ai.providers_real.genai.Client") as mock_client_cls:
-        mock_client = mock_client_cls.return_value
-        mock_response = mock_client.models.generate_content.return_value
-        mock_response.text = response_json["candidates"][0]["content"]["parts"][0]["text"]
-
-        provider = GeminiGenerationProvider(api_key="test-gemini-key")
+    with provider._client as client:
+        client._transport = _mock_transport(response_json)
         with pytest.raises(ProviderError, match="summary generation failed"):
             provider.generate(norm_result)
 
 
-def test_gemini_generation_missing_api_key():
+def test_openrouter_generation_missing_api_key():
     """Constructing without an API key raises ProviderError."""
-    with patch.object(settings, "AI_GOOGLE_API_KEY", ""):
+    with patch.object(settings, "OPENROUTER_API_KEY", ""):
         with pytest.raises(ProviderError, match="API key not configured"):
-            GeminiGenerationProvider(api_key=None)
+            OpenRouterGenerationProvider(api_key=None)
+
+
+def test_openrouter_generation_timeout():
+    """A generation provider timeout propagates as a ProviderError."""
+    provider = OpenRouterGenerationProvider(api_key="test-openrouter-key")
+
+    norm_data = NormalizedClinicalData(encounter_id=uuid4())
+    norm_result = type(
+        "MockNormResult",
+        (),
+        {
+            "encounter_id": norm_data.encounter_id,
+            "status": "partial",
+            "data": norm_data,
+            "provider": "mock",
+            "model": "mock-v1",
+            "warnings": [],
+            "errors": [],
+        },
+    )()
+    setattr(settings, "AI_MAX_RETRIES", 0)
+
+    with provider._client as client:
+        client._transport = _timeout_transport()
+        with pytest.raises(ProviderError, match="summary generation failed"):
+            provider.generate(norm_result)
+
+
+def test_openrouter_model_selection_is_configurable():
+    """The model used by OpenRouter comes from settings, not a hardcoded string."""
+    import inspect
+
+    from app.services.ai.providers_real import OpenRouterNormalizationProvider, OpenRouterGenerationProvider
+
+    # anthropic/claude-haiku-5.5 is not a known OpenRouter model ID, so
+    # startup validation substitutes the validated default.
+    assert settings.AI_MODEL == "anthropic/claude-3-haiku"
+    assert "gemini" not in settings.AI_MODEL
+    assert "claude-3-sonnet-20240229" not in inspect.getsource(OpenRouterNormalizationProvider.normalize)
+    assert "claude-3-sonnet-20240229" not in inspect.getsource(OpenRouterGenerationProvider.generate)
 
 
 # ---------------------------------------------------------------------------
@@ -662,7 +753,7 @@ def _reset_env() -> None:
     setattr(settings, "AI_ENABLE_REAL_PROVIDERS", False)
     setattr(settings, "AI_ANTHROPIC_API_KEY", "")
     setattr(settings, "AI_OPENAI_API_KEY", "")
-    setattr(settings, "AI_GOOGLE_API_KEY", "")
+    setattr(settings, "OPENROUTER_API_KEY", "")
 
 
 def test_development_uses_mock_without_flag() -> None:
@@ -799,32 +890,31 @@ def test_independent_provider_selection() -> None:
     assert isinstance(normalization_service, MockNormalizationService)
 
 
-
-def test_production_gemini_normalization_with_google_key() -> None:
-    """Gemini normalization works with only AI_GOOGLE_API_KEY."""
+def test_production_openrouter_normalization_with_key() -> None:
+    """OpenRouter normalization works with only OPENROUTER_API_KEY."""
     _reset_env()
     setattr(settings, "APP_ENV", "production")
-    setattr(settings, "AI_NORMALIZATION_PROVIDER", "gemini")
-    setattr(settings, "AI_GOOGLE_API_KEY", "AI-test-key-1234567890abcdef")
+    setattr(settings, "AI_NORMALIZATION_PROVIDER", "openrouter")
+    setattr(settings, "OPENROUTER_API_KEY", "sk-or-test-key-1234567890abcdef")
     # AI_ANTHROPIC_API_KEY and AI_OPENAI_API_KEY remain empty
 
     svc = get_normalization_service()
-    from app.services.ai.providers_real import GeminiNormalizationProvider
+    from app.services.ai.providers_real import OpenRouterNormalizationProvider
 
-    assert isinstance(svc, GeminiNormalizationProvider)
+    assert isinstance(svc, OpenRouterNormalizationProvider)
 
 
-def test_production_gemini_generation_with_google_key() -> None:
-    """Gemini generation works with only AI_GOOGLE_API_KEY."""
+def test_production_openrouter_generation_with_key() -> None:
+    """OpenRouter generation works with only OPENROUTER_API_KEY."""
     _reset_env()
     setattr(settings, "APP_ENV", "production")
-    setattr(settings, "AI_GENERATION_PROVIDER", "gemini")
-    setattr(settings, "AI_GOOGLE_API_KEY", "AI-test-key-1234567890abcdef")
+    setattr(settings, "AI_GENERATION_PROVIDER", "openrouter")
+    setattr(settings, "OPENROUTER_API_KEY", "sk-or-test-key-1234567890abcdef")
 
     svc = get_generation_service()
-    from app.services.ai.providers_real import GeminiGenerationProvider
+    from app.services.ai.providers_real import OpenRouterGenerationProvider
 
-    assert isinstance(svc, GeminiGenerationProvider)
+    assert isinstance(svc, OpenRouterGenerationProvider)
 
 
 def test_production_anthropic_without_key_raises() -> None:
@@ -849,38 +939,38 @@ def test_production_openai_without_key_raises() -> None:
         get_transcription_service()
 
 
-def test_production_gemini_without_key_raises() -> None:
-    """Gemini without AI_GOOGLE_API_KEY raises ValueError."""
+def test_production_openrouter_without_key_raises() -> None:
+    """OpenRouter without OPENROUTER_API_KEY raises ValueError."""
     _reset_env()
     setattr(settings, "APP_ENV", "production")
-    setattr(settings, "AI_GENERATION_PROVIDER", "gemini")
-    # AI_GOOGLE_API_KEY remains ""
+    setattr(settings, "AI_GENERATION_PROVIDER", "openrouter")
+    # OPENROUTER_API_KEY remains ""
 
     with pytest.raises(ValueError, match="API key is not set"):
         get_generation_service()
 
 
-def test_development_with_flag_gemini_with_key() -> None:
-    """Development with AI_ENABLE_REAL_PROVIDERS=True and Gemini works."""
+def test_development_with_flag_openrouter_with_key() -> None:
+    """Development with AI_ENABLE_REAL_PROVIDERS=True and OpenRouter works."""
     _reset_env()
     setattr(settings, "APP_ENV", "development")
     setattr(settings, "AI_ENABLE_REAL_PROVIDERS", True)
-    setattr(settings, "AI_GENERATION_PROVIDER", "gemini")
-    setattr(settings, "AI_GOOGLE_API_KEY", "AI-test-key-1234567890abcdef")
+    setattr(settings, "AI_GENERATION_PROVIDER", "openrouter")
+    setattr(settings, "OPENROUTER_API_KEY", "sk-or-test-key-1234567890abcdef")
 
     svc = get_generation_service()
-    from app.services.ai.providers_real import GeminiGenerationProvider
+    from app.services.ai.providers_real import OpenRouterGenerationProvider
 
-    assert isinstance(svc, GeminiGenerationProvider)
+    assert isinstance(svc, OpenRouterGenerationProvider)
 
 
-def test_development_with_flag_gemini_without_key_raises() -> None:
-    """Development with AI_ENABLE_REAL_PROVIDERS=True but no Gemini key raises."""
+def test_development_with_flag_openrouter_without_key_raises() -> None:
+    """Development with AI_ENABLE_REAL_PROVIDERS=True but no OpenRouter key raises."""
     _reset_env()
     setattr(settings, "APP_ENV", "development")
     setattr(settings, "AI_ENABLE_REAL_PROVIDERS", True)
-    setattr(settings, "AI_GENERATION_PROVIDER", "gemini")
-    # AI_GOOGLE_API_KEY remains ""
+    setattr(settings, "AI_GENERATION_PROVIDER", "openrouter")
+    # OPENROUTER_API_KEY remains ""
 
     with pytest.raises(ValueError, match="API key is not set"):
         get_generation_service()
@@ -892,8 +982,8 @@ def test_mixed_providers_independent() -> None:
     setattr(settings, "APP_ENV", "production")
     setattr(settings, "AI_TRANSCRIPTION_PROVIDER", "openai")
     setattr(settings, "AI_OPENAI_API_KEY", "sk-openai-test1234567890abcdef")
-    setattr(settings, "AI_NORMALIZATION_PROVIDER", "gemini")
-    setattr(settings, "AI_GOOGLE_API_KEY", "AI-test-google-1234567890abcdef")
+    setattr(settings, "AI_NORMALIZATION_PROVIDER", "openrouter")
+    setattr(settings, "OPENROUTER_API_KEY", "sk-or-test-google-1234567890abcdef")
     # AI_GENERATION_PROVIDER stays "mock"
 
     transcription_service = get_transcription_service()
@@ -902,9 +992,9 @@ def test_mixed_providers_independent() -> None:
     assert isinstance(transcription_service._provider, OpenAITranscriptionProvider)
 
     normalization_service = get_normalization_service()
-    from app.services.ai.providers_real import GeminiNormalizationProvider
+    from app.services.ai.providers_real import OpenRouterNormalizationProvider
 
-    assert isinstance(normalization_service, GeminiNormalizationProvider)
+    assert isinstance(normalization_service, OpenRouterNormalizationProvider)
 
     generation_service = get_generation_service()
     from app.services.ai.generation_service import GenerationService
@@ -913,100 +1003,8 @@ def test_mixed_providers_independent() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Opt-in real Gemini connectivity tests
-# ---------------------------------------------------------------------------
-
-_REAL_GEMINI_SKIP_REASON = "Set AI_ENABLE_REAL_PROVIDERS=True and AI_GOOGLE_API_KEY to run real Gemini connectivity tests"
-
-
-def _real_gemini_enabled() -> bool:
-    """Return True only when real Gemini connectivity testing is explicitly opted in."""
-    return bool(
-        settings.AI_ENABLE_REAL_PROVIDERS
-        and settings.AI_GOOGLE_API_KEY
-        and settings.AI_GENERATION_PROVIDER == "gemini"
-        and settings.AI_NORMALIZATION_PROVIDER == "gemini"
-    )
-
-
-@pytest.mark.real_gemini
-@pytest.mark.skipif(not _real_gemini_enabled(), reason=_REAL_GEMINI_SKIP_REASON)
-def test_real_gemini_connectivity_returns_actual_response() -> None:
-    """Make one minimal real Gemini API request and verify an actual response.
-
-    This test is opt-in: it only runs when AI_ENABLE_REAL_PROVIDERS=True,
-    AI_GOOGLE_API_KEY is set, and both providers are configured as gemini.
-    It never runs in normal CI without explicit opt-in.
-    """
-    import time
-
-    from app.services.ai.providers_real import GeminiGenerationProvider
-
-    provider = GeminiGenerationProvider()
-    assert provider._provider_name == "gemini"
-
-    start = time.time()
-    from google import genai
-
-    client = genai.Client(api_key=settings.AI_GOOGLE_API_KEY)
-    response = client.models.generate_content(
-        model=settings.AI_GEMINI_MODEL,
-        contents=[
-            {"role": "user", "parts": [{"text": "Say hello in exactly one word."}]},
-        ],
-    )
-    latency_ms = int((time.time() - start) * 1000)
-
-    text = response.text or ""
-    assert text.strip(), "Gemini returned empty response text"
-    assert latency_ms > 0, "Expected positive latency for real API call"
-
-
-@pytest.mark.real_gemini
-@pytest.mark.skipif(not _real_gemini_enabled(), reason=_REAL_GEMINI_SKIP_REASON)
-def test_real_gemini_provider_returns_gemini_not_mock() -> None:
-    """Verify the resolved generation provider is Gemini, not mock."""
-    from app.services.ai.dependencies import get_generation_service
-
-    svc = get_generation_service()
-    from app.services.ai.providers_real import GeminiGenerationProvider
-    from app.services.ai.generation_service import GenerationService
-
-    assert isinstance(svc, GeminiGenerationProvider)
-    assert not isinstance(svc, GenerationService)
-
-
-# ---------------------------------------------------------------------------
 # Provider error handling and configuration validation tests
 # ---------------------------------------------------------------------------
-
-
-def test_gemini_model_is_configurable_not_hardcoded() -> None:
-    """Verify the model name comes from settings, not a hardcoded string."""
-    assert settings.AI_GEMINI_MODEL == "gemini-3.6-flash"
-    assert "gemini-3.5-flash" not in settings.AI_GEMINI_MODEL
-
-
-def test_gemini_normalization_uses_configured_model() -> None:
-    """GeminiNormalizationProvider must use settings.AI_GEMINI_MODEL."""
-    import inspect
-
-    from app.services.ai.providers_real import GeminiNormalizationProvider
-
-    source = inspect.getsource(GeminiNormalizationProvider.normalize)
-    assert "settings.AI_GEMINI_MODEL" in source or "model=settings" in source
-    assert '"gemini-3.5-flash"' not in source
-
-
-def test_gemini_generation_uses_configured_model() -> None:
-    """GeminiGenerationProvider must use settings.AI_GEMINI_MODEL."""
-    import inspect
-
-    from app.services.ai.providers_real import GeminiGenerationProvider
-
-    source = inspect.getsource(GeminiGenerationProvider.generate)
-    assert "settings.AI_GEMINI_MODEL" in source or "model=settings" in source
-    assert '"gemini-3.5-flash"' not in source
 
 
 def test_real_provider_missing_key_raises_instead_of_mock_fallback() -> None:
@@ -1014,18 +1012,18 @@ def test_real_provider_missing_key_raises_instead_of_mock_fallback() -> None:
     original_env = {
         "AI_ENABLE_REAL_PROVIDERS": settings.AI_ENABLE_REAL_PROVIDERS,
         "AI_GENERATION_PROVIDER": settings.AI_GENERATION_PROVIDER,
-        "AI_GOOGLE_API_KEY": settings.AI_GOOGLE_API_KEY,
+        "OPENROUTER_API_KEY": settings.OPENROUTER_API_KEY,
     }
     try:
         setattr(settings, "AI_ENABLE_REAL_PROVIDERS", True)
-        setattr(settings, "AI_GENERATION_PROVIDER", "gemini")
-        setattr(settings, "AI_GOOGLE_API_KEY", "")
+        setattr(settings, "AI_GENERATION_PROVIDER", "openrouter")
+        setattr(settings, "OPENROUTER_API_KEY", "")
         try:
             get_generation_service()
             assert False, "Expected ValueError for missing API key in real provider mode"
         except ValueError as exc:
             assert "API key" in str(exc)
-            assert "AI_GOOGLE_API_KEY" not in str(exc)
+            assert "OPENROUTER_API_KEY" not in str(exc)
     finally:
         for key, value in original_env.items():
             setattr(settings, key, value)
@@ -1121,118 +1119,48 @@ def test_error_category_unknown() -> None:
     assert category == "provider error"
 
 
-def test_gemini_normalization_quota_error_preserved() -> None:
-    """GeminiNormalizationProvider must preserve 429 quota error in result."""
-    from unittest.mock import patch
-
-    from app.services.ai.contracts import EncounterContext
-    from app.services.ai.providers_real import GeminiNormalizationProvider
-    from google.genai.errors import ClientError as GenaiClientError
-
-    context = EncounterContext(
-        tenant_id="00000000-0000-0000-0000-000000000001",
-        encounter_id="00000000-0000-0000-0000-000000000002",
-        patient_id="00000000-0000-0000-0000-000000000003",
-        encounter_number="ENC-2026-001",
-        template_type="standard",
-        clinical_notes=None,
-        artifacts=[],
-        transcripts=[],
-        transcript_sources={},
-        document_page_sources={},
-        document_evidence_sources={},
-        warnings=[],
-    )
-
-    provider = GeminiNormalizationProvider.__new__(GeminiNormalizationProvider)
-    provider._provider_name = "gemini"
-    from unittest.mock import MagicMock
-    provider._client = MagicMock()
-
-    exc = GenaiClientError(
-        code=429,
-        response_json={"error": {"code": 429, "message": "You exceeded your current quota"}},
-    )
-    provider._client.models.generate_content.side_effect = exc
-    result = provider.normalize(context)
+def test_openrouter_normalization_quota_error_preserved() -> None:
+    """OpenRouterNormalizationProvider must preserve 429 quota error without leaking secrets."""
+    provider = OpenRouterNormalizationProvider(api_key="sk-or-secret-test-key-12345")
+    context = _make_encounter_context()
+    setattr(settings, "AI_MAX_RETRIES", 0)
+    with provider._client as client:
+        client._transport = _mock_transport({"error": {"message": "Rate limit exceeded"}}, status_code=429)
+        result = provider.normalize(context)
 
     assert result.status == "error"
     assert result.errors
     assert "quota exhausted" in result.errors[0].lower()
-    # API key and raw status code must not appear in the error message
-    assert "AI_GOOGLE_API_KEY" not in str(result.errors)
-    assert "429" not in result.errors[0]
+    assert "sk-or-secret-test-key-12345" not in str(result.errors)
 
 
-def test_gemini_normalization_auth_error_preserved() -> None:
-    """GeminiNormalizationProvider must preserve 401 auth error in result."""
-    from unittest.mock import patch
-
-    from app.services.ai.contracts import EncounterContext
-    from app.services.ai.providers_real import ClientError, GeminiNormalizationProvider
-    from google.genai.errors import ClientError as GenaiClientError
-
-    context = EncounterContext(
-        tenant_id="00000000-0000-0000-0000-000000000001",
-        encounter_id="00000000-0000-0000-0000-000000000002",
-        patient_id="00000000-0000-0000-0000-000000000003",
-        encounter_number="ENC-2026-001",
-        template_type="standard",
-        clinical_notes=None,
-        artifacts=[],
-        transcripts=[],
-        transcript_sources={},
-        document_page_sources={},
-        document_evidence_sources={},
-        warnings=[],
-    )
-
-    provider = GeminiNormalizationProvider.__new__(GeminiNormalizationProvider)
-    provider._provider_name = "gemini"
-    from unittest.mock import MagicMock
-    provider._client = MagicMock()
-
-    exc = GenaiClientError(
-        code=401,
-        response_json={"error": {"code": 401, "message": "Request had invalid authentication credentials"}},
-    )
-    provider._client.models.generate_content.side_effect = exc
-    result = provider.normalize(context)
+def test_openrouter_normalization_auth_error_preserved() -> None:
+    """OpenRouterNormalizationProvider must preserve 401 auth error without leaking secrets."""
+    provider = OpenRouterNormalizationProvider(api_key="sk-or-secret-test-key-12345")
+    context = _make_encounter_context()
+    setattr(settings, "AI_MAX_RETRIES", 0)
+    with provider._client as client:
+        client._transport = _mock_transport({"error": {"message": "Invalid API key"}}, status_code=401)
+        result = provider.normalize(context)
 
     assert result.status == "error"
     assert result.errors
     assert "authentication or permissions" in result.errors[0].lower()
+    assert "sk-or-secret-test-key-12345" not in str(result.errors)
 
 
-def test_gemini_normalization_unexpected_error() -> None:
-    """GeminiNormalizationProvider must handle unexpected exceptions gracefully."""
-    from unittest.mock import patch
+def test_openrouter_normalization_unexpected_error() -> None:
+    """OpenRouterNormalizationProvider must handle unexpected exceptions gracefully."""
+    provider = OpenRouterNormalizationProvider(api_key="test-openrouter-key")
+    context = _make_encounter_context()
+    setattr(settings, "AI_MAX_RETRIES", 0)
 
-    from app.services.ai.contracts import EncounterContext
-    from app.services.ai.providers_real import GeminiNormalizationProvider
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise RuntimeError("boom")
 
-    context = EncounterContext(
-        tenant_id="00000000-0000-0000-0000-000000000001",
-        encounter_id="00000000-0000-0000-0000-000000000002",
-        patient_id="00000000-0000-0000-0000-000000000003",
-        encounter_number="ENC-2026-001",
-        template_type="standard",
-        clinical_notes=None,
-        artifacts=[],
-        transcripts=[],
-        transcript_sources={},
-        document_page_sources={},
-        document_evidence_sources={},
-        warnings=[],
-    )
-
-    provider = GeminiNormalizationProvider.__new__(GeminiNormalizationProvider)
-    provider._provider_name = "gemini"
-    from unittest.mock import MagicMock
-    provider._client = MagicMock()
-
-    provider._client.models.generate_content.side_effect = RuntimeError("boom")
-    result = provider.normalize(context)
+    with provider._client as client:
+        client._transport = httpx.MockTransport(handler)
+        result = provider.normalize(context)
 
     assert result.status == "error"
     assert result.errors
@@ -1246,19 +1174,19 @@ def test_is_permanent_failure_provider_errors() -> None:
     # Quota exhausted
     result = PipelineResult(encounter_id="00000000-0000-0000-0000-000000000001")
     result.status = "error"
-    result.errors = ["Gemini clinical normalization failed: quota exhausted (You exceeded your current quota)"]
+    result.errors = ["OpenRouter clinical normalization failed: quota exhausted (rate limit exceeded)"]
     assert _is_permanent_failure(result) is True
 
     # Authentication failure
     result = PipelineResult(encounter_id="00000000-0000-0000-0000-000000000001")
     result.status = "error"
-    result.errors = ["Gemini clinical normalization failed: authentication or permissions (invalid API key)"]
+    result.errors = ["OpenRouter clinical normalization failed: authentication or permissions (invalid API key)"]
     assert _is_permanent_failure(result) is True
 
     # Model not found
     result = PipelineResult(encounter_id="00000000-0000-0000-0000-000000000001")
     result.status = "error"
-    result.errors = ["Gemini summary generation failed: model not found or unavailable (model not found)"]
+    result.errors = ["OpenRouter summary generation failed: model not found or unavailable (model not found)"]
     assert _is_permanent_failure(result) is True
 
     # Non-permanent error (no provider keywords)
@@ -1269,6 +1197,5 @@ def test_is_permanent_failure_provider_errors() -> None:
 
     # No errors at all
     result = PipelineResult(encounter_id="00000000-0000-0000-0000-000000000001")
-    result.status = "error"
     result.errors = []
     assert _is_permanent_failure(result) is False

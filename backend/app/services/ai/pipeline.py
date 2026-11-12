@@ -115,6 +115,7 @@ class PipelineResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     encounter_id: UUID
+    execution_id: UUID | None = None
     status: str = "success"  # "success", "partial", "empty", "error"
     normalization_result: NormalizationResult | None = None
     generation_result: GenerationResult | None = None
@@ -701,6 +702,7 @@ class PipelineOrchestrator:
                 encounter_id=encounter_id,
                 execution_id=claimed_job.execution_id,
             )
+            result.execution_id = claimed_job.execution_id
 
             # Determine final job status based on pipeline result
             if result.status == "error":

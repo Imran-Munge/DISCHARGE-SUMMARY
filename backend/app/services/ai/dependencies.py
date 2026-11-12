@@ -8,9 +8,9 @@ from app.services.ai.pipeline import PipelineOrchestrator
 from app.services.ai.providers_real import (
     AnthropicGenerationProvider,
     AnthropicNormalizationProvider,
-    GeminiGenerationProvider,
-    GeminiNormalizationProvider,
     OpenAITranscriptionProvider,
+    OpenRouterGenerationProvider,
+    OpenRouterNormalizationProvider,
 )
 from app.services.ai.transcription_service import TranscriptionService
 from app.services.ai.tesseract_ocr import TesseractOcrService
@@ -31,7 +31,7 @@ def _reset_env() -> None:
     """Reset all AI provider settings to defaults (mock-only).
 
     Used in tests to ensure a clean state regardless of environment variables
-    configured in .env (e.g., AI_ENABLE_REAL_PROVIDERS=true, AI_GOOGLE_API_KEY set).
+    configured in .env (e.g., AI_ENABLE_REAL_PROVIDERS=true, OPENROUTER_API_KEY set).
     """
     settings.AI_PROVIDER = "mock"
     settings.AI_TRANSCRIPTION_PROVIDER = "mock"
@@ -41,7 +41,7 @@ def _reset_env() -> None:
     setattr(settings, "AI_ENABLE_REAL_PROVIDERS", False)
     setattr(settings, "AI_ANTHROPIC_API_KEY", "")
     setattr(settings, "AI_OPENAI_API_KEY", "")
-    setattr(settings, "AI_GOOGLE_API_KEY", "")
+    setattr(settings, "OPENROUTER_API_KEY", "")
 
 
 def _require_ai_credentials(provider_name: str, api_key: str | None) -> None:
@@ -88,7 +88,7 @@ def get_normalization_service():
     Uses a real provider when configured with credentials and real providers
     are enabled (APP_ENV=production or AI_ENABLE_REAL_PROVIDERS=True);
     otherwise falls back to the mock service.
-    Supported provider names: "anthropic", "gemini", "mock".
+    Supported provider names: "anthropic", "openrouter", "mock".
     When real providers are enabled, a configured real provider with missing
     credentials raises an error instead of silently falling back to mock.
     """
@@ -98,10 +98,10 @@ def get_normalization_service():
             _require_ai_credentials("anthropic", settings.AI_ANTHROPIC_API_KEY)
             if settings.AI_ANTHROPIC_API_KEY:
                 return AnthropicNormalizationProvider()
-        if provider_name == "gemini":
-            _require_ai_credentials("gemini", settings.AI_GOOGLE_API_KEY)
-            if settings.AI_GOOGLE_API_KEY:
-                return GeminiNormalizationProvider()
+        if provider_name == "openrouter":
+            _require_ai_credentials("openrouter", settings.OPENROUTER_API_KEY)
+            if settings.OPENROUTER_API_KEY:
+                return OpenRouterNormalizationProvider()
     return MockNormalizationService()
 
 
@@ -112,7 +112,7 @@ def get_generation_service():
     Uses a real provider when configured with credentials and real providers
     are enabled (APP_ENV=production or AI_ENABLE_REAL_PROVIDERS=True);
     otherwise falls back to the mock service.
-    Supported provider names: "anthropic", "gemini", "mock".
+    Supported provider names: "anthropic", "openrouter", "mock".
     Always emits status "draft" - never "approved" or "final".
     When real providers are enabled, a configured real provider with missing
     credentials raises an error instead of silently falling back to mock.
@@ -123,10 +123,10 @@ def get_generation_service():
             _require_ai_credentials("anthropic", settings.AI_ANTHROPIC_API_KEY)
             if settings.AI_ANTHROPIC_API_KEY:
                 return AnthropicGenerationProvider()
-        if provider_name == "gemini":
-            _require_ai_credentials("gemini", settings.AI_GOOGLE_API_KEY)
-            if settings.AI_GOOGLE_API_KEY:
-                return GeminiGenerationProvider()
+        if provider_name == "openrouter":
+            _require_ai_credentials("openrouter", settings.OPENROUTER_API_KEY)
+            if settings.OPENROUTER_API_KEY:
+                return OpenRouterGenerationProvider()
     return GenerationService()
 
 

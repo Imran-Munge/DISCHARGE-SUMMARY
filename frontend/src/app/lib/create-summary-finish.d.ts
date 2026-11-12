@@ -11,7 +11,7 @@ export function processingTimeline(uploads: Array<{
   status: string;
   scan_job_status?: string | null;
   scan_error_code?: string | null;
-}>, finishState: string, response: unknown, pdfStatus: string): Array<{
+}>, finishState: string, response: unknown, pdfStatus?: string, doctorReviewCompleted?: boolean, canProceedToDoctorReview?: boolean, pdfEligible?: boolean): Array<{
   name: string;
   state: "Waiting" | "Processing" | "Completed" | "Blocked" | "Failed";
   detail?: string;

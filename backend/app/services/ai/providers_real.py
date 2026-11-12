@@ -18,13 +18,12 @@ All providers:
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 from uuid import UUID
 
 import httpx
-from google import genai
-from google.genai.errors import ClientError
 
 from app.core.config import settings
 from app.services.ai.contracts import (
@@ -77,7 +76,7 @@ def _error_category(status_code: int | None, error_message: str) -> str:
         return "authentication or permissions"
     if status_code == 404 or "not found" in message or "model" in message and "invalid" in message:
         return "model not found or unavailable"
-    if status_code in (408, 504) or "timeout" in message or "deadline" in message:
+    if status_code in (408, 504) or "timeout" in message or "timed out" in message or "deadline" in message:
         return "provider timeout"
     if status_code and 500 <= status_code < 600:
         return "provider server error"
@@ -102,12 +101,18 @@ class _BaseAIProvider:
         provider_name: str,
         timeout_seconds: int | None = None,
         max_retries: int | None = None,
+        total_timeout_seconds: int | None = None,
     ) -> None:
         self._api_key = api_key  # Never log this value
         self._base_url = base_url.rstrip("/")
         self._provider_name = provider_name
         self._timeout = timeout_seconds if timeout_seconds is not None else settings.AI_REQUEST_TIMEOUT_SECONDS
         self._max_retries = max_retries if max_retries is not None else settings.AI_MAX_RETRIES
+        self._total_timeout = (
+            total_timeout_seconds
+            if total_timeout_seconds is not None
+            else settings.AI_PROVIDER_TOTAL_TIMEOUT_SECONDS
+        )
         self._client = httpx.Client(timeout=self._timeout)
 
     def _auth_headers(self) -> dict[str, str]:
@@ -129,19 +134,34 @@ class _BaseAIProvider:
             headers.update(extra_headers)
 
         last_error: Exception | None = None
+        deadline = time.monotonic() + self._total_timeout
         for attempt in range(self._max_retries + 1):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ProviderError(
+                    f"Provider call exceeded total time budget of {self._total_timeout}s"
+                ) from last_error
             try:
                 response = self._client.post(
                     f"{self._base_url}{path}",
                     json=payload,
                     headers=headers,
+                    timeout=min(self._timeout, remaining),
                 )
+                # Permanent errors (4xx client errors: auth, forbidden,
+                # model not found, bad request) are never retried - the
+                # underlying condition must change before the call can
+                # succeed. 429 and 5xx are handled as retryable below.
+                if 400 <= response.status_code < 500:
+                    raise ProviderError(
+                        f"Provider returned HTTP {response.status_code}: {response.text[:200]}"
+                    ) from None
                 if response.status_code in (429, 500, 502, 503, 504):
                     last_error = ProviderError(
                         f"Provider returned HTTP {response.status_code}: {response.text[:200]}"
                     )
                     if attempt < self._max_retries:
-                        time.sleep(0.5 * (attempt + 1))
+                        time.sleep(min(0.5 * (attempt + 1), remaining))
                         continue
                     raise last_error
                 response.raise_for_status()
@@ -149,13 +169,22 @@ class _BaseAIProvider:
             except httpx.TimeoutException as exc:
                 last_error = ProviderError(f"Provider request timed out: {exc}")
                 if attempt < self._max_retries:
-                    time.sleep(0.5 * (attempt + 1))
+                    time.sleep(min(0.5 * (attempt + 1), remaining))
+                    continue
+                raise last_error
+            except httpx.HTTPStatusError as exc:
+                # httpx 0.28.x: HTTPStatusError is NOT a subclass of RequestError,
+                # so raise_for_status() errors for 4xx (401/403/404) reach here
+                # and must be wrapped in ProviderError for consistent categorization.
+                last_error = ProviderError(f"Provider request failed: {exc}")
+                if attempt < self._max_retries:
+                    time.sleep(min(0.5 * (attempt + 1), remaining))
                     continue
                 raise last_error
             except httpx.RequestError as exc:
                 last_error = ProviderError(f"Provider request failed: {exc}")
                 if attempt < self._max_retries:
-                    time.sleep(0.5 * (attempt + 1))
+                    time.sleep(min(0.5 * (attempt + 1), remaining))
                     continue
                 raise last_error
         raise last_error if last_error else ProviderError("Provider request failed")
@@ -254,7 +283,10 @@ class _JsonParseMixin:
     def _parse_json_response(text: str, model_type: type[Any]) -> Any:
         """Parse a JSON response from an AI provider into a Pydantic model.
 
-        Strips markdown code fences and extracts the first JSON object found.
+        Strips markdown code fences and finds the largest valid JSON object
+        in the response. AI models sometimes wrap JSON in markdown fences,
+        prepend explanatory text, or return truncated output. This method
+        tries every candidate opening brace to find a valid JSON object.
         Raises ProviderError if parsing or validation fails.
         """
         cleaned = text.strip()
@@ -267,38 +299,45 @@ class _JsonParseMixin:
             cleaned = cleaned[:-3]
         cleaned = cleaned.strip()
 
-        # Find the first JSON object
-        start = cleaned.find("{")
-        if start < 0:
+        # Collect all candidate start positions for '{'
+        candidates = [i for i, ch in enumerate(cleaned) if ch == "{"]
+        if not candidates:
             raise ProviderError("Provider response contains no JSON object")
-        # Find matching closing brace by scanning
-        depth = 0
-        end = -1
-        for i in range(start, len(cleaned)):
-            if cleaned[i] == "{":
-                depth += 1
-            elif cleaned[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    end = i + 1
-                    break
-        if end < 0:
-            raise ProviderError("Provider response has unbalanced JSON braces")
-        json_text = cleaned[start:end]
 
-        try:
-            data = json.loads(json_text)
-        except json.JSONDecodeError as exc:
-            raise ProviderError(f"Provider returned invalid JSON: {exc}") from exc
+        last_error: Exception | None = None
+        for start in candidates:
+            depth = 0
+            end = -1
+            for i in range(start, len(cleaned)):
+                if cleaned[i] == "{":
+                    depth += 1
+                elif cleaned[i] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end = i + 1
+                        break
+            if end < 0:
+                continue
+            json_text = cleaned[start:end]
+            try:
+                data = json.loads(json_text)
+            except json.JSONDecodeError as exc:
+                last_error = exc
+                continue
 
-        # If model_type is dict, return the parsed dict directly
-        if model_type is dict:
-            return data
+            # If model_type is dict, return the parsed dict directly
+            if model_type is dict:
+                return data
 
-        try:
-            return model_type.model_validate(data)
-        except Exception as exc:
-            raise ProviderError(f"Provider response failed validation: {exc}") from exc
+            try:
+                return model_type.model_validate(data)
+            except Exception as exc:
+                last_error = exc
+                continue
+
+        if isinstance(last_error, json.JSONDecodeError):
+            raise ProviderError(f"Provider returned invalid JSON: {last_error}") from last_error
+        raise ProviderError("Provider response failed validation") from last_error
 
 
 class OpenAITranscriptionProvider(AudioTranscriptionProvider):
@@ -333,20 +372,25 @@ class OpenAITranscriptionProvider(AudioTranscriptionProvider):
             headers = {"Authorization": f"Bearer {self._api_key}"}
 
             last_error: Exception | None = None
+            deadline = time.monotonic() + self._total_timeout
             for attempt in range(self._max_retries + 1):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
                 try:
                     response = self._client.post(
                         f"{self._base_url}/audio/transcriptions",
                         files=files,
                         data=data,
                         headers=headers,
+                        timeout=min(self._timeout, remaining),
                     )
                     if response.status_code in (429, 500, 502, 503, 504):
                         last_error = ProviderError(
                             f"OpenAI Whisper returned HTTP {response.status_code}"
                         )
                         if attempt < self._max_retries:
-                            time.sleep(0.5 * (attempt + 1))
+                            time.sleep(min(0.5 * (attempt + 1), remaining))
                             continue
                         raise last_error
                     response.raise_for_status()
@@ -751,295 +795,380 @@ class AnthropicGenerationProvider(_BaseAIProvider, _JsonParseMixin):
 
 
 # ---------------------------------------------------------------------------
-# Gemini providers
+# OpenRouter providers
 # ---------------------------------------------------------------------------
 
 
-class GeminiNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
-    """Google Gemini clinical normalization provider.
+def _as_int(value: Any) -> int | None:
+    """Coerce a provider usage value to an int, returning None when absent."""
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
-    Sends encounter context text to Gemini and expects structured JSON output
-    matching NormalizedClinicalData.
+
+def _categorize_provider_error(exc: ProviderError) -> str:
+    """Categorize a ProviderError raised by _base provider HTTP calls.
+
+    The underlying HTTP client embeds the HTTP status code in its error
+    message (e.g. "Provider returned HTTP 429: ..." or
+    "Provider request failed: 401 Unauthorized"). This extracts the code
+    and reuses the shared error-category mapping so provider failures are
+    reported with stable, non-secret labels.
+    """
+    message = str(exc).lower()
+    status_code: int | None = None
+    match = re.search(r"\bHTTP (\d{3})\b", message)
+    if match:
+        status_code = int(match.group(1))
+    else:
+        match = re.search(r"\b(\d{3})\b(?:[^\d]|$)", message)
+        if match:
+            status_code = int(match.group(1))
+    if "no json object" in message or "invalid json" in message or "unbalanced json" in message or "failed validation" in message:
+        return "invalid model output"
+    return _error_category(status_code, message)
+
+
+class OpenRouterNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
+    """OpenRouter clinical normalization provider (OpenAI-compatible).
+
+    Sends encounter context text to a model routed through OpenRouter and
+    expects structured JSON output matching NormalizedClinicalData.
     """
 
     def __init__(self, api_key: str | None = None) -> None:
-        key = api_key or settings.AI_GOOGLE_API_KEY
+        key = api_key or settings.OPENROUTER_API_KEY
         if not key:
-            raise ProviderError("Google API key not configured (AI_GOOGLE_API_KEY)")
-        self._provider_name = "gemini"
-        try:
-            from google import genai
-
-            self._client = genai.Client(api_key=key)
-        except ImportError as exc:
-            raise ProviderError(
-                "google-genai SDK not installed. Run: pip install google-genai"
-            ) from exc
-        self._timeout = settings.AI_REQUEST_TIMEOUT_SECONDS
+            raise ProviderError("OpenRouter API key not configured (OPENROUTER_API_KEY)")
+        _BaseAIProvider.__init__(
+            self,
+            api_key=key,
+            base_url=settings.OPENROUTER_BASE_URL,
+            provider_name="openrouter",
+        )
 
     def normalize(self, context: EncounterContext) -> NormalizationResult:
-        """Normalize clinical information using Google Gemini."""
-        try:
-            # Build the text context from artifacts and transcripts
-            text_parts: list[str] = []
-            source_refs: list[str] = []
+        """Normalize clinical information using a model on OpenRouter.
 
-            for artifact in context.artifacts:
-                if artifact.kind == "document":
-                    for page_ref, page_text in context.document_page_sources.get(artifact.upload_id, []):
-                        if page_text.strip():
-                            text_parts.append(f"[Document: {page_ref}]\n{page_text}")
-                            source_refs.append(page_ref)
-            for upload_id, transcript_text in context.transcript_sources.items():
-                text_parts.append(f"[Audio: upload:{upload_id}] {transcript_text}")
-                source_refs.append(f"upload:{upload_id}")
+        Retries on invalid model output (malformed/truncated JSON) up to the
+        configured max retries. Permanent errors (auth, quota, model not found)
+        are not retried.
+        """
+        # Build the text context from artifacts and transcripts
+        text_parts: list[str] = []
+        source_refs: list[str] = []
 
-            combined_text = "\n\n".join(text_parts) if text_parts else ""
+        for artifact in context.artifacts:
+            if artifact.kind == "document":
+                for page_ref, page_text in context.document_page_sources.get(artifact.upload_id, []):
+                    if page_text.strip():
+                        text_parts.append(f"[Document: {page_ref}]\n{page_text}")
+                        source_refs.append(page_ref)
+        for upload_id, transcript_text in context.transcript_sources.items():
+            text_parts.append(f"[Audio: upload:{upload_id}] {transcript_text}")
+            source_refs.append(f"upload:{upload_id}")
 
-            system_prompt = (
-                "You are a clinical data normalization assistant. "
-                "Extract structured clinical information from the provided "
-                "document and audio transcript text. "
-                "Output ONLY valid JSON matching this schema: "
-                '{"patient_demographics": {"name": {"status": "present|absent|unknown|conflicting", "values": [], "selected_value": null, "source_references": [{"source_reference": "string", "raw_text": "string"}]}, "date_of_birth": {...}, "gender": {...}, "medical_record_number": {...}}, '
-                '"encounter_dates": {"admission_date": {...}, "discharge_date": {...}}, '
-                '"diagnoses": [{"name": {...}, "code": {...}, "status": "..."}], '
-                '"history": [{"category": "string", "text": {...}}], '
-                '"symptoms": [{"name": {...}, "onset": {...}, "severity": {...}}], '
-                '"examination_findings": [{"system": "string", "finding": {...}, "status": "..."}], '
-                '"investigations": [{"name": {...}, "result": {...}, "unit": {...}, "reference_range": {...}, "status": "..."}], '
-                '"procedures": [{"name": {...}, "date": {...}, "status": "..."}], '
-                '"medications": [{"name": {...}, "dosage": {...}, "route": {...}, "frequency": {...}, "status": "..."}], '
-                '"allergies": [{"allergen": {...}, "reaction": {...}, "status": "..."}], '
-                '"follow_up": [{"text": {...}, "due_date": {...}}], '
-                '"missing_fields": [], "conflicting_fields": [], '
-                '"source_references": []}'
-                "\n\n"
-                "Rules: "
-                "1. Never invent patient names, medications, dosages, diagnoses, or clinical instructions. "
-                "2. Only extract information explicitly present in the text. "
-                "3. If multiple sources disagree on a value, set status to 'conflicting' and list all values. "
-                "4. If information is not present, set status to 'unknown'. "
-                "5. source_references must reference the original upload IDs (e.g. 'upload:{uuid}#page:n'). "
-                "6. Confidence scores are 0-100 if available, otherwise null."
-            )
+        combined_text = "\n\n".join(text_parts) if text_parts else ""
 
-            user_prompt = (
-                f"Encounter: {context.encounter_number}\n"
-                f"Template: {context.template_type}\n"
-                f"Clinical notes: {context.clinical_notes or 'None'}\n\n"
-                f"Source text:\n{combined_text}"
-            )
+        system_prompt = (
+            "You are a clinical data normalization assistant. "
+            "Extract structured clinical information from the provided "
+            "document and audio transcript text. "
+            "Output ONLY a single valid JSON object, no markdown fences, "
+            "no explanatory text, no preamble. Match this schema exactly: "
+            '{"patient_demographics": {"name": {"status": "present|absent|unknown|conflicting", "values": [], "selected_value": null, "source_references": [{"source_reference": "string", "raw_text": "string"}]}, "date_of_birth": {...}, "gender": {...}, "medical_record_number": {...}}, '
+            '"encounter_dates": {"admission_date": {...}, "discharge_date": {...}}, '
+            '"diagnoses": [{"name": {...}, "code": {...}, "status": "..."}], '
+            '"history": [{"category": "string", "text": {...}}], '
+            '"symptoms": [{"name": {...}, "onset": {...}, "severity": {...}}], '
+            '"examination_findings": [{"system": "string", "finding": {...}, "status": "..."}], '
+            '"investigations": [{"name": {...}, "result": {...}, "unit": {...}, "reference_range": {...}, "status": "..."}], '
+            '"procedures": [{"name": {...}, "date": {...}, "status": "..."}], '
+            '"medications": [{"name": {...}, "dosage": {...}, "route": {...}, "frequency": {...}, "status": "..."}], '
+            '"allergies": [{"allergen": {...}, "reaction": {...}, "status": "..."}], '
+            '"follow_up": [{"text": {...}, "due_date": {...}}], '
+            '"missing_fields": [], "conflicting_fields": [], '
+            '"source_references": []}'
+            "\n\n"
+            "Rules: "
+            "1. Never invent patient names, medications, dosages, diagnoses, or clinical instructions. "
+            "2. Only extract information explicitly present in the text. "
+            "3. If multiple sources disagree on a value, set status to 'conflicting' and list all values. "
+            "4. If information is not present, set status to 'unknown'. "
+            "5. source_references must reference the original upload IDs (e.g. 'upload:{uuid}#page:n'). "
+            "6. Confidence scores are 0-100 if available, otherwise null. "
+            "7. Output must be valid JSON only."
+        )
 
-            response = self._client.models.generate_content(
-                model=settings.AI_GEMINI_MODEL,
-                contents=[
-                    {"role": "user", "parts": [{"text": system_prompt + "\n\n" + user_prompt}]},
-                ],
-            )
+        user_prompt = (
+            f"Encounter: {context.encounter_number}\n"
+            f"Template: {context.template_type}\n"
+            f"Clinical notes: {context.clinical_notes or 'None'}\n\n"
+            f"Source text:\n{combined_text}"
+        )
 
-            text = response.text or ""
-            if not text:
-                raise ProviderError("Gemini returned no text content")
+        last_error: Exception | None = None
+        for attempt in range(self._max_retries + 1):
+            try:
+                payload = {
+                    "model": settings.AI_MODEL,
+                    "max_tokens": 4000,
+                    "temperature": 0.2,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                }
 
-            # Parse JSON as dict first, then add encounter_id before validation
-            norm_data_dict = self._parse_json_response(text, dict)
-            norm_data_dict["encounter_id"] = str(context.encounter_id)
+                data = self._post_json("/chat/completions", payload)
 
-            # Convert source_references from list of dicts to list of strings.
-            # Gemini returns [{'source_reference': '...', 'raw_text': '...'}] but
-            # NormalizedClinicalData.source_references is list[str].
-            src_refs = norm_data_dict.get("source_references", [])
-            if src_refs and isinstance(src_refs[0], dict):
-                norm_data_dict["source_references"] = [
-                    r.get("source_reference", str(r)) if isinstance(r, dict) else str(r)
-                    for r in src_refs
-                ]
+                choices = data.get("choices", [])
+                text = ""
+                if choices:
+                    message = choices[0].get("message", {}) or {}
+                    text = message.get("content", "") or ""
 
-            norm_data = NormalizedClinicalData.model_validate(norm_data_dict)
+                if not text:
+                    raise ProviderError("OpenRouter returned no text content")
 
-            # Build source reference set from normalized data
-            all_source_refs: set[str] = set()
-            for ref in norm_data.source_references:
-                all_source_refs.add(ref)
-            for sr_list in [
-                norm_data.patient_demographics.name.source_references,
-                norm_data.patient_demographics.date_of_birth.source_references,
-                norm_data.patient_demographics.gender.source_references,
-                norm_data.patient_demographics.medical_record_number.source_references,
-                norm_data.encounter_dates.admission_date.source_references,
-                norm_data.encounter_dates.discharge_date.source_references,
-            ]:
-                for sr in sr_list:
-                    all_source_refs.add(sr.source_reference)
-            for dx in norm_data.diagnoses:
-                for sr in dx.name.source_references + dx.code.source_references:
-                    all_source_refs.add(sr.source_reference)
-            for med in norm_data.medications:
-                for sr in med.name.source_references + med.dosage.source_references + med.route.source_references + med.frequency.source_references:
-                    all_source_refs.add(sr.source_reference)
-            for allergy in norm_data.allergies:
-                for sr in allergy.allergen.source_references + allergy.reaction.source_references:
-                    all_source_refs.add(sr.source_reference)
+                usage = data.get("usage") or {}
 
-            norm_data.source_references = sorted(all_source_refs)
+                # Parse JSON as dict first, then add encounter_id before validation
+                norm_data_dict = self._parse_json_response(text, dict)
+                norm_data_dict["encounter_id"] = str(context.encounter_id)
 
-            # Determine status
-            has_clinical_data = bool(
-                norm_data.diagnoses or norm_data.medications or norm_data.allergies
-                or norm_data.symptoms or norm_data.examination_findings
-                or norm_data.investigations or norm_data.procedures
-                or norm_data.history
-            )
-            has_demo_or_dates = (
-                norm_data.patient_demographics.name.status == "present"
-                or norm_data.patient_demographics.date_of_birth.status == "present"
-                or norm_data.patient_demographics.gender.status == "present"
-                or norm_data.encounter_dates.admission_date.status == "present"
-                or norm_data.encounter_dates.discharge_date.status == "present"
-            )
+                # Tolerate source_references as a list of objects without inventing values.
+                src_refs = norm_data_dict.get("source_references", [])
+                if src_refs and isinstance(src_refs[0], dict):
+                    norm_data_dict["source_references"] = [
+                        r.get("source_reference", str(r)) if isinstance(r, dict) else str(r)
+                        for r in src_refs
+                    ]
 
-            if norm_data.conflicting_fields:
-                status: NormalizationStatus = "partial"
-            elif not has_clinical_data and not has_demo_or_dates:
-                status = "empty"
-            elif norm_data.missing_fields:
-                status = "partial"
-            else:
-                status = "success"
+                norm_data = NormalizedClinicalData.model_validate(norm_data_dict)
 
-            return NormalizationResult(
-                encounter_id=context.encounter_id,
-                status=status,
-                data=norm_data,
-                provider="gemini",
-                model=settings.AI_GEMINI_MODEL,
-                warnings=norm_data.warnings,
-                errors=[],
-            )
+                # Build source reference set from normalized data
+                all_source_refs: set[str] = set()
+                for ref in norm_data.source_references:
+                    all_source_refs.add(ref)
+                for sr_list in [
+                    norm_data.patient_demographics.name.source_references,
+                    norm_data.patient_demographics.date_of_birth.source_references,
+                    norm_data.patient_demographics.gender.source_references,
+                    norm_data.patient_demographics.medical_record_number.source_references,
+                    norm_data.encounter_dates.admission_date.source_references,
+                    norm_data.encounter_dates.discharge_date.source_references,
+                ]:
+                    for sr in sr_list:
+                        all_source_refs.add(sr.source_reference)
+                for dx in norm_data.diagnoses:
+                    for sr in dx.name.source_references + dx.code.source_references:
+                        all_source_refs.add(sr.source_reference)
+                for med in norm_data.medications:
+                    for sr in med.name.source_references + med.dosage.source_references + med.route.source_references + med.frequency.source_references:
+                        all_source_refs.add(sr.source_reference)
+                for allergy in norm_data.allergies:
+                    for sr in allergy.allergen.source_references + allergy.reaction.source_references:
+                        all_source_refs.add(sr.source_reference)
 
-        except ProviderError as exc:
-            return NormalizationResult(
-                encounter_id=context.encounter_id,
-                status="error",
-                data=NormalizedClinicalData(encounter_id=context.encounter_id),
-                provider="gemini",
-                model=settings.AI_GEMINI_MODEL,
-                warnings=[],
-                errors=[f"Gemini clinical normalization failed: {exc}"],
-            )
-        except ClientError as exc:
-            status_code = getattr(exc, "code", None)
-            error_message = getattr(exc, "message", str(exc))
-            category = _error_category(status_code, error_message)
-            return NormalizationResult(
-                encounter_id=context.encounter_id,
-                status="error",
-                data=NormalizedClinicalData(encounter_id=context.encounter_id),
-                provider="gemini",
-                model=settings.AI_GEMINI_MODEL,
-                warnings=[],
-                errors=[f"Gemini clinical normalization failed: {category} ({error_message})"],
-            )
-        except Exception as exc:
-            return NormalizationResult(
-                encounter_id=context.encounter_id,
-                status="error",
-                data=NormalizedClinicalData(encounter_id=context.encounter_id),
-                provider="gemini",
-                model=settings.AI_GEMINI_MODEL,
-                warnings=[],
-                errors=[f"Gemini clinical normalization failed: unexpected error ({type(exc).__name__})"],
-            )
+                norm_data.source_references = sorted(all_source_refs)
+
+                # Determine status
+                has_clinical_data = bool(
+                    norm_data.diagnoses or norm_data.medications or norm_data.allergies
+                    or norm_data.symptoms or norm_data.examination_findings
+                    or norm_data.investigations or norm_data.procedures
+                    or norm_data.history
+                )
+                has_demo_or_dates = (
+                    norm_data.patient_demographics.name.status == "present"
+                    or norm_data.patient_demographics.date_of_birth.status == "present"
+                    or norm_data.patient_demographics.gender.status == "present"
+                    or norm_data.encounter_dates.admission_date.status == "present"
+                    or norm_data.encounter_dates.discharge_date.status == "present"
+                )
+
+                if norm_data.conflicting_fields:
+                    status: NormalizationStatus = "partial"
+                elif not has_clinical_data and not has_demo_or_dates:
+                    status = "empty"
+                elif norm_data.missing_fields:
+                    status = "partial"
+                else:
+                    status = "success"
+
+                return NormalizationResult(
+                    encounter_id=context.encounter_id,
+                    status=status,
+                    data=norm_data,
+                    provider="openrouter",
+                    model=settings.AI_MODEL,
+                    prompt_tokens=_as_int(usage.get("prompt_tokens")),
+                    completion_tokens=_as_int(usage.get("completion_tokens")),
+                    total_tokens=_as_int(usage.get("total_tokens")),
+                    warnings=norm_data.warnings,
+                    errors=[],
+                )
+
+            except ProviderError as exc:
+                    # Retry on invalid model output; do not retry permanent errors
+                    category = _categorize_provider_error(exc)
+                    if category in ("authentication or permissions", "quota exhausted", "model not found or unavailable"):
+                        return NormalizationResult(
+                            encounter_id=context.encounter_id,
+                            status="error",
+                            data=NormalizedClinicalData(encounter_id=context.encounter_id),
+                            provider="openrouter",
+                            model=settings.AI_MODEL,
+                            warnings=[],
+                            errors=[f"OpenRouter clinical normalization failed: {category}"],
+                        )
+                    last_error = exc
+                    if attempt < self._max_retries:
+                        time.sleep(0.5 * (attempt + 1))
+                        continue
+                    return NormalizationResult(
+                        encounter_id=context.encounter_id,
+                        status="error",
+                        data=NormalizedClinicalData(encounter_id=context.encounter_id),
+                        provider="openrouter",
+                        model=settings.AI_MODEL,
+                        warnings=[],
+                        errors=[f"OpenRouter clinical normalization failed: {category}"],
+                    )
+            except Exception as exc:
+                    return NormalizationResult(
+                        encounter_id=context.encounter_id,
+                        status="error",
+                        data=NormalizedClinicalData(encounter_id=context.encounter_id),
+                        provider="openrouter",
+                        model=settings.AI_MODEL,
+                        warnings=[],
+                        errors=[f"OpenRouter clinical normalization failed: unexpected error ({type(exc).__name__})"],
+                    )
 
 
-class GeminiGenerationProvider(_BaseAIProvider, _JsonParseMixin):
-    """Google Gemini discharge-summary generation provider.
+class OpenRouterGenerationProvider(_BaseAIProvider, _JsonParseMixin):
+    """OpenRouter discharge-summary generation provider (OpenAI-compatible).
 
     Consumes NormalizedClinicalData and produces a StructuredDischargeDraft.
     """
 
     def __init__(self, api_key: str | None = None) -> None:
-        key = api_key or settings.AI_GOOGLE_API_KEY
+        key = api_key or settings.OPENROUTER_API_KEY
         if not key:
-            raise ProviderError("Google API key not configured (AI_GOOGLE_API_KEY)")
-        self._provider_name = "gemini"
-        try:
-            from google import genai
-
-            self._client = genai.Client(api_key=key)
-        except ImportError as exc:
-            raise ProviderError(
-                "google-genai SDK not installed. Run: pip install google-genai"
-            ) from exc
-        self._timeout = settings.AI_REQUEST_TIMEOUT_SECONDS
+            raise ProviderError("OpenRouter API key not configured (OPENROUTER_API_KEY)")
+        _BaseAIProvider.__init__(
+            self,
+            api_key=key,
+            base_url=settings.OPENROUTER_BASE_URL,
+            provider_name="openrouter",
+        )
 
     def generate(self, normalization_result: NormalizationResult) -> GenerationResult:
-        """Generate a structured discharge-summary draft from normalized data."""
-        try:
-            data: NormalizedClinicalData = normalization_result.data
+        """Generate a structured discharge-summary draft from normalized data.
 
-            system_prompt = (
-                "You are a clinical documentation assistant. "
-                "Generate a structured discharge-summary draft from the provided "
-                "normalized clinical data. Output ONLY valid JSON matching this schema: "
-                '{"sections": {"patient_and_encounter_details": {"text": "string", "source_references": [], "missing_information": [], "conflicts": []}, ...}, '
-                '"global_warnings": [], "requires_clinician_review": true}'
-                "\n\n"
-                "Rules: "
-                "1. The draft status is always 'draft' - never 'approved' or 'final'. "
-                "2. Never invent patient names, medications, dosages, diagnoses, or clinical instructions. "
-                "3. Only include information present in the normalized data. "
-                "4. If a field is missing, mark it as 'Not documented' and list it in missing_information. "
-                "5. If values conflict, list all conflicting values. "
-                "6. Preserve all source_references from the normalized data. "
-                "7. requires_clinician_review must always be true."
-            )
+        Retries on invalid model output (malformed/truncated JSON) up to the
+        configured max retries. Permanent errors (auth, quota, model not found)
+        are not retried.
+        """
+        data: NormalizedClinicalData = normalization_result.data
 
-            # Build a concise summary of normalized data for the prompt
-            data_summary = self._summarize_normalized_data(data)
+        system_prompt = (
+            "You are a clinical documentation assistant. "
+            "Generate a structured discharge-summary draft from the provided "
+            "normalized clinical data. Output ONLY a single valid JSON object, "
+            "no markdown fences, no explanatory text, no preamble. Match this schema exactly: "
+            '{"sections": {"patient_and_encounter_details": {"text": "string", "source_references": [], "missing_information": [], "conflicts": []}, ...}, '
+            '"global_warnings": [], "requires_clinician_review": true}'
+            "\n\n"
+            "Rules: "
+            "1. The draft status is always 'draft' - never 'approved' or 'final'. "
+            "2. Never invent patient names, medications, dosages, diagnoses, or clinical instructions. "
+            "3. Only include information present in the normalized data. "
+            "4. If a field is missing, mark it as 'Not documented' and list it in missing_information. "
+            "5. If values conflict, list all conflicting values. "
+            "6. Preserve all source_references from the normalized data. "
+            "7. requires_clinician_review must always be true. "
+            "8. Output must be valid JSON only."
+        )
 
-            response = self._client.models.generate_content(
-                model=settings.AI_GEMINI_MODEL,
-                contents=[
-                    {"role": "user", "parts": [{"text": system_prompt + "\n\n" + f"Normalized clinical data:\n{json.dumps(data_summary, indent=2)}\n\nSource references: {json.dumps(data.source_references)}"}]},
-                ],
-            )
+        # Build a concise summary of normalized data for the prompt
+        data_summary = self._summarize_normalized_data(data)
 
-            text = response.text or ""
-            if not text:
-                raise ProviderError("Gemini returned no text content")
+        last_error: Exception | None = None
+        for attempt in range(self._max_retries + 1):
+            try:
+                payload = {
+                    "model": settings.AI_MODEL,
+                    "max_tokens": 4000,
+                    "temperature": 0.2,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": system_prompt,
+                        },
+                        {
+                            "role": "user",
+                            "content": f"Normalized clinical data:\n{json.dumps(data_summary, indent=2)}\n\n"
+                                       f"Source references: {json.dumps(data.source_references)}",
+                        },
+                    ],
+                }
 
-            draft = self._parse_json_response(text, StructuredDischargeDraft)
-            draft.status = "draft"  # Always draft, never approved
-            draft.requires_clinician_review = True
+                result_data = self._post_json("/chat/completions", payload)
 
-            # Collect input artifact IDs from source references
-            input_artifact_ids: list[UUID] = []
-            seen: set[UUID] = set()
-            for ref in data.source_references:
-                if ref.startswith("upload:"):
-                    try:
-                        uid = UUID(ref.split(":", 1)[1])
-                        if uid not in seen:
-                            seen.add(uid)
-                            input_artifact_ids.append(uid)
-                    except ValueError:
-                        pass
+                choices = result_data.get("choices", [])
+                text = ""
+                if choices:
+                    message = choices[0].get("message", {}) or {}
+                    text = message.get("content", "") or ""
 
-            return GenerationResult(
-                provider="gemini",
-                model=settings.AI_GEMINI_MODEL,
-                draft=draft,
-                input_artifact_ids=input_artifact_ids,
-            )
+                if not text:
+                    raise ProviderError("OpenRouter returned no text content")
 
-        except ProviderError as exc:
-            raise ProviderError(f"Gemini summary generation failed: {exc}") from exc
-        except ClientError as exc:
-            status_code = getattr(exc, "code", None)
-            error_message = getattr(exc, "message", str(exc))
-            category = _error_category(status_code, error_message)
-            raise ProviderError(f"Gemini summary generation failed: {category} ({error_message})") from exc
-        except Exception as exc:
-            raise ProviderError(f"Gemini summary generation failed: unexpected error ({type(exc).__name__})") from exc
+                usage = result_data.get("usage") or {}
+
+                draft = self._parse_json_response(text, StructuredDischargeDraft)
+                draft.status = "draft"  # Always draft, never approved
+                draft.requires_clinician_review = True
+
+                # Collect input artifact IDs from source references
+                input_artifact_ids: list[UUID] = []
+                seen: set[UUID] = set()
+                for ref in data.source_references:
+                    if ref.startswith("upload:"):
+                        try:
+                            uid = UUID(ref.split(":", 1)[1])
+                            if uid not in seen:
+                                seen.add(uid)
+                                input_artifact_ids.append(uid)
+                        except ValueError:
+                            pass
+
+                return GenerationResult(
+                    provider="openrouter",
+                    model=settings.AI_MODEL,
+                    draft=draft,
+                    input_artifact_ids=input_artifact_ids,
+                    prompt_tokens=_as_int(usage.get("prompt_tokens")),
+                    completion_tokens=_as_int(usage.get("completion_tokens")),
+                    total_tokens=_as_int(usage.get("total_tokens")),
+                )
+
+            except ProviderError as exc:
+                category = _categorize_provider_error(exc)
+                if category in ("authentication or permissions", "quota exhausted", "model not found or unavailable"):
+                    raise ProviderError(f"OpenRouter summary generation failed: {category}") from exc
+                last_error = exc
+                if attempt < self._max_retries:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                raise ProviderError(f"OpenRouter summary generation failed: {category}") from last_error
+            except Exception as exc:
+                raise ProviderError(f"OpenRouter summary generation failed: unexpected error ({type(exc).__name__})") from exc

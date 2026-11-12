@@ -906,7 +906,7 @@ class ProcessingJobLifecycleTests(unittest.TestCase):
             fail_processing_job(
                 db=db,
                 job_id=job.id,
-                failure_details="Gemini clinical normalization failed: quota exhausted (You exceeded your current quota)",
+                failure_details="OpenRouter clinical normalization failed: quota exhausted (You exceeded your current quota)",
                 increment_retry=False,  # Permanent: no retry increment
             )
             db.commit()
@@ -932,7 +932,7 @@ class ProcessingJobLifecycleTests(unittest.TestCase):
             fail_processing_job(
                 db=db,
                 job_id=job.id,
-                failure_details="Gemini clinical normalization failed: authentication or permissions (invalid API key)",
+                failure_details="OpenRouter clinical normalization failed: authentication or permissions (invalid API key)",
                 increment_retry=False,
             )
             db.commit()
@@ -958,7 +958,7 @@ class ProcessingJobLifecycleTests(unittest.TestCase):
             fail_processing_job(
                 db=db,
                 job_id=job.id,
-                failure_details="Gemini summary generation failed: model not found or unavailable (model not found)",
+                failure_details="OpenRouter summary generation failed: model not found or unavailable (model not found)",
                 increment_retry=False,
             )
             db.commit()
@@ -983,7 +983,7 @@ class ProcessingJobLifecycleTests(unittest.TestCase):
             fail_processing_job(
                 db=db,
                 job_id=job1.id,
-                failure_details="Gemini clinical normalization failed: quota exhausted",
+                failure_details="OpenRouter clinical normalization failed: quota exhausted",
                 increment_retry=False,
             )
             db.commit()
@@ -1020,7 +1020,7 @@ class ProcessingJobLifecycleTests(unittest.TestCase):
             fail_processing_job(
                 db=db,
                 job_id=job.id,
-                failure_details="Gemini clinical normalization failed: quota exhausted",
+                failure_details="OpenRouter clinical normalization failed: quota exhausted",
                 increment_retry=False,
             )
             db.commit()

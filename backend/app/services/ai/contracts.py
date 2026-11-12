@@ -91,3 +91,8 @@ class GenerationResult(BaseModel):
     model: str
     draft: StructuredDischargeDraft
     input_artifact_ids: list[UUID] = Field(default_factory=list)
+    # Token usage reported by the provider, when available. Never includes
+    # patient document contents - only token counts and the model identifier.
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None

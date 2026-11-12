@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 
 
+
 def _is_postgresql_url(url: str) -> bool:
     return url.startswith(("postgresql://", "postgresql+"))
 
@@ -36,21 +37,43 @@ else:
     SUPERUSER_ENGINE = None
     WORKER_ENGINE = None
 
+def _is_postgresql_url(url: str | None) -> bool:
+    """Return True if the URL is a non-empty PostgreSQL connection string."""
+    return bool(url) and url.startswith(("postgresql://", "postgresql+"))
+ 
 
-TENANT_A = None
-TENANT_B = None
-UPLOAD_A = None
-UPLOAD_B = None
-USER_A_ID = None
-USER_B_ID = None
+
+# These security tests require a real PostgreSQL database (RLS policies,
+# dedicated roles, SECURITY DEFINER functions) and cannot run against
+# SQLite or an empty connection string. The flag is set at import time
+# without creating any SQLAlchemy engine, so a missing or empty
+# UPLOAD_SCAN_DATABASE_URL does not crash module import.
+_HAS_POSTGRES = _is_postgresql_url(settings.UPLOAD_SCAN_DATABASE_URL)
+
+_SKIP_REASON = (
+    "UPLOAD_SCAN_DATABASE_URL is not configured as a PostgreSQL URL. "
+    "These security tests require a real PostgreSQL database with the "
+    "upload_scan_worker role and associated grants. Set UPLOAD_SCAN_DATABASE_URL "
+    "to a postgresql:// URL to enable them."
+)
 
 
 def _superuser_db() -> Session:
-    return Session(SUPERUSER_ENGINE)
+    """Return a Session bound to the superuser (app) database engine.
+
+    The engine is created lazily on each call so that module import does
+    not depend on a configured database URL.
+    """
+    return Session(create_engine(settings.DATABASE_URL, pool_pre_ping=True))
 
 
 def _worker_db() -> Session:
-    return Session(WORKER_ENGINE)
+    """Return a Session bound to the upload_scan_worker database engine.
+
+    The engine is created lazily on each call so that module import does
+    not depend on a configured database URL.
+    """
+    return Session(create_engine(settings.UPLOAD_SCAN_DATABASE_URL, pool_pre_ping=True))
 
 
 def _setup_tenants_and_uploads() -> None:
@@ -122,6 +145,10 @@ def _create_scan_job(upload_id: UUID, tenant_id: UUID, status: str = "queued") -
 @unittest.skipUnless(
     POSTGRES_SECURITY_TESTS_ENABLED,
     "requires PostgreSQL and a separately provisioned upload_scan_worker role",
+)
+@unittest.skipIf(
+    not _HAS_POSTGRES,
+    _SKIP_REASON,
 )
 class WorkerPrivilegeTests(unittest.TestCase):
     """Tests that the upload_scan_worker role has no direct table access."""
@@ -212,6 +239,10 @@ class WorkerPrivilegeTests(unittest.TestCase):
 @unittest.skipUnless(
     POSTGRES_SECURITY_TESTS_ENABLED,
     "requires PostgreSQL and a separately provisioned upload_scan_worker role",
+)
+@unittest.skipIf(
+    not _HAS_POSTGRES,
+    _SKIP_REASON,
 )
 class JobAuthorizationTests(unittest.TestCase):
     """Tests for job claiming, leasing, fencing, and state transitions."""
@@ -472,6 +503,10 @@ class JobAuthorizationTests(unittest.TestCase):
 @unittest.skipUnless(
     POSTGRES_SECURITY_TESTS_ENABLED,
     "requires PostgreSQL and a separately provisioned upload_scan_worker role",
+)
+@unittest.skipIf(
+    not _HAS_POSTGRES,
+    _SKIP_REASON,
 )
 class AuditAndStateIntegrityTests(unittest.TestCase):
     """Tests for audit atomicity and state integrity."""

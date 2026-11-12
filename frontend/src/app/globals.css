@@ -4934,3 +4934,21 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
     width: 100%;
   }
 }
+
+/* Fade in/out animation tied to AI finish-state transitions
+   (starting -> processing -> completed/failed). The wrapper remounts on
+   every finishState change via its key, re-running the entrance fade. */
+.finish-fade {
+  animation: finishFadeIn 0.4s ease-out both;
+}
+
+@keyframes finishFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

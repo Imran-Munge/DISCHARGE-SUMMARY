@@ -40,8 +40,10 @@ class PipelineResponse(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     encounter_id: UUID
+    execution_id: UUID | None = None
     status: Literal["success", "partial", "empty", "error"]
     draft: DraftResponse | None = None
+    draft_exists: bool = False
     validation_issues: list[ValidationIssueResponse] = Field(default_factory=list)
     validation_can_proceed_to_review: bool = False
     warnings: list[str] = Field(default_factory=list)
@@ -120,8 +122,10 @@ def map_pipeline_result(result) -> PipelineResponse:
 
     return PipelineResponse(
         encounter_id=result.encounter_id,
+        execution_id=result.execution_id,
         status=result.status,
         draft=draft_response,
+        draft_exists=result.generation_result is not None,
         validation_issues=validation_issues,
         validation_can_proceed_to_review=validation_can_proceed,
         warnings=list(result.warnings),

@@ -378,5 +378,10 @@ class NormalizationResult(BaseModel):
     data: NormalizedClinicalData = Field(default_factory=NormalizedClinicalData)
     provider: str
     model: str | None = None
+    # Token usage reported by the provider, when available. Never includes
+    # patient document contents - only token counts and the model identifier.
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)

@@ -46,8 +46,8 @@ async function finishSummary({ encounterId, save, uploadsReady, process, onState
   if (ready !== true) throw new Error("Finish uploading files and wait until the document scan is complete before processing.");
   onState("starting");
   await new Promise((resolve) => setTimeout(resolve, 0));
-  onState("processing");
   const result = await process(savedId);
+  onState("processing");
   assertPersistedDraft(result, savedId);
   onState("completed");
   return { encounterId: savedId, result };
@@ -63,15 +63,19 @@ function createFinishRunner() {
   };
 }
 
-function processingTimeline(uploads, finishState, response, pdfStatus = "idle") {
+function processingTimeline(uploads, finishState, response, pdfStatus, doctorReviewCompleted, canProceedToDoctorReview, pdfEligible) {
   const scanStates = uploads.map((upload) => scanJobState(upload.scan_job_status));
+  pdfStatus = pdfStatus ?? "idle";
+  doctorReviewCompleted = doctorReviewCompleted ?? false;
+  canProceedToDoctorReview = canProceedToDoctorReview ?? false;
+  pdfEligible = pdfEligible ?? false;
   const failedUpload = uploads.find((upload) => upload.scan_job_status === "rejected" || upload.scan_job_status === "failed");
   const scanState = scanStates.includes("Failed") ? "Failed"
     : scanStates.includes("Processing") ? "Processing"
     : scanStates.includes("Waiting") ? "Waiting"
     : uploads.length > 0 && scanStates.every((state) => state === "Completed") ? "Completed"
     : "Waiting";
-  const pipelineActive = finishState === "processing" && !response;
+  const pipelineActive = (finishState === "processing_accepted" || finishState === "processing") && !response;
   const statuses = response?.stage_statuses || {};
   const toStage = (key) => {
     const value = statuses[key];
@@ -88,14 +92,16 @@ function processingTimeline(uploads, finishState, response, pdfStatus = "idle") 
   const providerState = toStage("generate_provider");
   const mode = response?.provider_modes?.generation;
 
-  const doctorReviewState = response?.draft && ["success", "partial"].includes(response.status)
-    ? "Waiting"
-    : response?.status === "approved" || response?.status === "completed" ? "Completed" : "Blocked";
+  const doctorReviewState = doctorReviewCompleted ? "Completed"
+    : canProceedToDoctorReview ? "Waiting"
+    : response?.draft && ["success", "partial"].includes(response.status)
+      ? "Waiting"
+      : response?.status === "approved" || response?.status === "completed" ? "Completed" : "Blocked";
 
   const pdfState = pdfStatus === "ready" ? "Completed"
     : pdfStatus === "generating" ? "Processing"
     : pdfStatus === "failed" ? "Failed"
-    : response?.status === "approved" ? "Waiting" : "Blocked";
+    : pdfEligible ? "Waiting" : "Blocked";
 
   return [
     { name: "Security Scan", state: scanState, detail: scanDetailFor(failedUpload) },

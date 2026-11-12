@@ -39,7 +39,7 @@ def _reset_env() -> None:
     setattr(settings, "AI_VALIDATION_PROVIDER", "mock")
     setattr(settings, "AI_ANTHROPIC_API_KEY", "")
     setattr(settings, "AI_OPENAI_API_KEY", "")
-    setattr(settings, "AI_GOOGLE_API_KEY", "")
+    setattr(settings, "OPENROUTER_API_KEY", "")
 
 
 # ---------------------------------------------------------------------------
@@ -126,6 +126,54 @@ def test_production_uses_real_generation_with_credentials() -> None:
     from app.services.ai.providers_real import AnthropicGenerationProvider
 
     assert isinstance(svc, AnthropicGenerationProvider)
+
+
+def test_production_uses_real_openrouter_normalization_with_credentials() -> None:
+    """In production, a real OpenRouter normalization provider with credentials is used."""
+    _reset_env()
+    setattr(settings, "APP_ENV", "production")
+    setattr(settings, "AI_NORMALIZATION_PROVIDER", "openrouter")
+    setattr(settings, "OPENROUTER_API_KEY", "sk-or-test1234567890abcdef")
+
+    svc = get_normalization_service()
+    from app.services.ai.providers_real import OpenRouterNormalizationProvider
+
+    assert isinstance(svc, OpenRouterNormalizationProvider)
+
+
+def test_production_uses_real_openrouter_generation_with_credentials() -> None:
+    """In production, a real OpenRouter generation provider with credentials is used."""
+    _reset_env()
+    setattr(settings, "APP_ENV", "production")
+    setattr(settings, "AI_GENERATION_PROVIDER", "openrouter")
+    setattr(settings, "OPENROUTER_API_KEY", "sk-or-test1234567890abcdef")
+
+    svc = get_generation_service()
+    from app.services.ai.providers_real import OpenRouterGenerationProvider
+
+    assert isinstance(svc, OpenRouterGenerationProvider)
+
+
+def test_production_openrouter_normalization_without_key_raises() -> None:
+    """In production, OpenRouter normalization without API key raises ValueError."""
+    _reset_env()
+    setattr(settings, "APP_ENV", "production")
+    setattr(settings, "AI_NORMALIZATION_PROVIDER", "openrouter")
+    # OPENROUTER_API_KEY remains ""
+
+    with pytest.raises(ValueError, match="API key.*not set"):
+        get_normalization_service()
+
+
+def test_production_openrouter_generation_without_key_raises() -> None:
+    """In production, OpenRouter generation without API key raises ValueError."""
+    _reset_env()
+    setattr(settings, "APP_ENV", "production")
+    setattr(settings, "AI_GENERATION_PROVIDER", "openrouter")
+    # OPENROUTER_API_KEY remains ""
+
+    with pytest.raises(ValueError, match="API key.*not set"):
+        get_generation_service()
 
 
 # ---------------------------------------------------------------------------

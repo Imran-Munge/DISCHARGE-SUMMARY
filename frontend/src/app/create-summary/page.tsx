@@ -73,6 +73,7 @@ type DraftSection = {
 
 type AiSummaryResponse = {
   encounter_id: string;
+  execution_id: string | null;
   status: "success" | "partial" | "empty" | "error";
   draft: {
     status: "draft";
@@ -262,11 +263,12 @@ function CreateSummaryPageInner() {
   const [confirmDecision, setConfirmDecision] = useState<"approve" | "reject" | "request_changes" | null>(null);
   const [pdfStatus, setPdfStatus] = useState<"idle" | "generating" | "ready" | "failed">("idle");
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
-  const [finishState, setFinishState] = useState<"idle" | "saving" | "starting" | "processing" | "completed" | "failed" | "review">("idle");
+  const [finishState, setFinishState] = useState<"idle" | "awaiting_scan" | "scan_complete" | "saving" | "starting" | "processing_accepted" | "processing" | "completed" | "failed" | "review">("idle");
   const [aiResponse, setAiResponse] = useState<AiSummaryResponse | null>(null);
   const [pipelineStatus, setPipelineStatus] = useState<PipelineStatus | null>(null);
   const [pipelineLoading, setPipelineLoading] = useState(false);
   const [finishError, setFinishError] = useState("");
+  const [executionId, setExecutionId] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<{ memberships: { tenant_id: string; tenant_name: string; role: string }[] } | null>(null);
   const finishRunnerRef = useRef(createFinishRunner());
   const pipelineRequestRef = useRef(0);
@@ -339,10 +341,11 @@ function CreateSummaryPageInner() {
       // Stale response protection: ignore responses from superseded requests.
       if (requestId !== pipelineRequestRef.current) return;
       setPipelineStatus(data);
-      if (data.job_status === "completed" || data.draft_exists) {
-        // Persisted draft exists: restore draft availability without re-processing.
+      if (data.job_status === "completed" || data.draft_exists || data.overall_status === "partial") {
+        // A completed job or a persisted draft means generation finished
+        // (success or partial with warnings): enable clinician review.
+        setFinishState("completed");
         if (!aiResponse) {
-          setFinishState("completed");
           void loadDraftDetails();
         }
       } else if (data.job_status === "queued" || data.job_status === "running") {
@@ -350,9 +353,6 @@ function CreateSummaryPageInner() {
       } else if (data.job_status === "failed" || data.overall_status === "error") {
         setFinishState("failed");
         setFinishError(data.errors.length > 0 ? data.errors.join(" ") : "AI processing failed.");
-      } else if (data.overall_status === "partial") {
-        setFinishState("failed");
-        setFinishError(data.errors.length > 0 ? data.errors.join(" ") : "AI processing completed with warnings. Review the draft before proceeding.");
       }
     } catch (error) {
       // Stale response protection: ignore errors from superseded requests.
@@ -477,6 +477,18 @@ const documentQueue = queuedFiles.filter((item) => item.kind === "document");
 const audioQueue = queuedFiles.filter((item) => item.kind === "audio");
 const isDoctor = currentUser?.memberships.some((m) => m.role === "doctor") ?? false;
 
+const uploadsAllClean = storedUploads.length > 0 && storedUploads.every((upload) => upload.status === "clean");
+const hasFailedUpload = storedUploads.some((upload) => upload.status === "rejected" || upload.scan_job_status === "failed");
+const canStartProcessing = uploadsAllClean && !hasFailedUpload && !busy;
+const processingActive =
+  finishState === "processing_accepted" || finishState === "processing" || finishState === "saving" || finishState === "starting";
+const canDoctorReview =
+  finishState === "completed" &&
+  Boolean(aiResponse?.draft) &&
+  Boolean(pipelineStatus?.can_proceed_to_doctor_review ?? aiResponse?.draft);
+const pdfReadyForReview =
+  Boolean(draftDetails?.summary_status === "approved" || pipelineStatus?.pdf_eligible);
+
 useEffect(() => { queuedFilesRef.current = queuedFiles; }, [queuedFiles]);
 useEffect(() => () => queuedFilesRef.current.forEach((item) => {
   if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
@@ -547,12 +559,15 @@ useEffect(() => {
   let cancelled = false;
 
   async function pollPipeline() {
-    if (encounter && finishState === "processing") {
+    const isProcessing =
+      finishState === "processing_accepted" ||
+      finishState === "processing";
+    if (encounter && isProcessing) {
       await loadPipelineStatus(encounter.id);
     }
-    if (!cancelled && finishState === "processing") {
+    if (!cancelled && isProcessing) {
       pollTimer = setInterval(() => {
-        if (!cancelled && finishState === "processing") {
+        if (!cancelled && (finishState === "processing_accepted" || finishState === "processing")) {
           void loadPipelineStatus(encounter!.id);
         }
       }, 3000);
@@ -938,7 +953,8 @@ async function saveNotesAndReview() {
 }
 
 async function runAiProcessing() {
-  if (!encounter || busy || finishState === "processing") return;
+  if (!encounter || busy) return;
+  if (finishState === "processing_accepted" || finishState === "processing") return;
   if (pipelineStatus?.draft_exists && pipelineStatus.job_status === "completed") {
     // A draft already exists from a previous run; restore instead of reprocessing.
     setFinishError("");
@@ -947,10 +963,41 @@ async function runAiProcessing() {
     showSuccessToast("Existing draft restored. A clinician must review it before approval.");
     return;
   }
+
+  // Authoritative pre-check: all required uploads must be confirmed clean by
+  // the backend before AI processing can start. Do not depend on stale client
+  // state or on the upload request having succeeded.
+  const allUploads = await requestJson<StoredUpload[]>(
+    `/v1/tenants/${encounter.tenant_id}/uploads?encounter_id=${encodeURIComponent(encounter.id)}`,
+  );
+  const failedUpload = allUploads.find(
+    (upload) => upload.status === "rejected" || upload.scan_job_status === "failed",
+  );
+  if (failedUpload) {
+    setBusy(true);
+    setFinishError(
+      `File "${failedUpload.original_filename || failedUpload.upload_id}" failed security validation. Remove it or upload a clean file before processing.`,
+    );
+    setFinishState("failed");
+    setBusy(false);
+    return;
+  }
+  if (allUploads.length === 0 || !allUploads.every((upload) => upload.status === "clean")) {
+    setBusy(true);
+    setFinishError("All uploaded documents must complete security scanning before AI processing can start.");
+    setFinishState("failed");
+    setBusy(false);
+    return;
+  }
+  setStoredUploads(allUploads);
+
   setBusy(true);
   setFinishError("");
   setAiResponse(null);
-  setFinishState("saving");
+  setExecutionId(null);
+  // Tell the UI the backend has accepted the start request before the
+  // synchronous POST blocks, so stages no longer stay "Waiting".
+  setFinishState("processing_accepted");
   try {
     const result = await finishRunnerRef.current({
       encounterId: encounter.id,
@@ -978,25 +1025,57 @@ async function runAiProcessing() {
         throw new Error("File security scanning is taking longer than expected. Try again in a moment.");
       },
       process: (id) => requestJson<AiSummaryResponse>(`/v1/encounters/${id}/ai-summary`, { method: "POST" }),
-      onState: (state) => setFinishState(state),
+      onState: (state) => {
+        // The page owns "processing_accepted". The runner drives
+        // "processing" while the synchronous POST is in flight and
+        // "completed" once the persisted draft is confirmed.
+        if (state === "saving" || state === "starting") return;
+        setFinishState(state);
+      },
     });
     if (result) {
-      setAiResponse(result.result as AiSummaryResponse);
-      setFinishState("completed");
-      await loadDraftDetails();
-      showSuccessToast("AI draft generated. A clinician must review it before approval.");
+      const persisted = result.result as AiSummaryResponse;
+      setAiResponse(persisted);
+      if (persisted.execution_id) {
+        setExecutionId(persisted.execution_id);
+      }
+      // Poll the authoritative pipeline status until the job reaches a
+      // terminal state so the UI (and any backend error messages) reflect
+      // the real result of the synchronous POST.
+      await awaitTerminalPipelineStatus(encounter.id);
+      if (pipelineStatus?.job_status === "failed" || pipelineStatus?.overall_status === "error") {
+        // loadPipelineStatus already surfaced the backend error details.
+        showErrorToast(finishError || "AI processing failed.");
+      } else {
+        setFinishState("completed");
+        await loadDraftDetails();
+        showSuccessToast("AI draft generated. A clinician must review it before approval.");
+      }
     }
   } catch (error) {
     const err = (error instanceof Error ? error : new Error(String(error))) as Error & { status?: number };
     if (err.status === 409) {
       setFinishState("failed");
       setFinishError("This summary has already been approved and cannot be regenerated.");
+      showErrorToast("This summary has already been approved and cannot be regenerated.");
     } else {
       setFinishState("failed");
       setFinishError(err.message || "AI processing could not be completed.");
+      showErrorToast(err.message || "AI processing could not be completed.");
     }
   } finally {
     setBusy(false);
+  }
+}
+
+async function awaitTerminalPipelineStatus(encounterId: string) {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    await loadPipelineStatus(encounterId);
+    const status = pipelineStatus;
+    if (status && (status.job_status === "completed" || status.job_status === "failed")) {
+      return;
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 1000));
   }
 }
 
@@ -1449,34 +1528,119 @@ return (
                 <button className="secondary-button" type="button" onClick={() => setStep(2)}>Change documents</button>
                 <button className="secondary-button" type="button" onClick={() => setStep(3)}>Change audio or notes</button>
               </div>
-              {finishState === "idle" || finishState === "failed" ? (
+              {finishState === "idle" || finishState === "failed" || finishState === "awaiting_scan" || finishState === "scan_complete" ? (
                 <>
                   <div className="summary-generation-notice">
-                    <Icon name="shield-check" size={20} />
+                    <Icon
+                      name={
+                        finishState === "failed"
+                          ? "shield-alert"
+                          : storedUploads.some((u) => u.status === "rejected" || u.scan_job_status === "failed")
+                          ? "shield-alert"
+                          : storedUploads.some((u) => u.status !== "clean" && u.status !== "rejected")
+                          ? "clock"
+                          : "shield-check"
+                      }
+                      size={20}
+                    />
                     <div>
-                      <strong>{finishState === "failed" ? "Processing needs attention." : "Ready to generate the discharge-summary draft."}</strong>
-                      <p>We will extract text from uploaded PDFs and documents, run OCR when needed, transcribe optional audio with the configured speech provider (such as Whisper), normalize clinical information, generate a draft and validate it. Actual backend stage results will be shown below.</p>
-                      {finishError && <p role="alert">{finishError}</p>}
+                      <strong>
+                        {finishState === "failed"
+                          ? "Processing needs attention."
+                          : storedUploads.some((u) => u.status === "rejected" || u.scan_job_status === "failed")
+                          ? "A file failed security validation."
+                          : storedUploads.some((u) => u.status !== "clean" && u.status !== "rejected")
+                          ? "Waiting for security scan to complete."
+                          : finishState === "scan_complete"
+                          ? "Security scan completed. Ready to generate."
+                          : "Ready to generate the discharge-summary draft."}
+                      </strong>
+                      <p>
+                        {finishState === "failed"
+                          ? finishError || "AI processing could not be completed."
+                          : storedUploads.some((u) => u.status === "rejected" || u.scan_job_status === "failed")
+                          ? "Remove the failed file or upload a clean document before processing."
+                          : storedUploads.some((u) => u.status !== "clean" && u.status !== "rejected")
+                          ? "All uploaded documents must pass malware scanning before AI processing can start."
+                          : finishState === "scan_complete"
+                          ? "Generate the discharge-summary draft from your verified documents."
+                          : "We will extract text from uploaded PDFs and documents, run OCR when needed, transcribe optional audio with the configured speech provider (such as Whisper), normalize clinical information, generate a draft and validate it. Actual backend stage results will be shown below."}
+                      </p>
+                      {finishError && finishState === "failed" && <p role="alert">{finishError}</p>}
                     </div>
                   </div>
                   <div className="create-actions">
-                    <button className="secondary-button" type="button" onClick={() => setStep(3)} disabled={busy}>Back</button>
-                    <button className="primary-button" type="button" onClick={() => void runAiProcessing()} disabled={busy}>
-                      {busy ? "Preparing…" : finishState === "failed" ? "Retry AI processing" : "Generate AI draft"} <Icon name="file-plus" size={16} />
+                    <button className="secondary-button" type="button" onClick={() => setStep(3)} disabled={busy}>
+                      Back
+                    </button>
+                    <button
+                      className="primary-button"
+                      type="button"
+                      onClick={() => void runAiProcessing()}
+                      disabled={busy || !(storedUploads.length > 0 && storedUploads.every((u) => u.status === "clean")) || storedUploads.some((u) => u.status !== "clean" && u.status !== "rejected") || storedUploads.some((u) => u.status === "rejected" || u.scan_job_status === "failed")}
+                    >
+                      {busy
+                        ? "Preparing…"
+                        : finishState === "failed"
+                        ? "Retry AI Processing"
+                        : storedUploads.some((u) => u.status !== "clean" && u.status !== "rejected")
+                        ? "Waiting for scan…"
+                        : storedUploads.some((u) => u.status === "rejected" || u.scan_job_status === "failed")
+                        ? "Fix scan errors"
+                        : "Agree and Continue"}
+                      <Icon name="file-plus" size={16} />
                     </button>
                   </div>
                 </>
               ) : (
                 <>
                   <div className="summary-generation-notice">
-                    <Icon name={finishState === "completed" || finishState === "review" ? "shield-check" : "activity"} size={20} />
+                    <Icon
+                      name={
+                        finishState === "completed" || finishState === "review"
+                          ? "shield-check"
+                          : finishState === "processing_accepted"
+                          ? "activity"
+                          : "activity"
+                      }
+                      size={20}
+                    />
                     <div>
-                      <strong>{finishState === "review" ? "Sent for clinician review" : finishState === "completed" ? "AI draft generated" : "Generating your discharge summary…"}</strong>
-                      <p>{finishState === "review" ? "The draft is now in the clinician review queue. PDF download becomes available after clinician approval." : "This page reflects the backend pipeline response. Keep this page open while processing is running."}</p>
+                      <strong>
+                        {finishState === "review"
+                          ? "Sent for clinician review"
+                          : finishState === "completed"
+                          ? "AI draft generated"
+                          : finishState === "processing_accepted"
+                          ? "AI processing accepted"
+                          : finishState === "processing"
+                          ? "Processing in progress"
+                          : "Generating your discharge summary…"}
+                      </strong>
+                      <p>
+                        {finishState === "review"
+                          ? "The draft is now in the clinician review queue. PDF download becomes available after clinician approval."
+                          : finishState === "completed"
+                          ? "The draft awaits clinician review and approval before a PDF can be generated."
+                          : finishState === "processing_accepted"
+                          ? "The backend has accepted the processing request. Results will appear below as each stage completes."
+                          : finishState === "processing"
+                          ? "Pipeline stages are running. Keep this page open while processing is running."
+                          : "This page reflects the backend pipeline response. Keep this page open while processing is running."}
+                      </p>
                     </div>
                   </div>
-                  <ol className="summary-pipeline-timeline" aria-label="AI processing stages">
-                    {processingTimeline(storedUploads, finishState, aiResponse, pdfStatus).map((stage: { name: string; state: string; detail?: string }, idx: number) => {
+                  <div className="finish-fade" key={`pipeline-${finishState}`}>
+                    <ol className="summary-pipeline-timeline" aria-label="AI processing stages">
+                    {processingTimeline(
+                      storedUploads,
+                      finishState,
+                      aiResponse,
+                      pdfStatus,
+                      pipelineStatus?.doctor_review_completed ?? false,
+                      pipelineStatus?.can_proceed_to_doctor_review ?? false,
+                      pdfReadyForReview,
+                    ).map((stage: { name: string; state: string; detail?: string }, idx: number) => {
                       const isCompleted = stage.state === "Completed";
                       const isProcessing = stage.state === "Processing" || stage.state === "Running";
                       const isFailed = stage.state === "Failed";
@@ -1502,6 +1666,7 @@ return (
                       );
                     })}
                   </ol>
+                  </div>
                   {aiResponse?.draft?.sections && (
                     <section className="summary-review-block">
                       <span>Generated draft preview</span>
@@ -1517,11 +1682,61 @@ return (
                   {Boolean(aiResponse?.warnings?.length) && <div className="intake-feedback">{aiResponse?.warnings?.join(" ")}</div>}
                   {Boolean(aiResponse?.errors?.length) && <div className="intake-feedback intake-feedback-error">{aiResponse?.errors?.join(" ")}</div>}
                   <div className="create-actions">
-                    <button className="secondary-button" type="button" onClick={() => void saveDraft()} disabled={busy}>Save as Draft</button>
-                    {finishState === "completed" && isDoctor && <button className="primary-button" type="button" onClick={() => void markComplete()} disabled={busy || !aiResponse?.draft}>Mark Complete · Send for review</button>}
-                    {finishState === "completed" && !isDoctor && <button className="primary-button" type="button" disabled>{"Doctor review required · contact an authorized clinician"}</button>}
-                    {draftDetails?.summary_status === "approved" && <button className="primary-button" type="button" onClick={() => void generatePDF()} disabled={busy || pdfStatus === "generating"}>{pdfStatus === "generating" ? "Generating PDF…" : "Generate PDF"}</button>}
-                    {pdfStatus === "ready" && <button className="secondary-button" type="button" onClick={() => void downloadPDF()} disabled={!pdfUrl}>Download PDF</button>}
+                    <button className="secondary-button" type="button" onClick={() => void saveDraft()} disabled={busy}>
+                      Save as Draft
+                    </button>
+                    {finishState === "completed" ? (
+                      <>
+                        {isDoctor ? (
+                          <button
+                            className="primary-button"
+                            type="button"
+                            onClick={() => void markComplete()}
+                            disabled={busy || !aiResponse?.draft || !canDoctorReview}
+                          >
+                            Send for Doctor Review
+                          </button>
+                        ) : (
+                          <button className="primary-button" type="button" disabled>
+                            Doctor review required · contact an authorized clinician
+                          </button>
+                        )}
+                        {pdfReadyForReview && (
+                          <button
+                            className="primary-button"
+                            type="button"
+                            onClick={() => void generatePDF()}
+                            disabled={busy || pdfStatus === "generating"}
+                          >
+                            {pdfStatus === "generating" ? "Generating PDF…" : "Generate PDF"}
+                          </button>
+                        )}
+                        {pdfStatus === "ready" && (
+                          <button
+                            className="secondary-button"
+                            type="button"
+                            onClick={() => void downloadPDF()}
+                            disabled={!pdfUrl}
+                          >
+                            Download PDF
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <button
+                        className="primary-button"
+                        type="button"
+                        onClick={() => void runAiProcessing()}
+                        disabled={!canStartProcessing}
+                      >
+                        {busy
+                          ? "Preparing…"
+                          : processingActive
+                          ? "Processing…"
+                          : "Agree and Continue"}
+                        <Icon name="file-plus" size={16} />
+                      </button>
+                    )}
                   </div>
                 </>
               )}
