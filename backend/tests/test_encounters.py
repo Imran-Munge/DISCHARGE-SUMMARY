@@ -14,7 +14,7 @@ from app.core.authz import AuthenticatedUser
 from app.db.base import Base
 from app.models import AuthSession, DischargeSummary, Encounter, Patient, Tenant, TenantMembership, UploadObject, User
 from app.schemas.auth import UploadCreateRequest
-from app.schemas.encounters import EncounterCreate, EncounterUpdate
+from app.schemas.encounters import DoctorReviewDecisionRequest, EncounterCreate, EncounterUpdate
 from app.services.storage import InvalidUpload, StorageUnavailable
 import asyncio
 import base64
@@ -22,6 +22,15 @@ import hashlib
 
 
 class EncounterWorkflowTests(unittest.TestCase):
+    def test_doctor_review_decision_request_uses_api_contract(self) -> None:
+        self.assertEqual(DoctorReviewDecisionRequest(decision="approved").decision, "approved")
+        self.assertEqual(DoctorReviewDecisionRequest(decision="rejected", comments="Needs correction").comments, "Needs correction")
+        self.assertEqual(DoctorReviewDecisionRequest(decision="requested_changes").decision, "requested_changes")
+        with self.assertRaises(Exception):
+            DoctorReviewDecisionRequest(decision="approve")
+        with self.assertRaises(Exception):
+            DoctorReviewDecisionRequest(decision="approved", unexpected=True)
+
     def setUp(self) -> None:
         self.engine = create_engine("sqlite:///:memory:")
 
