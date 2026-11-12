@@ -18,6 +18,24 @@ function assertPersistedDraft(result, encounterId) {
   }
 }
 
+function scanJobState(status) {
+  switch (status) {
+    case "queued": return "Waiting";
+    case "running": return "Processing";
+    case "clean": return "Completed";
+    case "rejected": return "Failed";
+    case "failed": return "Failed";
+    default: return "Waiting";
+  }
+}
+
+function scanDetailFor(failedUpload) {
+  if (!failedUpload) return undefined;
+  if (failedUpload.scan_error_code) return `Scanner error: ${failedUpload.scan_error_code}`;
+  if (failedUpload.scan_job_status === "rejected") return "File rejected by security validation.";
+  return "Scan failed.";
+}
+
 async function finishSummary({ encounterId, save, uploadsReady, process, onState }) {
   if (!isValidEncounterId(encounterId)) throw new Error("A valid encounter ID is required before AI processing can start.");
   onState("saving");
@@ -46,14 +64,13 @@ function createFinishRunner() {
 }
 
 function processingTimeline(uploads, finishState, response, pdfStatus = "idle") {
-  const rejected = uploads.find((upload) => upload.status === "rejected");
-  const quarantined = uploads.filter((upload) => upload.status === "quarantined");
-  const queued = quarantined.some((upload) => upload.scan_job_status === "queued" || upload.scan_job_status == null);
-  const scanning = quarantined.some((upload) => upload.scan_job_status === "running");
-  const scanFailed = quarantined.find((upload) => upload.scan_job_status === "failed");
-  const scanState = rejected || scanFailed ? "Failed"
-    : scanning ? "Processing" : queued ? "Waiting"
-    : uploads.length > 0 && uploads.every((upload) => upload.status === "clean") ? "Completed" : "Waiting";
+  const scanStates = uploads.map((upload) => scanJobState(upload.scan_job_status));
+  const failedUpload = uploads.find((upload) => upload.scan_job_status === "rejected" || upload.scan_job_status === "failed");
+  const scanState = scanStates.includes("Failed") ? "Failed"
+    : scanStates.includes("Processing") ? "Processing"
+    : scanStates.includes("Waiting") ? "Waiting"
+    : uploads.length > 0 && scanStates.every((state) => state === "Completed") ? "Completed"
+    : "Waiting";
   const pipelineActive = finishState === "processing" && !response;
   const statuses = response?.stage_statuses || {};
   const toStage = (key) => {
@@ -81,7 +98,7 @@ function processingTimeline(uploads, finishState, response, pdfStatus = "idle") 
     : response?.status === "approved" ? "Waiting" : "Blocked";
 
   return [
-    { name: "Security Scan", state: scanState, detail: scanFailed?.scan_error_code ? `Scanner error: ${scanFailed.scan_error_code}` : rejected ? "File rejected by security validation" : undefined },
+    { name: "Security Scan", state: scanState, detail: scanDetailFor(failedUpload) },
     { name: "PDF/DOCX Extraction", state: (pipelineActive && scanState === "Completed") ? "Processing" : toStage("extract_documents"), detail: extractionDetail },
     { name: "OCR Fallback", state: toStage("ocr"), detail: statuses.ocr === "skipped" ? "Not needed for selectable-text documents" : undefined },
     { name: "Audio Transcription", state: toStage("transcribe_audio"), detail: statuses.transcribe_audio === "skipped" ? "No audio supplied" : undefined },

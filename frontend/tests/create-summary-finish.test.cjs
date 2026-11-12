@@ -1,5 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const {
   assertPersistedDraft, createFinishRunner, finishSummary, processingTimeline,
 } = require("../src/app/lib/create-summary-finish.js");
@@ -107,4 +109,91 @@ test("pipeline timeline uses backend stage results and labels mock output clearl
   assert.match(timeline.find((stage) => stage.name === "AI Provider").detail, /not real AI output/);
   assert.equal(timeline.find((stage) => stage.name === "Doctor Review").state, "Waiting");
   assert.equal(timeline.find((stage) => stage.name === "PDF Generation").state, "Blocked");
+});
+
+test("security scan maps a rejected scan job to Failed with a rejection message", () => {
+  const rejected = processingTimeline([{ status: "quarantined", scan_job_status: "rejected", scan_error_code: "malware_detected" }], "idle", null);
+  const stage = rejected.find((stage) => stage.name === "Security Scan");
+  assert.equal(stage.state, "Failed");
+  assert.match(stage.detail, /malware_detected/);
+});
+
+test("security scan maps a rejected scan job without an error code to a meaningful rejection message", () => {
+  const rejected = processingTimeline([{ status: "quarantined", scan_job_status: "rejected" }], "idle", null);
+  const stage = rejected.find((stage) => stage.name === "Security Scan");
+  assert.equal(stage.state, "Failed");
+  assert.match(stage.detail, /security validation/);
+});
+
+test("security scan maps a failed scan job to Failed with the error detail", () => {
+  const failed = processingTimeline([{ status: "quarantined", scan_job_status: "failed", scan_error_code: "scanner_unavailable" }], "idle", null);
+  const stage = failed.find((stage) => stage.name === "Security Scan");
+  assert.equal(stage.state, "Failed");
+  assert.match(stage.detail, /scanner_unavailable/);
+});
+
+test("security scan maps queued and running scan jobs to Waiting and Processing", () => {
+  const queued = processingTimeline([{ status: "quarantined", scan_job_status: "queued" }], "idle", null);
+  assert.equal(queued.find((stage) => stage.name === "Security Scan").state, "Waiting");
+  const running = processingTimeline([{ status: "quarantined", scan_job_status: "running" }], "idle", null);
+  assert.equal(running.find((stage) => stage.name === "Security Scan").state, "Processing");
+});
+
+test("security scan maps clean scan jobs to Completed", () => {
+  const clean = processingTimeline([{ status: "clean", scan_job_status: "clean" }], "idle", null);
+  assert.equal(clean.find((stage) => stage.name === "Security Scan").state, "Completed");
+  const allClean = processingTimeline([
+    { status: "clean", scan_job_status: "clean" },
+    { status: "clean", scan_job_status: "clean" },
+  ], "idle", null);
+  assert.equal(allClean.find((stage) => stage.name === "Security Scan").state, "Completed");
+});
+
+test("security scan treats missing or null scan job status as Waiting safely", () => {
+  const missing = processingTimeline([{ status: "quarantined" }], "idle", null);
+  assert.equal(missing.find((stage) => stage.name === "Security Scan").state, "Waiting");
+  const nullStatus = processingTimeline([{ status: "quarantined", scan_job_status: null }], "idle", null);
+  assert.equal(nullStatus.find((stage) => stage.name === "Security Scan").state, "Waiting");
+});
+
+test("security scan aggregates multiple uploads so a failure takes precedence over completion", () => {
+  const mixed = processingTimeline([
+    { status: "clean", scan_job_status: "clean" },
+    { status: "quarantined", scan_job_status: "failed", scan_error_code: "scanner_unavailable" },
+  ], "idle", null);
+  const stage = mixed.find((stage) => stage.name === "Security Scan");
+  assert.equal(stage.state, "Failed");
+  assert.match(stage.detail, /scanner_unavailable/);
+});
+
+test("pipeline response represents every PipelineResponse field end to end", () => {
+  const fullResponse = {
+    encounter_id: encounterId,
+    status: "success",
+    draft: { status: "draft", requires_clinician_review: true, sections: { admission: { text: "Admitted", source_references: [], missing_information: [], conflicts: [] } } },
+    validation_issues: [{ severity: "warning", field: "dosage", description: "Verify dosage", source_references: ["p1.pdf"], section: "medications" }],
+    validation_can_proceed_to_review: true,
+    warnings: ["Review recommended"],
+    errors: [],
+    stage_statuses: { extract_documents: "success", generate_provider: "success", generate: "success", validate: "success" },
+    provider_modes: { generation: "mock" },
+  };
+  assert.doesNotThrow(() => assertPersistedDraft(fullResponse, encounterId));
+  const timeline = processingTimeline([{ status: "clean", scan_job_status: "clean" }], "completed", fullResponse);
+  assert.equal(timeline.find((stage) => stage.name === "AI Provider").state, "Completed");
+  assert.equal(timeline.find((stage) => stage.name === "Doctor Review").state, "Waiting");
+});
+
+test("runAiProcessing handles HTTP 409 without clearing state or auto-retrying", () => {
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+  assert.match(page, /This summary has already been approved and cannot be regenerated\./);
+  assert.match(page, /err\.status === 409/);
+  const catchStart = page.indexOf("if (err.status === 409) {");
+  const catchEnd = page.indexOf("} finally {", catchStart);
+  const catchBlock = page.slice(catchStart, catchEnd);
+  assert.ok(catchStart >= 0 && catchEnd > catchStart, "runAiProcessing catch block should be present");
+  assert.doesNotMatch(catchBlock, /runAiProcessing/, "no automatic retry of AI processing on 409");
+  assert.doesNotMatch(catchBlock, /setEncounter/, "encounter state is preserved on 409");
+  assert.doesNotMatch(catchBlock, /setDraftDetails/, "draft data is preserved on 409");
+  assert.doesNotMatch(catchBlock, /setAiResponse\(/, "ai response is not cleared beyond existing behaviour on 409");
 });

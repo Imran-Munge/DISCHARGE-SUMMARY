@@ -38,7 +38,7 @@ type StoredUpload = {
   content_type: string;
   expected_bytes: number;
   status: "pending_upload" | "quarantined" | "clean" | "rejected";
-  scan_job_status?: "queued" | "running" | "completed" | "failed" | null;
+  scan_job_status?: "queued" | "running" | "clean" | "rejected" | "failed" | null;
   scan_error_code?: string | null;
   created_at: string;
 };
@@ -56,7 +56,7 @@ type QueuedFile = {
 };
 
 type ValidationIssue = {
-  severity: string;
+  severity: "info" | "warning" | "error" | "critical";
   field: string;
   description: string;
   source_references: string[];
@@ -64,7 +64,6 @@ type ValidationIssue = {
 };
 
 type DraftSection = {
-  section_key: string;
   text: string;
   source_references: string[];
   missing_information: string[];
@@ -72,15 +71,38 @@ type DraftSection = {
 };
 
 type AiSummaryResponse = {
-  status?: string;
-  stage_statuses?: Record<string, string>;
-  warnings?: string[];
-  errors?: string[];
-  draft?: {
-    status?: string;
-    requires_clinician_review?: boolean;
-    sections?: Record<string, { text?: string }>;
-  };
+  encounter_id: string;
+  status: "success" | "partial" | "empty" | "error";
+  draft: {
+    status: "draft";
+    sections: Record<string, DraftSection>;
+    requires_clinician_review: true;
+  } | null;
+  validation_issues: ValidationIssue[];
+  validation_can_proceed_to_review: boolean;
+  warnings: string[];
+  errors: string[];
+  stage_statuses: Record<string, string>;
+  provider_modes: Record<string, string>;
+};
+
+type PipelineStatus = {
+  encounter_id: string;
+  overall_status: "success" | "partial" | "empty" | "error" | "queued" | "running" | "not_started";
+  job_status: "queued" | "running" | "completed" | "failed" | "cancelled" | null;
+  stage_statuses: Record<string, string>;
+  provider_modes: Record<string, string>;
+  validation_issues: ValidationIssue[];
+  validation_can_proceed_to_review: boolean;
+  warnings: string[];
+  errors: string[];
+  draft_exists: boolean;
+  draft_version_id: string | null;
+  draft_version_number: number | null;
+  draft_status: "draft" | "in_review" | "approved" | "superseded" | null;
+  can_proceed_to_doctor_review: boolean;
+  doctor_review_completed: boolean;
+  pdf_eligible: boolean;
 };
 
 type DraftDetails = {
@@ -157,7 +179,11 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     window.dispatchEvent(new Event("summary-auth-required"));
     throw new Error("Your session has expired. Sign in again to continue.");
   }
-  if (!response.ok) throw new Error(await errorMessage(response, "The request could not be completed."));
+  if (!response.ok) {
+    const err = new Error(await errorMessage(response, "The request could not be completed."));
+    (err as Error & { status?: number }).status = response.status;
+    throw err;
+  }
   return response.json() as Promise<T>;
 }
 
@@ -175,7 +201,11 @@ async function requestNoContent(path: string, init?: RequestInit): Promise<void>
     window.dispatchEvent(new Event("summary-auth-required"));
     throw new Error("Your session has expired. Sign in again to continue.");
   }
-  if (!response.ok) throw new Error(await errorMessage(response, "The request could not be completed."));
+  if (!response.ok) {
+    const err = new Error(await errorMessage(response, "The request could not be completed."));
+    (err as Error & { status?: number }).status = response.status;
+    throw err;
+  }
 }
 
 function checksumBase64(file: File): Promise<string> {
@@ -234,8 +264,11 @@ function CreateSummaryPageInner() {
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [finishState, setFinishState] = useState<"idle" | "saving" | "starting" | "processing" | "completed" | "failed" | "review">("idle");
   const [aiResponse, setAiResponse] = useState<AiSummaryResponse | null>(null);
+  const [pipelineStatus, setPipelineStatus] = useState<PipelineStatus | null>(null);
+  const [pipelineLoading, setPipelineLoading] = useState(false);
   const [finishError, setFinishError] = useState("");
   const finishRunnerRef = useRef(createFinishRunner());
+  const pipelineRequestRef = useRef(0);
 
   function openConfirmRemoveAudio(id: string, type: "queued" | "uploaded") {
     if (busy) return;
@@ -294,6 +327,47 @@ function CreateSummaryPageInner() {
       }
     } catch (error) {
       console.error('Failed to load draft details:', error);
+    }
+  }
+
+  async function loadPipelineStatus(encounterId: string) {
+    const requestId = ++pipelineRequestRef.current;
+    setPipelineLoading(true);
+    try {
+      const data = await requestJson<PipelineStatus>(`/v1/encounters/${encounterId}/pipeline-status`);
+      // Stale response protection: ignore responses from superseded requests.
+      if (requestId !== pipelineRequestRef.current) return;
+      setPipelineStatus(data);
+      if (data.job_status === "completed" || data.draft_exists) {
+        // Persisted draft exists: restore draft availability without re-processing.
+        if (!aiResponse) {
+          setFinishState("completed");
+          void loadDraftDetails();
+        }
+      } else if (data.job_status === "queued" || data.job_status === "running") {
+        setFinishState("processing");
+      } else if (data.job_status === "failed" || data.overall_status === "error") {
+        setFinishState("failed");
+        setFinishError(data.errors.length > 0 ? data.errors.join(" ") : "AI processing failed.");
+      } else if (data.overall_status === "partial") {
+        setFinishState("failed");
+        setFinishError(data.errors.length > 0 ? data.errors.join(" ") : "AI processing completed with warnings. Review the draft before proceeding.");
+      }
+    } catch (error) {
+      // Stale response protection: ignore errors from superseded requests.
+      if (requestId !== pipelineRequestRef.current) return;
+      const err = error as Error & { status?: number };
+      if (err.status === 404) {
+        // No pipeline activity yet for this encounter; not an error.
+        setPipelineStatus(null);
+      } else if (err.status !== 401) {
+        console.error("Failed to load pipeline status:", error);
+      }
+    } finally {
+      // Stale response protection: only clear loading for the latest request.
+      if (requestId === pipelineRequestRef.current) {
+        setPipelineLoading(false);
+      }
     }
   }
 
@@ -436,6 +510,7 @@ useEffect(() => {
         void requestJson<StoredUpload[]>(`/v1/tenants/${requestedDraft.tenant_id}/uploads?encounter_id=${encodeURIComponent(requestedDraft.id)}`)
           .then(setStoredUploads)
           .catch(() => setStoredUploads([]));
+        void loadPipelineStatus(requestedDraft.id);
       }
       const requestedId = new URLSearchParams(window.location.search).get("patient_id");
       setPatientId(patientRows.some((patient) => patient.id === requestedId)
@@ -823,6 +898,14 @@ async function saveNotesAndReview() {
 
 async function runAiProcessing() {
   if (!encounter || busy || finishState === "processing") return;
+  if (pipelineStatus?.draft_exists && pipelineStatus.job_status === "completed") {
+    // A draft already exists from a previous run; restore instead of reprocessing.
+    setFinishError("");
+    setFinishState("completed");
+    await loadDraftDetails();
+    showSuccessToast("Existing draft restored. A clinician must review it before approval.");
+    return;
+  }
   setBusy(true);
   setFinishError("");
   setAiResponse(null);
@@ -863,8 +946,14 @@ async function runAiProcessing() {
       showSuccessToast("AI draft generated. A clinician must review it before approval.");
     }
   } catch (error) {
-    setFinishState("failed");
-    setFinishError(error instanceof Error ? error.message : "AI processing could not be completed.");
+    const err = (error instanceof Error ? error : new Error(String(error))) as Error & { status?: number };
+    if (err.status === 409) {
+      setFinishState("failed");
+      setFinishError("This summary has already been approved and cannot be regenerated.");
+    } else {
+      setFinishState("failed");
+      setFinishError(err.message || "AI processing could not be completed.");
+    }
   } finally {
     setBusy(false);
   }
