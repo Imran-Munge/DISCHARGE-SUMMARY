@@ -484,7 +484,7 @@ def test_gemini_normalization_successful():
 
     assert result.status == "partial"
     assert result.provider == "gemini"
-    assert result.model == "gemini-3.5-flash"
+    assert result.model == "gemini-3.6-flash"
     assert result.data.encounter_id == context.encounter_id
     assert result.data.patient_demographics.date_of_birth.status == "present"
     assert result.data.patient_demographics.date_of_birth.selected_value == "01/15/1980"
@@ -587,7 +587,7 @@ def test_gemini_generation_successful():
         result = provider.generate(norm_result)
 
     assert result.provider == "gemini"
-    assert result.model == "gemini-3.5-flash"
+    assert result.model == "gemini-3.6-flash"
     assert result.draft.status == "draft"
     assert result.draft.requires_clinician_review is True
     assert "patient_and_encounter_details" in result.draft.sections
@@ -910,3 +910,365 @@ def test_mixed_providers_independent() -> None:
     from app.services.ai.generation_service import GenerationService
 
     assert isinstance(generation_service, GenerationService)
+
+
+# ---------------------------------------------------------------------------
+# Opt-in real Gemini connectivity tests
+# ---------------------------------------------------------------------------
+
+_REAL_GEMINI_SKIP_REASON = "Set AI_ENABLE_REAL_PROVIDERS=True and AI_GOOGLE_API_KEY to run real Gemini connectivity tests"
+
+
+def _real_gemini_enabled() -> bool:
+    """Return True only when real Gemini connectivity testing is explicitly opted in."""
+    return bool(
+        settings.AI_ENABLE_REAL_PROVIDERS
+        and settings.AI_GOOGLE_API_KEY
+        and settings.AI_GENERATION_PROVIDER == "gemini"
+        and settings.AI_NORMALIZATION_PROVIDER == "gemini"
+    )
+
+
+@pytest.mark.real_gemini
+@pytest.mark.skipif(not _real_gemini_enabled(), reason=_REAL_GEMINI_SKIP_REASON)
+def test_real_gemini_connectivity_returns_actual_response() -> None:
+    """Make one minimal real Gemini API request and verify an actual response.
+
+    This test is opt-in: it only runs when AI_ENABLE_REAL_PROVIDERS=True,
+    AI_GOOGLE_API_KEY is set, and both providers are configured as gemini.
+    It never runs in normal CI without explicit opt-in.
+    """
+    import time
+
+    from app.services.ai.providers_real import GeminiGenerationProvider
+
+    provider = GeminiGenerationProvider()
+    assert provider._provider_name == "gemini"
+
+    start = time.time()
+    from google import genai
+
+    client = genai.Client(api_key=settings.AI_GOOGLE_API_KEY)
+    response = client.models.generate_content(
+        model=settings.AI_GEMINI_MODEL,
+        contents=[
+            {"role": "user", "parts": [{"text": "Say hello in exactly one word."}]},
+        ],
+    )
+    latency_ms = int((time.time() - start) * 1000)
+
+    text = response.text or ""
+    assert text.strip(), "Gemini returned empty response text"
+    assert latency_ms > 0, "Expected positive latency for real API call"
+
+
+@pytest.mark.real_gemini
+@pytest.mark.skipif(not _real_gemini_enabled(), reason=_REAL_GEMINI_SKIP_REASON)
+def test_real_gemini_provider_returns_gemini_not_mock() -> None:
+    """Verify the resolved generation provider is Gemini, not mock."""
+    from app.services.ai.dependencies import get_generation_service
+
+    svc = get_generation_service()
+    from app.services.ai.providers_real import GeminiGenerationProvider
+    from app.services.ai.generation_service import GenerationService
+
+    assert isinstance(svc, GeminiGenerationProvider)
+    assert not isinstance(svc, GenerationService)
+
+
+# ---------------------------------------------------------------------------
+# Provider error handling and configuration validation tests
+# ---------------------------------------------------------------------------
+
+
+def test_gemini_model_is_configurable_not_hardcoded() -> None:
+    """Verify the model name comes from settings, not a hardcoded string."""
+    assert settings.AI_GEMINI_MODEL == "gemini-3.6-flash"
+    assert "gemini-3.5-flash" not in settings.AI_GEMINI_MODEL
+
+
+def test_gemini_normalization_uses_configured_model() -> None:
+    """GeminiNormalizationProvider must use settings.AI_GEMINI_MODEL."""
+    import inspect
+
+    from app.services.ai.providers_real import GeminiNormalizationProvider
+
+    source = inspect.getsource(GeminiNormalizationProvider.normalize)
+    assert "settings.AI_GEMINI_MODEL" in source or "model=settings" in source
+    assert '"gemini-3.5-flash"' not in source
+
+
+def test_gemini_generation_uses_configured_model() -> None:
+    """GeminiGenerationProvider must use settings.AI_GEMINI_MODEL."""
+    import inspect
+
+    from app.services.ai.providers_real import GeminiGenerationProvider
+
+    source = inspect.getsource(GeminiGenerationProvider.generate)
+    assert "settings.AI_GEMINI_MODEL" in source or "model=settings" in source
+    assert '"gemini-3.5-flash"' not in source
+
+
+def test_real_provider_missing_key_raises_instead_of_mock_fallback() -> None:
+    """Real provider mode with missing credentials must raise, not fall back to mock."""
+    original_env = {
+        "AI_ENABLE_REAL_PROVIDERS": settings.AI_ENABLE_REAL_PROVIDERS,
+        "AI_GENERATION_PROVIDER": settings.AI_GENERATION_PROVIDER,
+        "AI_GOOGLE_API_KEY": settings.AI_GOOGLE_API_KEY,
+    }
+    try:
+        setattr(settings, "AI_ENABLE_REAL_PROVIDERS", True)
+        setattr(settings, "AI_GENERATION_PROVIDER", "gemini")
+        setattr(settings, "AI_GOOGLE_API_KEY", "")
+        try:
+            get_generation_service()
+            assert False, "Expected ValueError for missing API key in real provider mode"
+        except ValueError as exc:
+            assert "API key" in str(exc)
+            assert "AI_GOOGLE_API_KEY" not in str(exc)
+    finally:
+        for key, value in original_env.items():
+            setattr(settings, key, value)
+
+
+# ---------------------------------------------------------------------------
+# Error category and provider error handling tests
+# ---------------------------------------------------------------------------
+
+
+def test_error_category_quota_exhausted() -> None:
+    """_error_category must classify 429 RESOURCE_EXHAUSTED as quota exhausted."""
+    from app.services.ai.providers_real import _error_category
+
+    category = _error_category(429, "You exceeded your current quota")
+    assert category == "quota exhausted"
+
+    category = _error_category(None, "RESOURCE_EXHAUSTED. quota exceeded")
+    assert category == "quota exhausted"
+
+
+def test_error_category_auth_failure() -> None:
+    """_error_category must classify 401/403 as authentication or permissions."""
+    from app.services.ai.providers_real import _error_category
+
+    category = _error_category(401, "API key not valid")
+    assert category == "authentication or permissions"
+
+    category = _error_category(403, "insufficient permissions")
+    assert category == "authentication or permissions"
+
+
+def test_error_category_model_not_found() -> None:
+    """_error_category must classify 404 as model not found or unavailable."""
+    from app.services.ai.providers_real import _error_category
+
+    category = _error_category(404, "model not found")
+    assert category == "model not found or unavailable"
+
+    category = _error_category(None, "invalid model name")
+    assert category == "model not found or unavailable"
+
+
+def test_error_category_timeout() -> None:
+    """_error_category must classify timeouts as provider timeout."""
+    from app.services.ai.providers_real import _error_category
+
+    category = _error_category(408, "request timeout")
+    assert category == "provider timeout"
+
+    category = _error_category(504, "gateway timeout")
+    assert category == "provider timeout"
+
+    category = _error_category(None, "deadline exceeded")
+    assert category == "provider timeout"
+
+
+def test_error_category_server_error() -> None:
+    """_error_category must classify 5xx as provider server error."""
+    from app.services.ai.providers_real import _error_category
+
+    category = _error_category(500, "internal server error")
+    assert category == "provider server error"
+
+    category = _error_category(503, "service unavailable")
+    assert category == "provider server error"
+
+
+def test_error_category_client_error() -> None:
+    """_error_category must classify other 4xx as client error."""
+    from app.services.ai.providers_real import _error_category
+
+    category = _error_category(400, "bad request")
+    assert category == "client error"
+
+
+def test_error_category_network() -> None:
+    """_error_category must classify network errors as network/connectivity."""
+    from app.services.ai.providers_real import _error_category
+
+    category = _error_category(None, "network connection failed")
+    assert category == "network/connectivity"
+
+    category = _error_category(None, "DNS resolution failed")
+    assert category == "network/connectivity"
+
+
+def test_error_category_unknown() -> None:
+    """_error_category must return 'provider error' for unrecognized errors."""
+    from app.services.ai.providers_real import _error_category
+
+    category = _error_category(None, "something went wrong")
+    assert category == "provider error"
+
+
+def test_gemini_normalization_quota_error_preserved() -> None:
+    """GeminiNormalizationProvider must preserve 429 quota error in result."""
+    from unittest.mock import patch
+
+    from app.services.ai.contracts import EncounterContext
+    from app.services.ai.providers_real import GeminiNormalizationProvider
+    from google.genai.errors import ClientError as GenaiClientError
+
+    context = EncounterContext(
+        tenant_id="00000000-0000-0000-0000-000000000001",
+        encounter_id="00000000-0000-0000-0000-000000000002",
+        patient_id="00000000-0000-0000-0000-000000000003",
+        encounter_number="ENC-2026-001",
+        template_type="standard",
+        clinical_notes=None,
+        artifacts=[],
+        transcripts=[],
+        transcript_sources={},
+        document_page_sources={},
+        document_evidence_sources={},
+        warnings=[],
+    )
+
+    provider = GeminiNormalizationProvider.__new__(GeminiNormalizationProvider)
+    provider._provider_name = "gemini"
+    from unittest.mock import MagicMock
+    provider._client = MagicMock()
+
+    exc = GenaiClientError(
+        code=429,
+        response_json={"error": {"code": 429, "message": "You exceeded your current quota"}},
+    )
+    provider._client.models.generate_content.side_effect = exc
+    result = provider.normalize(context)
+
+    assert result.status == "error"
+    assert result.errors
+    assert "quota exhausted" in result.errors[0].lower()
+    # API key and raw status code must not appear in the error message
+    assert "AI_GOOGLE_API_KEY" not in str(result.errors)
+    assert "429" not in result.errors[0]
+
+
+def test_gemini_normalization_auth_error_preserved() -> None:
+    """GeminiNormalizationProvider must preserve 401 auth error in result."""
+    from unittest.mock import patch
+
+    from app.services.ai.contracts import EncounterContext
+    from app.services.ai.providers_real import ClientError, GeminiNormalizationProvider
+    from google.genai.errors import ClientError as GenaiClientError
+
+    context = EncounterContext(
+        tenant_id="00000000-0000-0000-0000-000000000001",
+        encounter_id="00000000-0000-0000-0000-000000000002",
+        patient_id="00000000-0000-0000-0000-000000000003",
+        encounter_number="ENC-2026-001",
+        template_type="standard",
+        clinical_notes=None,
+        artifacts=[],
+        transcripts=[],
+        transcript_sources={},
+        document_page_sources={},
+        document_evidence_sources={},
+        warnings=[],
+    )
+
+    provider = GeminiNormalizationProvider.__new__(GeminiNormalizationProvider)
+    provider._provider_name = "gemini"
+    from unittest.mock import MagicMock
+    provider._client = MagicMock()
+
+    exc = GenaiClientError(
+        code=401,
+        response_json={"error": {"code": 401, "message": "Request had invalid authentication credentials"}},
+    )
+    provider._client.models.generate_content.side_effect = exc
+    result = provider.normalize(context)
+
+    assert result.status == "error"
+    assert result.errors
+    assert "authentication or permissions" in result.errors[0].lower()
+
+
+def test_gemini_normalization_unexpected_error() -> None:
+    """GeminiNormalizationProvider must handle unexpected exceptions gracefully."""
+    from unittest.mock import patch
+
+    from app.services.ai.contracts import EncounterContext
+    from app.services.ai.providers_real import GeminiNormalizationProvider
+
+    context = EncounterContext(
+        tenant_id="00000000-0000-0000-0000-000000000001",
+        encounter_id="00000000-0000-0000-0000-000000000002",
+        patient_id="00000000-0000-0000-0000-000000000003",
+        encounter_number="ENC-2026-001",
+        template_type="standard",
+        clinical_notes=None,
+        artifacts=[],
+        transcripts=[],
+        transcript_sources={},
+        document_page_sources={},
+        document_evidence_sources={},
+        warnings=[],
+    )
+
+    provider = GeminiNormalizationProvider.__new__(GeminiNormalizationProvider)
+    provider._provider_name = "gemini"
+    from unittest.mock import MagicMock
+    provider._client = MagicMock()
+
+    provider._client.models.generate_content.side_effect = RuntimeError("boom")
+    result = provider.normalize(context)
+
+    assert result.status == "error"
+    assert result.errors
+    assert "unexpected error" in result.errors[0].lower()
+
+
+def test_is_permanent_failure_provider_errors() -> None:
+    """_is_permanent_failure must return True for provider errors (quota, auth, model)."""
+    from app.services.ai.pipeline import PipelineResult, _is_permanent_failure
+
+    # Quota exhausted
+    result = PipelineResult(encounter_id="00000000-0000-0000-0000-000000000001")
+    result.status = "error"
+    result.errors = ["Gemini clinical normalization failed: quota exhausted (You exceeded your current quota)"]
+    assert _is_permanent_failure(result) is True
+
+    # Authentication failure
+    result = PipelineResult(encounter_id="00000000-0000-0000-0000-000000000001")
+    result.status = "error"
+    result.errors = ["Gemini clinical normalization failed: authentication or permissions (invalid API key)"]
+    assert _is_permanent_failure(result) is True
+
+    # Model not found
+    result = PipelineResult(encounter_id="00000000-0000-0000-0000-000000000001")
+    result.status = "error"
+    result.errors = ["Gemini summary generation failed: model not found or unavailable (model not found)"]
+    assert _is_permanent_failure(result) is True
+
+    # Non-permanent error (no provider keywords)
+    result = PipelineResult(encounter_id="00000000-0000-0000-0000-000000000001")
+    result.status = "error"
+    result.errors = ["Document extraction failed: storage read unavailable"]
+    assert _is_permanent_failure(result) is False
+
+    # No errors at all
+    result = PipelineResult(encounter_id="00000000-0000-0000-0000-000000000001")
+    result.status = "error"
+    result.errors = []
+    assert _is_permanent_failure(result) is False

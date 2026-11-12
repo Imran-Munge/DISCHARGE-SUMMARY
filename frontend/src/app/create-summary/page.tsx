@@ -8,6 +8,7 @@ import { WorkspaceHeader } from "../lib/WorkspaceHeader";
 import { ToastProvider, useToast } from "../lib/Toast";
 import { createPdfPreview, ensureDocumentCanBeReplaced, removeDocumentSelection, replaceDocumentSelection, revokeDocumentPreview, uploadDocumentFile } from "../lib/document-upload-flow";
 import { createFinishRunner, processingTimeline } from "../lib/create-summary-finish";
+import { authApi } from "../lib/auth-api";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
@@ -119,7 +120,6 @@ type DraftDetails = {
 const DOCUMENT_TYPES: Record<string, string> = {
   pdf: "application/pdf",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 };
 const AUDIO_TYPES: Record<string, string> = {
   mp3: "audio/mpeg",
@@ -267,6 +267,7 @@ function CreateSummaryPageInner() {
   const [pipelineStatus, setPipelineStatus] = useState<PipelineStatus | null>(null);
   const [pipelineLoading, setPipelineLoading] = useState(false);
   const [finishError, setFinishError] = useState("");
+  const [currentUser, setCurrentUser] = useState<{ memberships: { tenant_id: string; tenant_name: string; role: string }[] } | null>(null);
   const finishRunnerRef = useRef(createFinishRunner());
   const pipelineRequestRef = useRef(0);
 
@@ -474,6 +475,7 @@ const audioUploads = storedUploads.filter((upload) => upload.content_type.starts
 const acceptedDocumentCount = documents.filter((upload) => upload.status === "quarantined" || upload.status === "clean").length;
 const documentQueue = queuedFiles.filter((item) => item.kind === "document");
 const audioQueue = queuedFiles.filter((item) => item.kind === "audio");
+const isDoctor = currentUser?.memberships.some((m) => m.role === "doctor") ?? false;
 
 useEffect(() => { queuedFilesRef.current = queuedFiles; }, [queuedFiles]);
 useEffect(() => () => queuedFilesRef.current.forEach((item) => {
@@ -485,6 +487,20 @@ useEffect(() => {
   window.addEventListener("summary-auth-required", redirectToLogin);
   return () => window.removeEventListener("summary-auth-required", redirectToLogin);
 }, [router]);
+
+useEffect(() => {
+  let cancelled = false;
+  async function loadCurrentUser() {
+    try {
+      const user = await authApi.me();
+      if (!cancelled) setCurrentUser(user);
+    } catch {
+      // Non-fatal: role-based gating will simply hide doctor actions.
+    }
+  }
+  void loadCurrentUser();
+  return () => { cancelled = true; };
+}, []);
 
 useEffect(() => {
   let cancelled = false;
@@ -525,6 +541,31 @@ useEffect(() => {
   void loadInitialData();
   return () => { cancelled = true; };
 }, []);
+
+useEffect(() => {
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let cancelled = false;
+
+  async function pollPipeline() {
+    if (encounter && finishState === "processing") {
+      await loadPipelineStatus(encounter.id);
+    }
+    if (!cancelled && finishState === "processing") {
+      pollTimer = setInterval(() => {
+        if (!cancelled && finishState === "processing") {
+          void loadPipelineStatus(encounter!.id);
+        }
+      }, 3000);
+    }
+  }
+
+  void pollPipeline();
+
+  return () => {
+    cancelled = true;
+    if (pollTimer) clearInterval(pollTimer);
+  };
+}, [encounter, finishState]);
 
 async function loadEncounterUploads(current: Encounter): Promise<StoredUpload[]> {
   const rows = await requestJson<StoredUpload[]>(
@@ -967,6 +1008,7 @@ async function markComplete() {
     setEncounter(updated);
     setFinishState("review");
     showSuccessToast("Summary sent for clinician review.");
+    void router.push(`/review/${encounter.id}`);
   } catch (error) {
     showErrorToast(error instanceof Error ? error.message : "The summary could not be sent for review.");
   } finally {
@@ -1136,7 +1178,7 @@ return (
             </header>
             <div className="summary-panel-body">
               <div className={`summary-upload-zone ${documentQueue.length ? "has-selection" : ""}`} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
-                <input ref={fileInputRef} type="file" disabled={busy} accept=".pdf,.docx,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => { addFiles(event.target.files, "document"); event.target.value = ""; }} />
+                <input ref={fileInputRef} type="file" disabled={busy} accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(event) => { addFiles(event.target.files, "document"); event.target.value = ""; }} />
                 {documentQueue.length === 0 ? (
                   <div className="summary-upload-empty-state">
                     <span className="summary-upload-icon"><Icon name="upload" size={22} /></span>
@@ -1171,7 +1213,7 @@ return (
                     );
                   })
                 )}
-                <input ref={replaceInputRef} className="visually-hidden" type="file" disabled={busy} accept=".pdf,.docx,.xlsx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => { replaceQueued(documentQueue[0]?.id || "", event.target.files?.[0]); event.target.value = ""; }} />
+                <input ref={replaceInputRef} className="visually-hidden" type="file" disabled={busy} accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(event) => { replaceQueued(documentQueue[0]?.id || "", event.target.files?.[0]); event.target.value = ""; }} />
               </div>
               {documentQueue.some((item) => item.state !== "uploaded") && (
                 <button className="primary-button summary-upload-button" type="button" onClick={() => void uploadQueued("document")} disabled={busy || documentQueue.some((item) => item.state === "uploading")}>
@@ -1439,6 +1481,7 @@ return (
                       const isProcessing = stage.state === "Processing" || stage.state === "Running";
                       const isFailed = stage.state === "Failed";
                       const isBlocked = stage.state === "Blocked";
+                      const isSkipped = stage.state === "Skipped";
                       const isWaiting = stage.state === "Waiting";
                       const num = String(idx + 1).padStart(2, "0");
 
@@ -1448,7 +1491,7 @@ return (
                           <div className="step-content">
                             <div className="step-row">
                               <span className="step-name">{stage.name}</span>
-                              <span className={`step-status ${isCompleted ? "complete" : isProcessing ? "processing" : isFailed ? "failed" : isBlocked ? "blocked" : "waiting"}`}>
+                              <span className={`step-status ${isCompleted ? "complete" : isProcessing ? "processing" : isFailed ? "failed" : isBlocked ? "blocked" : isSkipped ? "skipped" : "waiting"}`}>
                                 {isCompleted && "✓ "}
                                 {stage.state}
                               </span>
@@ -1475,7 +1518,8 @@ return (
                   {Boolean(aiResponse?.errors?.length) && <div className="intake-feedback intake-feedback-error">{aiResponse?.errors?.join(" ")}</div>}
                   <div className="create-actions">
                     <button className="secondary-button" type="button" onClick={() => void saveDraft()} disabled={busy}>Save as Draft</button>
-                    {finishState === "completed" && <button className="primary-button" type="button" onClick={() => void markComplete()} disabled={busy || !aiResponse?.draft}>Mark Complete · Send for review</button>}
+                    {finishState === "completed" && isDoctor && <button className="primary-button" type="button" onClick={() => void markComplete()} disabled={busy || !aiResponse?.draft}>Mark Complete · Send for review</button>}
+                    {finishState === "completed" && !isDoctor && <button className="primary-button" type="button" disabled>{"Doctor review required · contact an authorized clinician"}</button>}
                     {draftDetails?.summary_status === "approved" && <button className="primary-button" type="button" onClick={() => void generatePDF()} disabled={busy || pdfStatus === "generating"}>{pdfStatus === "generating" ? "Generating PDF…" : "Generate PDF"}</button>}
                     {pdfStatus === "ready" && <button className="secondary-button" type="button" onClick={() => void downloadPDF()} disabled={!pdfUrl}>Download PDF</button>}
                   </div>

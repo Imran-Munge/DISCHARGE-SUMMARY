@@ -753,18 +753,36 @@ class PipelineOrchestrator:
 
 
 def _is_permanent_failure(result: PipelineResult) -> bool:
-    """Determine if a pipeline error is a permanent clinical validation failure.
+    """Determine if a pipeline error is a permanent failure.
 
-    Permanent failures (critical validation issues) are not automatically
-    retried. Recoverable infrastructure failures (storage, transcription,
-    extraction) may be retried within the configured limit.
+    Permanent failures are not automatically retried. Recoverable
+    infrastructure failures (storage, transcription, extraction) may be
+    retried within the configured limit.
+
+    Provider errors (quota exhausted, authentication/permissions, model
+    not found) are permanent until the underlying condition changes and
+    should not be retried automatically.
     """
     validation_result = result.validation_result
-    if validation_result is None:
-        return False
-    # Validation statuses "critical" and "errors" indicate permanent
-    # clinical validation failures that should not be retried.
-    return validation_result.status in ("critical", "errors")
+    if validation_result is not None:
+        # Validation statuses "critical" and "errors" indicate permanent
+        # clinical validation failures that should not be retried.
+        if validation_result.status in ("critical", "errors"):
+            return True
+
+    # Provider errors in the pipeline errors list are permanent until the
+    # underlying condition (quota, credentials, model availability) changes.
+    permanent_keywords = (
+        "quota exhausted",
+        "authentication or permissions",
+        "model not found or unavailable",
+    )
+    for error in result.errors:
+        error_lower = error.lower()
+        if any(keyword in error_lower for keyword in permanent_keywords):
+            return True
+
+    return False
 
 
 PipelineResult.model_rebuild()

@@ -8,6 +8,7 @@ import { useParams, useRouter } from "next/navigation";
 import { Icon } from "../../lib/Icon";
 import { WorkspaceHeader } from "../../lib/WorkspaceHeader";
 import { ToastProvider, useToast } from "../../lib/Toast";
+import { authApi } from "../../lib/auth-api";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
@@ -38,6 +39,8 @@ type DraftDetails = {
   requires_clinician_review: boolean;
 };
 
+type CurrentUserMembership = { tenant_id: string; tenant_name: string; role: string };
+
 function ReviewPageInner() {
   const router = useRouter();
   const { addToast } = useToast();
@@ -51,15 +54,32 @@ function ReviewPageInner() {
   const [editSectionKey, setEditSectionKey] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [confirmDecision, setConfirmDecision] = useState<"approve" | "reject" | "request_changes" | null>(null);
+  const [currentUser, setCurrentUser] = useState<{ memberships: CurrentUserMembership[] } | null>(null);
 
   const showSuccessToast = useCallback((message: string) => addToast(message, "success"), [addToast]);
   const showErrorToast = useCallback((message: string) => addToast(message, "error"), [addToast]);
+
+  const isDoctor = currentUser?.memberships.some((m) => m.role === "doctor") ?? false;
 
   useEffect(() => {
     const redirectToLogin = () => router.push("/login");
     window.addEventListener("summary-auth-required", redirectToLogin);
     return () => window.removeEventListener("summary-auth-required", redirectToLogin);
   }, [router]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadCurrentUser() {
+      try {
+        const user = await authApi.me();
+        if (!cancelled) setCurrentUser(user);
+      } catch {
+        // Non-fatal: role-based gating will simply hide doctor actions.
+      }
+    }
+    void loadCurrentUser();
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -381,7 +401,7 @@ function ReviewPageInner() {
           </div>
 
           {/* Review actions */}
-          {draft.summary_status !== "approved" && (
+          {draft.summary_status !== "approved" && isDoctor && (
             <div className="review-actions">
               <h3>Doctor Decision</h3>
               <p>Review the draft sections above and make a decision:</p>
@@ -411,6 +431,12 @@ function ReviewPageInner() {
                   <Icon name="refresh-ccw" size={16} /> Request Changes
                 </button>
               </div>
+            </div>
+          )}
+          {draft.summary_status !== "approved" && !isDoctor && (
+            <div className="review-actions">
+              <h3>Doctor Decision</h3>
+              <p>Only an authorized doctor can approve, reject, or request changes to this draft. Please contact a clinician to review this summary.</p>
             </div>
           )}
 

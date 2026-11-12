@@ -80,6 +80,7 @@ class Settings(BaseSettings):
     AI_REQUEST_TIMEOUT_SECONDS: int = 30
     AI_MAX_RETRIES: int = 3
     AI_ENABLE_REAL_PROVIDERS: bool = False
+    AI_GEMINI_MODEL: str = "gemini-3.6-flash"
 
     # PDF extraction safety limits
     MAX_PDF_PAGES_PER_DOCUMENT: int = 200

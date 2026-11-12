@@ -22,9 +22,10 @@ from reportlab.platypus import (
 )
 import cloudinary.utils
 
-from app.models.identity import GeneratedPDF, DraftVersion, Encounter
+from app.models.identity import GeneratedPDF, DraftVersion, Encounter, HospitalProfile
 from app.services.storage import StorageUnavailable
 from app.services.cloudinary_upload_storage import CloudinaryUploadStorage
+from sqlalchemy import select
 
 
 class PDFGenerationError(Exception):
@@ -61,8 +62,19 @@ def generate_discharge_summary_pdf(
         styles = _build_styles()
         story: list[Any] = []
 
-        # Header
-        story.append(Paragraph("DISCHARGE SUMMARY", styles["title"]))
+        # Header with hospital branding
+        hospital_name = None
+        try:
+            hospital_profile = db_session.scalar(
+                select(HospitalProfile).where(HospitalProfile.tenant_id == encounter.tenant_id)
+            )
+            if hospital_profile and hospital_profile.settings:
+                hospital_name = hospital_profile.settings.get("hospital_name")
+        except Exception:
+            hospital_profile = None
+
+        header_text = f"{hospital_name} — DISCHARGE SUMMARY" if hospital_name else "DISCHARGE SUMMARY"
+        story.append(Paragraph(header_text, styles["title"]))
         story.append(Spacer(1, 0.15 * inch))
         story.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor("#1a5f7a")))
         story.append(Spacer(1, 0.2 * inch))

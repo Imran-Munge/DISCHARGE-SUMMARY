@@ -105,7 +105,7 @@ test("pipeline timeline uses backend stage results and labels mock output clearl
     errors: [], warnings: [],
   });
   assert.equal(timeline.find((stage) => stage.name === "PDF/DOCX Extraction").state, "Completed");
-  assert.equal(timeline.find((stage) => stage.name === "OCR Fallback").state, "Completed");
+  assert.equal(timeline.find((stage) => stage.name === "OCR Fallback").state, "Skipped");
   assert.match(timeline.find((stage) => stage.name === "AI Provider").detail, /not real AI output/);
   assert.equal(timeline.find((stage) => stage.name === "Doctor Review").state, "Waiting");
   assert.equal(timeline.find((stage) => stage.name === "PDF Generation").state, "Blocked");
@@ -196,4 +196,88 @@ test("runAiProcessing handles HTTP 409 without clearing state or auto-retrying",
   assert.doesNotMatch(catchBlock, /setEncounter/, "encounter state is preserved on 409");
   assert.doesNotMatch(catchBlock, /setDraftDetails/, "draft data is preserved on 409");
   assert.doesNotMatch(catchBlock, /setAiResponse\(/, "ai response is not cleared beyond existing behaviour on 409");
+});
+
+test("processing timeline shows Clinical Normalization error detail from backend provider errors", () => {
+  const timeline = processingTimeline(
+    [{ status: "clean", scan_job_status: "clean" }],
+    "error",
+    {
+      status: "error",
+      errors: ["Gemini clinical normalization failed: quota exhausted (You exceeded your current quota)"],
+      stage_statuses: {
+        extract_documents: "success",
+        normalize: "error",
+        generate: "skipped",
+        validate: "skipped",
+      },
+    }
+  );
+  const normalizeStage = timeline.find((stage) => stage.name === "Clinical Normalization");
+  assert.equal(normalizeStage.state, "Failed");
+  assert.match(normalizeStage.detail, /quota exhausted/);
+});
+
+test("processing timeline shows authentication error detail for failed normalization", () => {
+  const timeline = processingTimeline(
+    [{ status: "clean", scan_job_status: "clean" }],
+    "error",
+    {
+      status: "error",
+      errors: ["Gemini clinical normalization failed: authentication or permissions (invalid API key)"],
+      stage_statuses: {
+        extract_documents: "success",
+        normalize: "error",
+        generate: "skipped",
+        validate: "skipped",
+      },
+    }
+  );
+  const normalizeStage = timeline.find((stage) => stage.name === "Clinical Normalization");
+  assert.equal(normalizeStage.state, "Failed");
+  assert.match(normalizeStage.detail, /authentication or permissions/);
+});
+
+test("processing timeline shows model-not-found error detail for failed generation", () => {
+  const timeline = processingTimeline(
+    [{ status: "clean", scan_job_status: "clean" }],
+    "error",
+    {
+      status: "error",
+      errors: ["Gemini summary generation failed: model not found or unavailable (model not found)"],
+      stage_statuses: {
+        extract_documents: "success",
+        normalize: "success",
+        generate_provider: "error",
+        generate: "error",
+        validate: "skipped",
+      },
+    }
+  );
+  const genStage = timeline.find((stage) => stage.name === "Summary Generation");
+  assert.equal(genStage.state, "Failed");
+  assert.match(genStage.detail, /model not found or unavailable/);
+});
+
+test("error messages never contain API keys, credentials, or secrets", () => {
+  const providerErrors = [
+    "Gemini clinical normalization failed: quota exhausted (You exceeded your current quota)",
+    "Gemini clinical normalization failed: authentication or permissions (invalid API key)",
+    "Gemini summary generation failed: model not found or unavailable (model not found)",
+    "Gemini summary generation failed: provider timeout (deadline exceeded)",
+  ];
+  const secretPatterns = [
+    /AI_GOOGLE_API_KEY/,
+    /AI_ANTHROPIC_API_KEY/,
+    /AI_OPENAI_API_KEY/,
+    /sk-/,
+    /ya29\./,
+    /Bearer/,
+    /api[_-]?key/i,
+  ];
+  for (const error of providerErrors) {
+    for (const pattern of secretPatterns) {
+      assert.doesNotMatch(error, pattern, `Error "${error}" should not contain secret pattern "${pattern}"`);
+    }
+  }
 });

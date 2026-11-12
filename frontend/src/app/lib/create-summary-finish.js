@@ -79,7 +79,7 @@ function processingTimeline(uploads, finishState, response, pdfStatus = "idle") 
     if (value === "running") return "Processing";
     if (value === "failed" || value === "error") return "Failed";
     if (value === "blocked") return "Blocked";
-    if (value === "skipped") return "Completed";
+    if (value === "skipped") return "Skipped";
     return "Waiting";
   };
   const errorDetail = response?.errors?.[0];

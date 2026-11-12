@@ -885,6 +885,170 @@ class ProcessingJobLifecycleTests(unittest.TestCase):
             retried = retry_processing_job(db=db, job_id=job.id)
             self.assertIsNone(retried)
 
+    # ------------------------------------------------------------------
+    # Permanent provider failure handling (quota, auth, model not found)
+    # ------------------------------------------------------------------
+
+    def test_provider_permanent_failure_no_retry_increment(self):
+        """Provider errors (quota/auth/model) do not increment retry_count."""
+        with Session(self.engine) as db:
+            tenant, user, patient, encounter = self._create_workspace(db)
+
+            job = create_processing_job(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                job_type="discharge_summary_generation",
+            )
+            db.commit()
+
+            # Simulate a provider quota error from the pipeline
+            fail_processing_job(
+                db=db,
+                job_id=job.id,
+                failure_details="Gemini clinical normalization failed: quota exhausted (You exceeded your current quota)",
+                increment_retry=False,  # Permanent: no retry increment
+            )
+            db.commit()
+
+            job = db.get(ProcessingJob, job.id)
+            self.assertEqual(job.status, "failed")
+            self.assertEqual(job.retry_count, 0)  # No retry incremented for permanent failure
+            self.assertIn("quota exhausted", job.failure_details)
+
+    def test_provider_auth_failure_no_retry_increment(self):
+        """Authentication failures do not increment retry_count."""
+        with Session(self.engine) as db:
+            tenant, user, patient, encounter = self._create_workspace(db)
+
+            job = create_processing_job(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                job_type="discharge_summary_generation",
+            )
+            db.commit()
+
+            fail_processing_job(
+                db=db,
+                job_id=job.id,
+                failure_details="Gemini clinical normalization failed: authentication or permissions (invalid API key)",
+                increment_retry=False,
+            )
+            db.commit()
+
+            job = db.get(ProcessingJob, job.id)
+            self.assertEqual(job.status, "failed")
+            self.assertEqual(job.retry_count, 0)
+            self.assertIn("authentication or permissions", job.failure_details)
+
+    def test_provider_model_not_found_no_retry_increment(self):
+        """Model-not-found errors do not increment retry_count."""
+        with Session(self.engine) as db:
+            tenant, user, patient, encounter = self._create_workspace(db)
+
+            job = create_processing_job(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                job_type="discharge_summary_generation",
+            )
+            db.commit()
+
+            fail_processing_job(
+                db=db,
+                job_id=job.id,
+                failure_details="Gemini summary generation failed: model not found or unavailable (model not found)",
+                increment_retry=False,
+            )
+            db.commit()
+
+            job = db.get(ProcessingJob, job.id)
+            self.assertEqual(job.status, "failed")
+            self.assertEqual(job.retry_count, 0)
+            self.assertIn("model not found or unavailable", job.failure_details)
+
+    def test_failed_job_does_not_block_new_job_creation(self):
+        """A failed job does not prevent create_processing_job from creating a new job."""
+        with Session(self.engine) as db:
+            tenant, user, patient, encounter = self._create_workspace(db)
+
+            # First job fails permanently
+            job1 = create_processing_job(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                job_type="discharge_summary_generation",
+            )
+            fail_processing_job(
+                db=db,
+                job_id=job1.id,
+                failure_details="Gemini clinical normalization failed: quota exhausted",
+                increment_retry=False,
+            )
+            db.commit()
+
+            self.assertEqual(job1.status, "failed")
+
+            # Creating a new job for the same encounter should NOT return the failed job
+            job2 = create_processing_job(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                job_type="discharge_summary_generation",
+            )
+            db.commit()
+
+            self.assertNotEqual(job1.id, job2.id)
+            self.assertEqual(job2.status, "queued")
+            self.assertEqual(job2.retry_count, 0)
+
+    def test_manual_retry_after_permanent_failure_creates_fresh_execution(self):
+        """Manual retry after permanent provider failure clears stale state and allows fresh execution."""
+        with Session(self.engine) as db:
+            tenant, user, patient, encounter = self._create_workspace(db)
+
+            # First attempt: claim, fail permanently
+            job = create_processing_job(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                job_type="discharge_summary_generation",
+            )
+            claimed = claim_processing_job(db=db, job_id=job.id)
+            exec_1 = claimed.execution_id
+            fail_processing_job(
+                db=db,
+                job_id=job.id,
+                failure_details="Gemini clinical normalization failed: quota exhausted",
+                increment_retry=False,
+            )
+            db.commit()
+
+            # Job is failed, retry_count is 0
+            job = db.get(ProcessingJob, job.id)
+            self.assertEqual(job.status, "failed")
+            self.assertEqual(job.retry_count, 0)
+            self.assertIsNotNone(exec_1)
+
+            # Manual retry re-queues the job with cleared execution_id
+            retried = retry_processing_job(db=db, job_id=job.id)
+            db.commit()
+
+            self.assertIsNotNone(retried)
+            self.assertEqual(retried.status, "queued")
+            self.assertIsNone(retried.execution_id)
+            self.assertEqual(retried.retry_count, 0)  # Permanent failure didn't increment
+
+            # New claim generates a fresh execution UUID
+            claimed_2 = claim_processing_job(db=db, job_id=job.id)
+            db.commit()
+            exec_2 = claimed_2.execution_id
+
+            self.assertIsNotNone(exec_2)
+            self.assertNotEqual(exec_1, exec_2)
+            self.assertEqual(claimed_2.id, job.id)  # Same job UUID
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,13 +28,30 @@ TEST_OTP_HASH_SALT = "test-salt-value-for-otp-hashing-minimum-thirty-two-chars"
 
 
 @pytest.fixture(autouse=True)
-def _isolated_test_settings(monkeypatch: pytest.MonkeyPatch):
+def _isolated_test_settings(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest):
     """Reset all settings to safe test values before each test.
 
     Overrides are applied via monkeypatch so original values are restored
     after each test, even when a test intentionally mutates settings.
+
+    Tests marked with ``real_gemini`` opt out of AI provider overrides so they
+    can use the actual environment configuration (API key, provider selection,
+    real provider flag). Non-AI settings are still isolated for those tests.
     """
+    is_real_gemini = request.node.get_closest_marker("real_gemini") is not None
+
+    # Non-AI settings are always isolated.
     monkeypatch.setattr(settings, "APP_ENV", "test")
+    monkeypatch.setattr(settings, "OTP_HASH_SALT", TEST_OTP_HASH_SALT)
+    monkeypatch.setattr(settings, "SMS_PROVIDER", "test")
+    monkeypatch.setattr(settings, "EMAIL_PROVIDER", "test")
+
+    if is_real_gemini:
+        # Preserve actual environment configuration for real provider tests.
+        yield
+        return
+
+    # AI provider overrides for ordinary tests.
     monkeypatch.setattr(settings, "AI_PROVIDER", "mock")
     monkeypatch.setattr(settings, "AI_TRANSCRIPTION_PROVIDER", "mock")
     monkeypatch.setattr(settings, "AI_NORMALIZATION_PROVIDER", "mock")
@@ -44,7 +61,4 @@ def _isolated_test_settings(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "AI_ANTHROPIC_API_KEY", "")
     monkeypatch.setattr(settings, "AI_OPENAI_API_KEY", "")
     monkeypatch.setattr(settings, "AI_GOOGLE_API_KEY", "")
-    monkeypatch.setattr(settings, "OTP_HASH_SALT", TEST_OTP_HASH_SALT)
-    monkeypatch.setattr(settings, "SMS_PROVIDER", "test")
-    monkeypatch.setattr(settings, "EMAIL_PROVIDER", "test")
     yield

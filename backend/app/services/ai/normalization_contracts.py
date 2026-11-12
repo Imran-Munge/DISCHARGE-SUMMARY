@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 # Status and traceability types
 # ---------------------------------------------------------------------------
 
-FindingStatus = Literal["present", "absent", "unknown", "conflicting"]
+FindingStatus = Literal["present", "absent", "unknown", "conflicting", "active", "completed", "historical", "resolved", "ongoing", "primary", "secondary"]
 NegationStatus = Literal["affirmed", "negated", "uncertain", "unknown"]
 TemporalityStatus = Literal["current", "historical", "resolved", "future", "unknown"]
 RelationshipType = Literal[

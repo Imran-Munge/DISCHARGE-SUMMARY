@@ -24,6 +24,7 @@ from uuid import UUID
 
 import httpx
 from google import genai
+from google.genai.errors import ClientError
 
 from app.core.config import settings
 from app.services.ai.contracts import (
@@ -60,6 +61,31 @@ from app.services.ai.transcription_contracts import (
 
 class ProviderError(Exception):
     """Raised when a provider call fails after all retries."""
+
+
+def _error_category(status_code: int | None, error_message: str) -> str:
+    """Categorize a provider error without exposing secrets.
+
+    Returns a human-readable category label suitable for surfacing to
+    administrators while keeping the raw error detail available for
+    diagnosis. API keys and authorization headers are never included.
+    """
+    message = (error_message or "").lower()
+    if status_code == 429 or "quota" in message or "resource_exhausted" in message:
+        return "quota exhausted"
+    if status_code in (401, 403) or "api key" in message or "authentication" in message or "permission" in message:
+        return "authentication or permissions"
+    if status_code == 404 or "not found" in message or "model" in message and "invalid" in message:
+        return "model not found or unavailable"
+    if status_code in (408, 504) or "timeout" in message or "deadline" in message:
+        return "provider timeout"
+    if status_code and 500 <= status_code < 600:
+        return "provider server error"
+    if status_code and 400 <= status_code < 500:
+        return "client error"
+    if "network" in message or "connect" in message or "dns" in message:
+        return "network/connectivity"
+    return "provider error"
 
 
 class _BaseAIProvider:
@@ -806,10 +832,9 @@ class GeminiNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
             )
 
             response = self._client.models.generate_content(
-                model="gemini-3.5-flash",
+                model=settings.AI_GEMINI_MODEL,
                 contents=[
-                    {"role": "system", "parts": [{"text": system_prompt}]},
-                    {"role": "user", "parts": [{"text": user_prompt}]},
+                    {"role": "user", "parts": [{"text": system_prompt + "\n\n" + user_prompt}]},
                 ],
             )
 
@@ -820,6 +845,17 @@ class GeminiNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
             # Parse JSON as dict first, then add encounter_id before validation
             norm_data_dict = self._parse_json_response(text, dict)
             norm_data_dict["encounter_id"] = str(context.encounter_id)
+
+            # Convert source_references from list of dicts to list of strings.
+            # Gemini returns [{'source_reference': '...', 'raw_text': '...'}] but
+            # NormalizedClinicalData.source_references is list[str].
+            src_refs = norm_data_dict.get("source_references", [])
+            if src_refs and isinstance(src_refs[0], dict):
+                norm_data_dict["source_references"] = [
+                    r.get("source_reference", str(r)) if isinstance(r, dict) else str(r)
+                    for r in src_refs
+                ]
+
             norm_data = NormalizedClinicalData.model_validate(norm_data_dict)
 
             # Build source reference set from normalized data
@@ -877,7 +913,7 @@ class GeminiNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
                 status=status,
                 data=norm_data,
                 provider="gemini",
-                model="gemini-3.5-flash",
+                model=settings.AI_GEMINI_MODEL,
                 warnings=norm_data.warnings,
                 errors=[],
             )
@@ -888,9 +924,22 @@ class GeminiNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
                 status="error",
                 data=NormalizedClinicalData(encounter_id=context.encounter_id),
                 provider="gemini",
-                model="gemini-3.5-flash",
+                model=settings.AI_GEMINI_MODEL,
                 warnings=[],
-                errors=["Gemini clinical normalization failed; check provider availability and configuration."],
+                errors=[f"Gemini clinical normalization failed: {exc}"],
+            )
+        except ClientError as exc:
+            status_code = getattr(exc, "code", None)
+            error_message = getattr(exc, "message", str(exc))
+            category = _error_category(status_code, error_message)
+            return NormalizationResult(
+                encounter_id=context.encounter_id,
+                status="error",
+                data=NormalizedClinicalData(encounter_id=context.encounter_id),
+                provider="gemini",
+                model=settings.AI_GEMINI_MODEL,
+                warnings=[],
+                errors=[f"Gemini clinical normalization failed: {category} ({error_message})"],
             )
         except Exception as exc:
             return NormalizationResult(
@@ -898,9 +947,9 @@ class GeminiNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
                 status="error",
                 data=NormalizedClinicalData(encounter_id=context.encounter_id),
                 provider="gemini",
-                model="gemini-3.5-flash",
+                model=settings.AI_GEMINI_MODEL,
                 warnings=[],
-                errors=["Gemini clinical normalization failed; check provider availability and configuration."],
+                errors=[f"Gemini clinical normalization failed: unexpected error ({type(exc).__name__})"],
             )
 
 
@@ -951,18 +1000,9 @@ class GeminiGenerationProvider(_BaseAIProvider, _JsonParseMixin):
             data_summary = self._summarize_normalized_data(data)
 
             response = self._client.models.generate_content(
-                model="gemini-3.5-flash",
+                model=settings.AI_GEMINI_MODEL,
                 contents=[
-                    {"role": "system", "parts": [{"text": system_prompt}]},
-                    {
-                        "role": "user",
-                        "parts": [
-                            {
-                                "text": f"Normalized clinical data:\n{json.dumps(data_summary, indent=2)}\n\n"
-                                f"Source references: {json.dumps(data.source_references)}"
-                            }
-                        ],
-                    },
+                    {"role": "user", "parts": [{"text": system_prompt + "\n\n" + f"Normalized clinical data:\n{json.dumps(data_summary, indent=2)}\n\nSource references: {json.dumps(data.source_references)}"}]},
                 ],
             )
 
@@ -989,12 +1029,17 @@ class GeminiGenerationProvider(_BaseAIProvider, _JsonParseMixin):
 
             return GenerationResult(
                 provider="gemini",
-                model="gemini-3.5-flash",
+                model=settings.AI_GEMINI_MODEL,
                 draft=draft,
                 input_artifact_ids=input_artifact_ids,
             )
 
         except ProviderError as exc:
-            raise ProviderError("Gemini summary generation failed; check provider availability and configuration.") from exc
+            raise ProviderError(f"Gemini summary generation failed: {exc}") from exc
+        except ClientError as exc:
+            status_code = getattr(exc, "code", None)
+            error_message = getattr(exc, "message", str(exc))
+            category = _error_category(status_code, error_message)
+            raise ProviderError(f"Gemini summary generation failed: {category} ({error_message})") from exc
         except Exception as exc:
-            raise ProviderError("Gemini summary generation failed; check provider availability and configuration.") from exc
+            raise ProviderError(f"Gemini summary generation failed: unexpected error ({type(exc).__name__})") from exc
