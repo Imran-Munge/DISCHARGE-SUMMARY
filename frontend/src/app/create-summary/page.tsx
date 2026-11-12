@@ -71,6 +71,18 @@ type DraftSection = {
   conflicts: string[];
 };
 
+type AiSummaryResponse = {
+  status?: string;
+  stage_statuses?: Record<string, string>;
+  warnings?: string[];
+  errors?: string[];
+  draft?: {
+    status?: string;
+    requires_clinician_review?: boolean;
+    sections?: Record<string, { text?: string }>;
+  };
+};
+
 type DraftDetails = {
   encounter_id: string;
   summary_status: string;
@@ -221,7 +233,7 @@ function CreateSummaryPageInner() {
   const [pdfStatus, setPdfStatus] = useState<"idle" | "generating" | "ready" | "failed">("idle");
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [finishState, setFinishState] = useState<"idle" | "saving" | "starting" | "processing" | "completed" | "failed" | "review">("idle");
-  const [aiResponse, setAiResponse] = useState<any>(null);
+  const [aiResponse, setAiResponse] = useState<AiSummaryResponse | null>(null);
   const [finishError, setFinishError] = useState("");
   const finishRunnerRef = useRef(createFinishRunner());
 
@@ -840,7 +852,7 @@ async function runAiProcessing() {
         }
         throw new Error("File security scanning is taking longer than expected. Try again in a moment.");
       },
-      process: (id) => requestJson<any>(`/v1/encounters/${id}/ai-summary`, { method: "POST" }),
+      process: (id) => requestJson<AiSummaryResponse>(`/v1/encounters/${id}/ai-summary`, { method: "POST" }),
       onState: (state) => setFinishState(state),
     });
     if (result) {
@@ -1342,7 +1354,7 @@ return (
                   {aiResponse?.draft?.sections && (
                     <section className="summary-review-block">
                       <span>Generated draft preview</span>
-                      {Object.entries(aiResponse.draft.sections).map(([key, section]: [string, any]) => (
+                      {Object.entries(aiResponse.draft.sections).map(([key, section]) => (
                         <div key={key}>
                           <strong>{key.replaceAll("_", " ")}</strong>
                           <p>{section?.text || "No content generated for this section."}</p>
