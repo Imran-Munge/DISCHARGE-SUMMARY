@@ -3,15 +3,32 @@ from uuid import uuid4
 from unittest.mock import patch
 
 from fastapi import HTTPException, Response
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 from starlette.requests import Request
 
 from app.api.encounters import create_encounter, get_encounter, list_patient_encounters, update_encounter, delete_encounter, delete_all_drafts, list_drafts
 from app.api.uploads import create_upload, delete_upload, download_upload, list_encounter_uploads, upload_content
-from app.core.authz import AuthenticatedUser
+from app.core.authz import AuthenticatedUser, get_authenticated_user
 from app.db.base import Base
-from app.models import AuthSession, DischargeSummary, Encounter, Patient, Tenant, TenantMembership, UploadObject, User
+from app.db.dependencies import get_db
+from app.main import app
+from app.models import (
+    AuditEvent,
+    AuthSession,
+    DoctorReview,
+    DischargeSummary,
+    DraftVersion,
+    Encounter,
+    GenerationRun,
+    Patient,
+    Tenant,
+    TenantMembership,
+    UploadObject,
+    User,
+)
 from app.schemas.auth import UploadCreateRequest
 from app.schemas.encounters import EncounterCreate, EncounterUpdate
 from app.services.storage import InvalidUpload, StorageUnavailable
@@ -402,6 +419,223 @@ class EncounterWorkflowTests(unittest.TestCase):
             # Function returns None on 204, verify by checking DB
             self.assertIsNone(db.get(Encounter, encounter_id))
             self.assertIsNone(db.get(DischargeSummary, encounter.summary.id))
+
+
+class DoctorReviewContractTests(unittest.TestCase):
+    """HTTP-level contract tests for PATCH /v1/encounters/{id}/doctor-review.
+
+    Verifies the frontend JSON-body contract (decision + optional comments) is
+    accepted by the backend and that all security/workflow rules are preserved.
+    """
+
+    def setUp(self):
+        self.engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+
+        @event.listens_for(self.engine, "connect")
+        def enable_foreign_keys(connection, _record):
+            cursor = connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+        Base.metadata.create_all(self.engine)
+        self.db = Session(self.engine)
+
+        self.tenant = Tenant(name="Review Hospital", status="active", timezone="Asia/Kolkata")
+        self.doctor = User(
+            username="dr.review", email="doctor@example.invalid",
+            status="active", email_verified=True,
+        )
+        self.other_tenant = Tenant(name="Other Hospital", status="active", timezone="Asia/Kolkata")
+        self.other_user = User(
+            username="other.user", email="other@example.invalid",
+            status="active", email_verified=True,
+        )
+        self.db.add_all([self.tenant, self.doctor, self.other_tenant, self.other_user])
+        self.db.flush()
+        self.db.add_all([
+            TenantMembership(tenant_id=self.tenant.id, user_id=self.doctor.id, role="doctor", status="active"),
+            TenantMembership(tenant_id=self.other_tenant.id, user_id=self.other_user.id, role="doctor", status="active"),
+        ])
+        self.patient = Patient(
+            tenant_id=self.tenant.id, owner_user_id=self.doctor.id,
+            patient_code="PT-REVIEW", name="Review Patient", phone="+919876543210",
+        )
+        self.db.add(self.patient)
+        self.db.flush()
+        self.other_patient = Patient(
+            tenant_id=self.other_tenant.id, owner_user_id=self.other_user.id,
+            patient_code="PT-OTHER", name="Other Patient", phone="+919876543211",
+        )
+        self.db.add(self.other_patient)
+        self.db.flush()
+        self.encounter = Encounter(
+            tenant_id=self.tenant.id, patient_id=self.patient.id,
+            encounter_number="ENC-REVIEW-1", created_by_user_id=self.doctor.id,
+        )
+        self.db.add(self.encounter)
+        self.db.flush()
+        self.other_encounter = Encounter(
+            tenant_id=self.other_tenant.id, patient_id=self.other_patient.id,
+            encounter_number="ENC-OTHER-1", created_by_user_id=self.other_user.id,
+        )
+        self.db.add(self.other_encounter)
+        self.db.flush()
+        self.summary = DischargeSummary(
+            tenant_id=self.tenant.id, patient_id=self.patient.id,
+            encounter_id=self.encounter.id, template_type="standard",
+            status="draft", created_by_user_id=self.doctor.id, updated_by_user_id=self.doctor.id,
+        )
+        self.db.add(self.summary)
+        self.db.flush()
+        self.generation = GenerationRun(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            status="success", provider="mock", model="mock-v1",
+        )
+        self.db.add(self.generation)
+        self.db.flush()
+        self.draft_version = DraftVersion(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            generation_id=self.generation.id, version_number=1,
+            status="draft",
+        )
+        self.db.add(self.draft_version)
+        self.db.flush()
+        self.review = DoctorReview(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            draft_version_id=self.draft_version.id, reviewer_user_id=self.doctor.id,
+            decision="requested_changes", comments=None,
+        )
+        self.db.add(self.review)
+        self.summary.status = "in_review"
+        self.db.commit()
+        self.db.refresh(self.encounter)
+
+        self.identity = AuthenticatedUser(self.doctor, AuthSession(user_id=self.doctor.id, token_hash="d" * 64), False)
+
+        def db_dependency():
+            yield self.db
+
+        def identity_dependency():
+            if self.identity is None:
+                raise HTTPException(status_code=401, detail="Authentication required")
+            return self.identity
+
+        self._old_overrides = app.dependency_overrides.copy()
+        app.dependency_overrides[get_db] = db_dependency
+        app.dependency_overrides[get_authenticated_user] = identity_dependency
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(self._old_overrides)
+        self.db.close()
+        Base.metadata.drop_all(self.engine)
+        self.engine.dispose()
+
+    def _url(self, encounter_id=None):
+        return f"/v1/encounters/{encounter_id or self.encounter.id}/doctor-review"
+
+    def _patch(self, decision=None, comments=None, encounter_id=None, json_body=None):
+        if json_body is None:
+            body = {}
+            if decision is not None:
+                body["decision"] = decision
+            if comments is not None:
+                body["comments"] = comments
+            json_body = body
+        return self.client.patch(
+            self._url(encounter_id),
+            json=json_body,
+            headers={"Origin": "http://localhost:3000"},
+        )
+
+    def _refresh_summary(self):
+        self.db.expire_all()
+        return self.db.get(DischargeSummary, self.summary.id)
+
+    def _latest_review(self):
+        return self.db.scalar(
+            select(DoctorReview)
+            .where(DoctorReview.encounter_id == self.encounter.id)
+            .order_by(DoctorReview.reviewed_at.desc())
+            .limit(1)
+        )
+
+    def test_approve_via_json_body(self):
+        response = self._patch("approved")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["summary"]["status"], "approved")
+        summary = self._refresh_summary()
+        self.assertEqual(summary.status, "approved")
+        review = self._latest_review()
+        self.assertEqual(review.decision, "approved")
+        self.assertIsNone(review.comments)
+
+    def test_reject_via_json_body(self):
+        response = self._patch("rejected")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["summary"]["status"], "draft")
+        summary = self._refresh_summary()
+        self.assertEqual(summary.status, "draft")
+        review = self._latest_review()
+        self.assertEqual(review.decision, "rejected")
+
+    def test_requested_changes_via_json_body(self):
+        response = self._patch("requested_changes")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["summary"]["status"], "draft")
+        review = self._latest_review()
+        self.assertEqual(review.decision, "requested_changes")
+
+    def test_comments_are_optional_and_preserved(self):
+        response = self._patch("approved", comments="Looks good, discharge recommended.")
+        self.assertEqual(response.status_code, 200, response.text)
+        review = self._latest_review()
+        self.assertEqual(review.comments, "Looks good, discharge recommended.")
+
+    def test_missing_decision_is_422(self):
+        response = self._patch(json_body={})
+        self.assertEqual(response.status_code, 422)
+
+    def test_invalid_decision_is_422(self):
+        response = self._patch(json_body={"decision": "bogus"})
+        self.assertEqual(response.status_code, 422)
+
+    def test_unauthorized_is_401(self):
+        self.identity = None
+        response = self._patch("approved")
+        self.assertEqual(response.status_code, 401)
+
+    def test_wrong_tenant_encounter_is_404(self):
+        response = self._patch("approved", encounter_id=self.other_encounter.id)
+        self.assertEqual(response.status_code, 404)
+
+    def test_already_approved_summary_is_409(self):
+        self.summary.status = "approved"
+        self.db.commit()
+        response = self._patch("approved")
+        self.assertEqual(response.status_code, 409, response.text)
+
+    def test_audit_event_recorded_on_approve(self):
+        self._patch("approved")
+        event = self.db.query(AuditEvent).filter_by(
+            action="encounter.doctor_review.approved",
+            tenant_id=self.tenant.id,
+            resource_id=self.encounter.id,
+        ).one()
+        self.assertEqual(event.outcome, "success")
+        self.assertEqual(event.reason_code, "approved")
+
+    def test_query_param_only_decision_is_rejected_by_body_contract(self):
+        response = self.client.patch(
+            f"{self._url()}?decision=approved",
+            headers={"Origin": "http://localhost:3000"},
+        )
+        self.assertEqual(response.status_code, 422)
 
 
 if __name__ == "__main__":

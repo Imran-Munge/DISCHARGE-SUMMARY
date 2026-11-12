@@ -108,6 +108,14 @@ class DraftSectionEditResponse(BaseModel):
     conflicts: list[str] = Field(default_factory=list)
 
 
+class DoctorReviewDecisionRequest(BaseModel):
+    """Request to record a doctor's review decision for a draft summary."""
+
+    model_config = {"extra": "forbid"}
+    decision: Literal["approved", "rejected", "requested_changes"]
+    comments: str | None = None
+
+
 class DraftDetailsResponse(BaseModel):
     """Full draft details for doctor review."""
     model_config = {"extra": "forbid"}
