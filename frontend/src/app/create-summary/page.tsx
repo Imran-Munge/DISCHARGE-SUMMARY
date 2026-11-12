@@ -7,6 +7,7 @@ import { Icon } from "../lib/Icon";
 import { WorkspaceHeader } from "../lib/WorkspaceHeader";
 import { ToastProvider, useToast } from "../lib/Toast";
 import { createPdfPreview, ensureDocumentCanBeReplaced, removeDocumentSelection, replaceDocumentSelection, revokeDocumentPreview, uploadDocumentFile } from "../lib/document-upload-flow";
+import { createFinishRunner, processingTimeline } from "../lib/create-summary-finish";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
@@ -37,6 +38,8 @@ type StoredUpload = {
   content_type: string;
   expected_bytes: number;
   status: "pending_upload" | "quarantined" | "clean" | "rejected";
+  scan_job_status?: "queued" | "running" | "completed" | "failed" | null;
+  scan_error_code?: string | null;
   created_at: string;
 };
 
@@ -217,6 +220,10 @@ function CreateSummaryPageInner() {
   const [confirmDecision, setConfirmDecision] = useState<"approve" | "reject" | "request_changes" | null>(null);
   const [pdfStatus, setPdfStatus] = useState<"idle" | "generating" | "ready" | "failed">("idle");
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [finishState, setFinishState] = useState<"idle" | "saving" | "starting" | "processing" | "completed" | "failed" | "review">("idle");
+  const [aiResponse, setAiResponse] = useState<any>(null);
+  const [finishError, setFinishError] = useState("");
+  const finishRunnerRef = useRef(createFinishRunner());
 
   function openConfirmRemoveAudio(id: string, type: "queued" | "uploaded") {
     if (busy) return;
@@ -801,6 +808,70 @@ async function saveNotesAndReview() {
   }
 }
 
+async function runAiProcessing() {
+  if (!encounter || busy || finishState === "processing") return;
+  setBusy(true);
+  setFinishError("");
+  setAiResponse(null);
+  setFinishState("saving");
+  try {
+    const result = await finishRunnerRef.current({
+      encounterId: encounter.id,
+      save: async () => {
+        const updated = await requestJson<Encounter>(`/v1/encounters/${encounter.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ clinical_notes: notes.trim() || null }),
+        });
+        setEncounter(updated);
+        setDrafts((rows) => rows.map((row) => row.id === updated.id ? updated : row));
+        return { id: updated.id };
+      },
+      uploadsReady: async () => {
+        for (let attempt = 0; attempt < 45; attempt += 1) {
+          const rows = await requestJson<StoredUpload[]>(
+            `/v1/tenants/${encounter.tenant_id}/uploads?encounter_id=${encodeURIComponent(encounter.id)}`,
+          );
+          setStoredUploads(rows);
+          if (rows.some((upload) => upload.status === "rejected" || upload.scan_job_status === "failed")) {
+            throw new Error("A file failed security validation. Remove it or upload a clean file before processing.");
+          }
+          if (rows.length > 0 && rows.every((upload) => upload.status === "clean")) return true;
+          await new Promise((resolve) => window.setTimeout(resolve, 2000));
+        }
+        throw new Error("File security scanning is taking longer than expected. Try again in a moment.");
+      },
+      process: (id) => requestJson<any>(`/v1/encounters/${id}/ai-summary`, { method: "POST" }),
+      onState: (state) => setFinishState(state),
+    });
+    if (result) {
+      setAiResponse(result.result);
+      setFinishState("completed");
+      await loadDraftDetails();
+      showSuccessToast("AI draft generated. A clinician must review it before approval.");
+    }
+  } catch (error) {
+    setFinishState("failed");
+    setFinishError(error instanceof Error ? error.message : "AI processing could not be completed.");
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function markComplete() {
+  if (!encounter || busy || finishState !== "completed" || !aiResponse?.draft) return;
+  setBusy(true);
+  try {
+    const updated = await requestJson<Encounter>(`/v1/encounters/${encounter.id}/doctor-review`, { method: "POST" });
+    setEncounter(updated);
+    setFinishState("review");
+    showSuccessToast("Summary sent for clinician review.");
+  } catch (error) {
+    showErrorToast(error instanceof Error ? error.message : "The summary could not be sent for review.");
+  } finally {
+    setBusy(false);
+  }
+}
+
 async function saveDraft() {
   if (!encounter || busy) return;
   setBusy(true);
@@ -1234,23 +1305,62 @@ return (
                 <button className="secondary-button" type="button" onClick={() => setStep(2)}>Change documents</button>
                 <button className="secondary-button" type="button" onClick={() => setStep(3)}>Change audio or notes</button>
               </div>
-              <div className="summary-generation-notice">
-                <Icon name="shield-check" size={20} />
-                <div>
-                  <strong>No clinical summary has been generated.</strong>
-                  <p>Automated document extraction, OCR, transcription and AI drafting are not connected yet. The encounter and its source files are saved as a draft; a clinician must review the source material and enter or approve any clinical content.</p>
-                </div>
-              </div>
-              <div className="create-actions">
-                <button className="secondary-button" type="button" onClick={() => setStep(3)}>Back</button>
-                <button className="primary-button" type="button" onClick={() => {
-                  void saveDraft();
-                  addToast("Draft saved. Encounter " + encounter.encounter_number + " is ready for clinician review.", "success");
-                  setTimeout(() => { router.push("/drafts"); }, 1200);
-                }}>
-                  Finish <Icon name="arrow-right" size={16} />
-                </button>
-              </div>
+              {finishState === "idle" || finishState === "failed" ? (
+                <>
+                  <div className="summary-generation-notice">
+                    <Icon name="shield-check" size={20} />
+                    <div>
+                      <strong>{finishState === "failed" ? "Processing needs attention." : "Ready to generate the discharge-summary draft."}</strong>
+                      <p>We will extract text from uploaded PDFs and documents, run OCR when needed, transcribe optional audio with the configured speech provider (such as Whisper), normalize clinical information, generate a draft and validate it. Actual backend stage results will be shown below.</p>
+                      {finishError && <p role="alert">{finishError}</p>}
+                    </div>
+                  </div>
+                  <div className="create-actions">
+                    <button className="secondary-button" type="button" onClick={() => setStep(3)} disabled={busy}>Back</button>
+                    <button className="primary-button" type="button" onClick={() => void runAiProcessing()} disabled={busy}>
+                      {busy ? "Preparing…" : finishState === "failed" ? "Retry AI processing" : "Generate AI draft"} <Icon name="sparkles" size={16} />
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="summary-generation-notice">
+                    <Icon name={finishState === "completed" || finishState === "review" ? "shield-check" : "activity"} size={20} />
+                    <div>
+                      <strong>{finishState === "review" ? "Sent for clinician review" : finishState === "completed" ? "AI draft generated" : "Generating your discharge summary…"}</strong>
+                      <p>{finishState === "review" ? "The draft is now in the clinician review queue. PDF download becomes available after clinician approval." : "This page reflects the backend pipeline response. Keep this page open while processing is running."}</p>
+                    </div>
+                  </div>
+                  <ol className="summary-details-checklist" aria-label="AI processing stages">
+                    {processingTimeline(storedUploads, finishState, aiResponse).map((stage: { name: string; state: string; detail?: string }) => (
+                      <li className={`step-item ${stage.state === "Completed" ? "complete" : stage.state === "Running" ? "current" : "pending"}`} key={stage.name}>
+                        <span className="check-icon">{stage.state === "Completed" ? <Icon name="check" size={12} /> : stage.state === "Running" ? <Icon name="loader-circle" size={12} /> : stage.state === "Failed" ? <Icon name="alert-circle" size={12} /> : "·"}</span>
+                        <div className="step-text"><strong>{stage.name} · {stage.state}</strong>{stage.detail && <em>{stage.detail}</em>}</div>
+                      </li>
+                    ))}
+                  </ol>
+                  {aiResponse?.draft?.sections && (
+                    <section className="summary-review-block">
+                      <span>Generated draft preview</span>
+                      {Object.entries(aiResponse.draft.sections).map(([key, section]: [string, any]) => (
+                        <div key={key}>
+                          <strong>{key.replaceAll("_", " ")}</strong>
+                          <p>{section?.text || "No content generated for this section."}</p>
+                        </div>
+                      ))}
+                      {aiResponse.draft.requires_clinician_review && <small>AI-generated content is a draft only. Verify every clinical fact, medication and instruction against the source record.</small>}
+                    </section>
+                  )}
+                  {aiResponse?.warnings?.length > 0 && <div className="intake-feedback">{aiResponse.warnings.join(" ")}</div>}
+                  {aiResponse?.errors?.length > 0 && <div className="intake-feedback intake-feedback-error">{aiResponse.errors.join(" ")}</div>}
+                  <div className="create-actions">
+                    <button className="secondary-button" type="button" onClick={() => void saveDraft()} disabled={busy}>Save as Draft</button>
+                    {finishState === "completed" && <button className="primary-button" type="button" onClick={() => void markComplete()} disabled={busy || !aiResponse?.draft}>Mark Complete · Send for review</button>}
+                    {draftDetails?.summary_status === "approved" && <button className="primary-button" type="button" onClick={() => void generatePDF()} disabled={busy || pdfStatus === "generating"}>{pdfStatus === "generating" ? "Generating PDF…" : "Generate PDF"}</button>}
+                    {pdfStatus === "ready" && <button className="secondary-button" type="button" onClick={() => void downloadPDF()} disabled={!pdfUrl}>Download PDF</button>}
+                  </div>
+                </>
+              )}
             </div>
           </div>
         )}
