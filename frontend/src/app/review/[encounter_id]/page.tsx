@@ -206,9 +206,10 @@ function ReviewPageInner() {
     if (busy) return;
     setBusy(true);
     try {
+      const apiDecision = decision === "approve" ? "approved" : decision === "reject" ? "rejected" : "requested_changes";
       await requestNoContent(`/v1/encounters/${encounterId}/doctor-review`, {
         method: "PATCH",
-        body: JSON.stringify({ decision }),
+        body: JSON.stringify({ decision: apiDecision }),
       });
       showSuccessToast(`Summary ${decision} successfully`);
       setDraft((current) => {

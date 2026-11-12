@@ -340,9 +340,9 @@ function CreateSummaryPageInner() {
         '/v1/encounters/' + encounter.id + '/pdf/generate',
         { method: 'POST' },
       );
-      if (result.status === 'success' || result.status === 'partial') {
+      if (result.status === 'completed' && result.download_url) {
         setPdfStatus('ready');
-        setPdfUrl(result.download_url || '');
+        setPdfUrl(result.download_url);
         showSuccessToast('PDF generated successfully');
       } else if (result.status === 'failed') {
         setPdfStatus('failed');
@@ -376,9 +376,10 @@ function CreateSummaryPageInner() {
     if (!encounter || busy) return;
     setBusy(true);
     try {
+      const apiDecision = decision === 'approve' ? 'approved' : decision === 'reject' ? 'rejected' : 'requested_changes';
       await requestNoContent('/v1/encounters/' + encounter.id + '/doctor-review', {
         method: 'PATCH',
-        body: JSON.stringify({ decision }),
+        body: JSON.stringify({ decision: apiDecision }),
       });
       setDraftDetails((current) => {
         if (!current) return current;

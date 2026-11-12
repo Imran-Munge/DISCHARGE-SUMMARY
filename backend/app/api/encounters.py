@@ -18,7 +18,7 @@ from app.models import (
 from app.schemas.ai_pipeline import PipelineResponse, map_pipeline_result
 from app.schemas.encounters import (
     DraftDetailsResponse, DraftSectionEditRequest, DraftSectionEditResponse,
-    EncounterCreate, EncounterResponse, EncounterUpdate, PDFDownloadResponse,
+    DoctorReviewDecisionRequest, EncounterCreate, EncounterResponse, EncounterUpdate, PDFDownloadResponse,
     PDFGenerationResponse, SummaryResponse,
 )
 from app.services.ai.dependencies import get_pipeline_orchestrator
@@ -345,8 +345,7 @@ def initiate_doctor_review(
 )
 def decide_doctor_review(
     encounter_id: UUID,
-    decision: str,
-    comments: str | None = None,
+    payload: DoctorReviewDecisionRequest,
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_tenant_db),
 ) -> EncounterResponse:
@@ -355,6 +354,8 @@ def decide_doctor_review(
     Decision must be one of: 'approved', 'rejected', 'requested_changes'.
     Approved summaries cannot be regenerated or edited.
     """
+    decision = payload.decision
+    comments = payload.comments
     tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
     encounter = _get(db, encounter_id, tenant_id)
 

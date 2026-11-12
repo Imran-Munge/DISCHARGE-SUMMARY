@@ -13,7 +13,7 @@ class SummaryResponse(BaseModel):
     id: UUID
     template_type: TemplateType
     clinical_notes: str | None
-    status: Literal["draft", "in_review", "approved"]
+    status: Literal["draft", "in_review", "approved", "rejected"]
     created_at: datetime
     updated_at: datetime
 
@@ -108,11 +108,18 @@ class DraftSectionEditResponse(BaseModel):
     conflicts: list[str] = Field(default_factory=list)
 
 
+class DoctorReviewDecisionRequest(BaseModel):
+    """Body for a clinician review decision."""
+    model_config = {"extra": "forbid"}
+    decision: Literal["approved", "rejected", "requested_changes"]
+    comments: str | None = Field(default=None, max_length=10000)
+
+
 class DraftDetailsResponse(BaseModel):
     """Full draft details for doctor review."""
     model_config = {"extra": "forbid"}
     encounter_id: UUID
-    summary_status: Literal["draft", "in_review", "approved"]
+    summary_status: Literal["draft", "in_review", "approved", "rejected"]
     version_number: int
     sections: dict[str, DraftSectionEditResponse] = Field(default_factory=dict)
     validation_issues: list[dict] = Field(default_factory=list)
