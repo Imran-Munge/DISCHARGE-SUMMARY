@@ -3,6 +3,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import Response as RawResponse
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.authz import AuthenticatedUser, get_authenticated_user, get_tenant_db_for_path, require_trusted_origin
@@ -143,6 +144,8 @@ def list_encounter_uploads(
             content_type=upload.content_type,
             expected_bytes=upload.expected_bytes,
             status=upload.status,
+            processing_eligible=(upload.status in ("ready", "clean") or
+                                 (upload.status == "quarantined" and not settings.MALWARE_SCANNING_ENABLED)),
             created_at=upload.created_at,
             scan_job_status=(scan_jobs[upload.id].status if upload.id in scan_jobs else None),
             scan_attempt_count=(scan_jobs[upload.id].attempt_count if upload.id in scan_jobs else None),
@@ -151,6 +154,14 @@ def list_encounter_uploads(
         )
         for upload in uploads
     ]
+
+
+def _commit_upload_change(db: Session) -> None:
+    try:
+        db.commit()
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="Upload completion could not be saved") from exc
 
 
 @router.post("/{upload_id}/complete", response_model=UploadResponse)
@@ -181,20 +192,29 @@ def complete_upload(
             actor_user_id=identity.user.id, actor_type="user", tenant_id=tenant_id,
             resource_id=upload.id, reason_code="invalid_upload", request_id=request.headers.get("x-request-id"),
         )
-        db.commit()
+        _commit_upload_change(db)
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except StorageUnavailable as exc:
         raise HTTPException(status_code=503, detail="Private upload storage is unavailable") from exc
 
-    # New files stay quarantined until an independently configured malware scanner clears them.
-    upload.status = "quarantined"
-    record_event(
-        db, action="upload.quarantined", resource_type="upload", outcome="success",
-        actor_user_id=identity.user.id, actor_type="user", tenant_id=tenant_id,
-        resource_id=upload.id, request_id=request.headers.get("x-request-id"),
-    )
-    enqueue_upload_scan(db, upload_id=upload.id, tenant_id=tenant_id)
-    db.commit()
+    if settings.MALWARE_SCANNING_ENABLED:
+        upload.status = "quarantined"
+        record_event(
+            db, action="upload.quarantined", resource_type="upload", outcome="success",
+            actor_user_id=identity.user.id, actor_type="user", tenant_id=tenant_id,
+            resource_id=upload.id, request_id=request.headers.get("x-request-id"),
+        )
+        enqueue_upload_scan(db, upload_id=upload.id, tenant_id=tenant_id)
+    else:
+        # "ready" means upload validation and private storage verification
+        # succeeded. It deliberately makes no claim about malware scanning.
+        upload.status = "ready"
+        record_event(
+            db, action="upload.ready", resource_type="upload", outcome="success",
+            actor_user_id=identity.user.id, actor_type="user", tenant_id=tenant_id,
+            resource_id=upload.id, reason_code="scanning_disabled", request_id=request.headers.get("x-request-id"),
+        )
+    _commit_upload_change(db)
     return UploadResponse(upload_id=upload.id, status=upload.status)
 
 
@@ -228,6 +248,8 @@ def retry_upload_scan(
     ))
     if upload is None:
         raise HTTPException(status_code=404, detail="Upload not found")
+    if not settings.MALWARE_SCANNING_ENABLED:
+        raise HTTPException(status_code=409, detail="Malware scanning is disabled")
     if upload.status != "quarantined":
         raise HTTPException(status_code=409, detail="Only quarantined uploads can be rescanned")
     job = db.scalar(select(UploadScanJob).where(UploadScanJob.upload_id == upload.id).with_for_update())

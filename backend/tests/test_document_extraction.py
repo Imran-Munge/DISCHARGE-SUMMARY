@@ -298,16 +298,18 @@ class TestUnsupportedAndEdgeCases(unittest.TestCase):
     def setUp(self):
         self.extractor = DocumentExtractorService()
 
-    def test_unsupported_content_type(self):
+    def test_supported_image_fails_explicitly_when_ocr_unavailable(self):
+        raw = io.BytesIO()
+        Image.new("RGB", (10, 10), "white").save(raw, format="PNG")
         result = self.extractor.extract(
             upload_id=UPLOAD_ID,
             filename="image.png",
             content_type="image/png",
-            body=b"\x89PNG\r\n\x1a\n",
+            body=raw.getvalue(),
         )
-        self.assertEqual(result.status, "unsupported")
+        self.assertEqual(result.status, "error")
         self.assertTrue(result.errors)
-        self.assertEqual(result.page_count, 0)
+        self.assertIn("OCR is unavailable", result.errors[0])
 
     def test_unsupported_text_type(self):
         result = self.extractor.extract(

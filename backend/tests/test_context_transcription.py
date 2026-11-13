@@ -51,7 +51,7 @@ def _make_summary(template_type: str = "standard"):
 def _make_db_session(encounter, summary, uploads):
     """Create a mock SQLAlchemy session that returns the given objects.
 
-    Simulates SQLAlchemy's status == "clean" filter on UploadObject queries.
+    Returns all encounter uploads; eligibility is evaluated by the context builder.
     """
     db = MagicMock()
 
@@ -60,9 +60,8 @@ def _make_db_session(encounter, summary, uploads):
     db.scalar.side_effect = [encounter, summary]
 
     # db.scalars(select(UploadObject).where(...)).all() returns only clean uploads
-    clean_uploads = [u for u in uploads if u.status == "clean"]
     scalars_mock = MagicMock()
-    scalars_mock.all.return_value = clean_uploads
+    scalars_mock.all.return_value = uploads
     db.scalars.return_value = scalars_mock
 
     return db
@@ -285,8 +284,8 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
         self.assertEqual(len(context.artifacts), 1)
         self.assertTrue(any("timeout" in w.lower() for w in context.warnings))
 
-    def test_quarantined_upload_excluded(self):
-        """Quarantined uploads are not transcribed or included as audio artifacts."""
+    def test_legacy_quarantined_upload_is_eligible_when_scanning_disabled(self):
+        """Old validated quarantined uploads are usable without claiming scan completion."""
         quarantined_upload = _make_upload(
             self.upload_id_1, "quarantined.wav", "audio/wav",
             status="quarantined",
@@ -302,9 +301,19 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
             transcription_service=service,
         )
 
-        self.assertEqual(len(context.transcripts), 0)
-        self.assertEqual(len(context.artifacts), 0)
-        self.assertTrue(any("No clean" in w for w in context.warnings))
+        self.assertEqual(len(context.artifacts), 1)
+        self.assertEqual(context.artifacts[0].status, "quarantined")
+
+    def test_quarantined_upload_is_not_eligible_when_scanning_is_enabled(self):
+        from app.core.config import settings
+
+        quarantined_upload = _make_upload(
+            self.upload_id_1, "quarantined.pdf", "application/pdf", status="quarantined",
+        )
+        db = _make_db_session(_make_encounter(), _make_summary(), [quarantined_upload])
+        with patch.object(settings, "MALWARE_SCANNING_ENABLED", True):
+            context = build_encounter_context(db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID)
+        self.assertEqual(context.artifacts, [])
 
     def test_rejected_upload_excluded(self):
         """Rejected uploads are not transcribed or included as audio artifacts."""
@@ -411,8 +420,8 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
         self.assertEqual(len(context.artifacts), 1)
         self.assertTrue(any("storage" in w.lower() for w in context.warnings))
 
-    def test_quarantined_and_rejected_uploads_excluded(self):
-        """Only clean uploads are included in EncounterContext artifacts."""
+    def test_quarantined_legacy_upload_is_included_but_rejected_upload_is_not(self):
+        """Disabled-scanning policy accepts old quarantine without including rejected files."""
         clean_upload = _make_upload(
             self.upload_id_1, "note.pdf", "application/pdf",
             storage_key=f"authenticated/{TENANT_ID}/{self.upload_id_1}",
@@ -436,8 +445,9 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
             db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
         )
 
-        self.assertEqual(len(context.artifacts), 1)
+        self.assertEqual(len(context.artifacts), 2)
         self.assertEqual(context.artifacts[0].upload_id, self.upload_id_1)
+        self.assertEqual(context.artifacts[1].upload_id, self.upload_id_2)
         self.assertEqual(
             context.artifacts[0].storage_key,
             f"authenticated/{TENANT_ID}/{self.upload_id_1}",

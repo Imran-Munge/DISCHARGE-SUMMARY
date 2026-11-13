@@ -17,6 +17,7 @@ KNOWN_OPENROUTER_MODEL_IDS: frozenset[str] = frozenset({
     "anthropic/claude-3-opus",
     "anthropic/claude-3.5-sonnet",
     "anthropic/claude-3.5-haiku",
+    "anthropic/claude-haiku-5.5",
     "anthropic/claude-sonnet-4-20250514",
     "anthropic/claude-opus-4-20250514",
     "anthropic/claude-opus-4-1",
@@ -92,6 +93,10 @@ class Settings(BaseSettings):
     UPLOAD_URL_TTL_SECONDS: int = 300
 
     MALWARE_SCANNER_HOST: str = ""
+    # Malware scanning is intentionally disabled by default. Uploads are
+    # eligible after the existing signature, size, checksum and private-storage
+    # validation succeeds; this does not represent a CLEAN scan result.
+    MALWARE_SCANNING_ENABLED: bool = False
     MALWARE_SCANNER_PORT: int = 3310
     MALWARE_SCANNER_TIMEOUT_SECONDS: int = 90
     MALWARE_SCAN_WORKER_POLL_SECONDS: float = 2.0

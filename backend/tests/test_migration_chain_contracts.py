@@ -2,7 +2,7 @@ import ast
 from pathlib import Path
 import unittest
 
-from app.models import GeneratedPDF, UploadScanJob
+from app.models import GeneratedPDF, UploadObject, UploadScanJob
 
 
 VERSIONS = Path(__file__).parents[1] / "alembic" / "versions"
@@ -143,6 +143,31 @@ class MigrationChainContractTests(unittest.TestCase):
         self.assertIn('["tenant_id", "id"]', migration)
         self.assertIn('"uq_upload_objects_tenant_id_id"', migration)
         self.assertIn("upload_scan_jobs contains tenant/upload mismatches", migration)
+
+    def test_ready_upload_status_migration_matches_orm_constraint(self):
+        migration = (VERSIONS / "h2i3j4k5l6m7_add_ready_upload_status.py").read_text()
+        tree = ast.parse(migration)
+        assignments = {
+            target.id: ast.literal_eval(node.value)
+            for node in tree.body if isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            for target in [node.target]
+        }
+        self.assertEqual(assignments["revision"], "h2i3j4k5l6m7")
+        self.assertEqual(assignments["down_revision"], "g1h2i3j4k5l6")
+
+        orm_constraint = next(
+            constraint for constraint in UploadObject.__table__.constraints
+            if constraint.name == "ck_upload_objects_status"
+        )
+        check_calls = [
+            call for call in calls_for(migration, "create_check_constraint")
+            if call.args and isinstance(call.args[0], ast.Constant)
+            and call.args[0].value == "ck_upload_objects_status"
+            and ast.literal_eval(call.args[2]) == str(orm_constraint.sqltext)
+        ]
+        self.assertEqual(len(check_calls), 1)
+        self.assertIn("UPDATE upload_objects SET status = 'quarantined' WHERE status = 'ready'", migration)
 
 
 if __name__ == "__main__":

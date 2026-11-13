@@ -211,20 +211,27 @@ def _resolve_user(db: Session, identity: VerifiedIdentity) -> User:
     return user
 
 
-def _current_user_response(db: Session, user: User) -> CurrentUserResponse:
+def _current_user_response(
+    db: Session,
+    user: User,
+    *,
+    is_platform_admin: bool | None = None,
+) -> CurrentUserResponse:
     rows = db.execute(
         select(Tenant.id, Tenant.name, TenantMembership.role)
         .join(TenantMembership, TenantMembership.tenant_id == Tenant.id)
         .where(TenantMembership.user_id == user.id, TenantMembership.status == "active", Tenant.status == "active")
         .order_by(Tenant.name)
     ).all()
-    admin_record = db.get(PlatformAdmin, user.id)
-    is_owner_email = bool(user.email and user.email.strip().lower() == settings.PLATFORM_ADMIN_EMAIL.strip().lower())
+    if is_platform_admin is None:
+        admin_record = db.get(PlatformAdmin, user.id)
+        is_owner_email = bool(user.email and user.email.strip().lower() == settings.PLATFORM_ADMIN_EMAIL.strip().lower())
+        is_platform_admin = admin_record is not None and admin_record.revoked_at is None and is_owner_email
     return CurrentUserResponse(
         user_id=user.id,
         email=user.email,
         memberships=[MembershipSummary(tenant_id=row.id, tenant_name=row.name, role=row.role) for row in rows],
-        is_platform_admin=admin_record is not None and admin_record.revoked_at is None and is_owner_email,
+        is_platform_admin=is_platform_admin,
     )
 
 
@@ -992,7 +999,7 @@ def current_user(
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_db),
 ) -> CurrentUserResponse:
-    return _current_user_response(db, identity.user)
+    return _current_user_response(db, identity.user, is_platform_admin=identity.is_platform_admin)
 
 
 @router.post("/logout", status_code=204)

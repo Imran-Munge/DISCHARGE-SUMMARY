@@ -18,24 +18,6 @@ function assertPersistedDraft(result, encounterId) {
   }
 }
 
-function scanJobState(status) {
-  switch (status) {
-    case "queued": return "Waiting";
-    case "running": return "Processing";
-    case "clean": return "Completed";
-    case "rejected": return "Failed";
-    case "failed": return "Failed";
-    default: return "Waiting";
-  }
-}
-
-function scanDetailFor(failedUpload) {
-  if (!failedUpload) return undefined;
-  if (failedUpload.scan_error_code) return `Scanner error: ${failedUpload.scan_error_code}`;
-  if (failedUpload.scan_job_status === "rejected") return "File rejected by security validation.";
-  return "Scan failed.";
-}
-
 async function finishSummary({ encounterId, save, uploadsReady, process, onState }) {
   if (!isValidEncounterId(encounterId)) throw new Error("A valid encounter ID is required before AI processing can start.");
   onState("saving");
@@ -43,7 +25,7 @@ async function finishSummary({ encounterId, save, uploadsReady, process, onState
   const savedId = saved?.id || encounterId;
   if (!isValidEncounterId(savedId)) throw new Error("A valid encounter ID is required before AI processing can start.");
   const ready = typeof uploadsReady === "function" ? await uploadsReady(savedId) : uploadsReady;
-  if (ready !== true) throw new Error("Finish uploading files and wait until the document scan is complete before processing.");
+  if (ready !== true) throw new Error("Finish uploading the document before processing.");
   onState("starting");
   await new Promise((resolve) => setTimeout(resolve, 0));
   const result = await process(savedId);
@@ -64,18 +46,11 @@ function createFinishRunner() {
 }
 
 function processingTimeline(uploads, finishState, response, pdfStatus, doctorReviewCompleted, canProceedToDoctorReview, pdfEligible) {
-  const scanStates = uploads.map((upload) => scanJobState(upload.scan_job_status));
   pdfStatus = pdfStatus ?? "idle";
   doctorReviewCompleted = doctorReviewCompleted ?? false;
   canProceedToDoctorReview = canProceedToDoctorReview ?? false;
   pdfEligible = pdfEligible ?? false;
-  const failedUpload = uploads.find((upload) => upload.scan_job_status === "rejected" || upload.scan_job_status === "failed");
-  const scanState = scanStates.includes("Failed") ? "Failed"
-    : scanStates.includes("Processing") ? "Processing"
-    : scanStates.includes("Waiting") ? "Waiting"
-    : uploads.length > 0 && scanStates.every((state) => state === "Completed") ? "Completed"
-    : "Waiting";
-  const pipelineActive = (finishState === "processing_accepted" || finishState === "processing") && !response;
+  const failedUpload = uploads.find((upload) => upload.status === "rejected");
   const statuses = response?.stage_statuses || {};
   const toStage = (key) => {
     const value = statuses[key];
@@ -104,8 +79,8 @@ function processingTimeline(uploads, finishState, response, pdfStatus, doctorRev
     : pdfEligible ? "Waiting" : "Blocked";
 
   return [
-    { name: "Security Scan", state: scanState, detail: scanDetailFor(failedUpload) },
-    { name: "PDF/DOCX Extraction", state: (pipelineActive && scanState === "Completed") ? "Processing" : toStage("extract_documents"), detail: extractionDetail },
+    { name: "Document eligibility", state: failedUpload ? "Failed" : uploads.length ? "Completed" : "Waiting", detail: failedUpload ? "Upload validation rejected this file." : "Private upload validation succeeded; malware scanning is disabled." },
+    { name: "Document Extraction", state: toStage("extract_documents"), detail: extractionDetail },
     { name: "OCR Fallback", state: toStage("ocr"), detail: statuses.ocr === "skipped" ? "Not needed for selectable-text documents" : undefined },
     { name: "Audio Transcription", state: toStage("transcribe_audio"), detail: statuses.transcribe_audio === "skipped" ? "No audio supplied" : undefined },
     { name: "Clinical Normalization", state: toStage("normalize"), detail: statuses.normalize === "error" ? errorDetail : undefined },

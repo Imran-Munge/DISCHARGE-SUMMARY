@@ -247,7 +247,7 @@ class TenantInvitation(UUIDPrimaryKey, Timestamped, Base):
 class UploadObject(UUIDPrimaryKey, Timestamped, Base):
     __tablename__ = "upload_objects"
     __table_args__ = (
-        CheckConstraint("status IN ('pending_upload', 'quarantined', 'clean', 'rejected')", name="ck_upload_objects_status"),
+        CheckConstraint("status IN ('pending_upload', 'ready', 'quarantined', 'clean', 'rejected')", name="ck_upload_objects_status"),
         CheckConstraint("expected_bytes > 0", name="ck_upload_objects_expected_bytes"),
         Index("ix_upload_objects_tenant_created", "tenant_id", "created_at"),
         Index("ix_upload_objects_encounter", "encounter_id"),

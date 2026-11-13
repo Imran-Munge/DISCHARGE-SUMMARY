@@ -130,6 +130,7 @@ class UploadCreateRequest(BaseModel):
         "application/pdf",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "image/png", "image/jpeg", "image/tiff", "image/webp",
         "audio/mpeg",
         "audio/wav",
         "audio/mp4",
@@ -158,6 +159,7 @@ class EncounterUploadResponse(BaseModel):
     content_type: str
     expected_bytes: int
     status: str
+    processing_eligible: bool = False
     created_at: datetime
     scan_job_status: str | None = None
     scan_attempt_count: int | None = None

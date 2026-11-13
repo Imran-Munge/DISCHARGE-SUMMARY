@@ -2,6 +2,7 @@ from __future__ import annotations
 from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from app.core.config import settings
 from app.models import DischargeSummary, Encounter, UploadObject
 from app.services.ai.contracts import EncounterContext, SourceArtifact
 from app.services.ai.transcription_contracts import TranscriptionResult
@@ -13,6 +14,7 @@ DOCUMENT_PREFIXES = (
     "application/pdf",
     "application/vnd.openxmlformats-officedocument",
     "application/msword",
+    "image/",
 )
 AUDIO_PREFIX = "audio/"
 
@@ -30,7 +32,13 @@ def build_encounter_context(
 ) -> EncounterContext:
     """Metadata-only context; tenant and encounter scope are mandatory.
 
-    Only clean uploads are included. Clean audio uploads are optionally
+    Uploads eligible under the configured scanning policy are included.
+    With scanning disabled, `ready` uploads and legacy quarantined uploads
+    are eligible because upload completion already enforced signature, size,
+    checksum and authenticated-storage validation. A scan result is never
+    fabricated, and no scan-job state is consulted.
+    Clean uploads from a previously enabled scanner remain eligible. Audio
+    uploads are optionally
     transcribed via the injected TranscriptionService; transcription results
     are appended to EncounterContext.transcripts. Private file reads,
     extraction, OCR are separate pipeline stages.
@@ -56,8 +64,13 @@ def build_encounter_context(
     uploads = db.scalars(select(UploadObject).where(
         UploadObject.encounter_id == encounter.id,
         UploadObject.tenant_id == tenant_id,
-        UploadObject.status == "clean",
     ).order_by(UploadObject.created_at.asc())).all()
+    eligible_uploads = []
+    for upload in uploads:
+        if upload.status in ("ready", "clean"):
+            eligible_uploads.append(upload)
+        elif not settings.MALWARE_SCANNING_ENABLED and upload.status == "quarantined":
+            eligible_uploads.append(upload)
 
     artifacts = []
     transcripts = []
@@ -67,7 +80,7 @@ def build_encounter_context(
     storage = None
     storage_unavailable = False
 
-    for upload in uploads:
+    for upload in eligible_uploads:
         kind = _artifact_kind(upload.content_type)
         if kind is None:
             warnings.append(f"Unsupported artifact type excluded: {upload.id}")

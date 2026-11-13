@@ -5,6 +5,7 @@ the local environment has no upload bucket configured; no object is uploaded.
 Only uniquely named synthetic test rows are cleaned up. Audit rows remain append-only.
 """
 import os
+import re
 import secrets
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -12,7 +13,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
 from app.core.authz import token_digest
@@ -70,6 +71,22 @@ class SummaryUploadPostgresTests(unittest.TestCase):
         finally:
             self.admin_client.close()
             self.hospital_client.close()
+
+    def test_upload_status_constraint_matches_orm(self):
+        with Session(engine) as db:
+            definition, validated = db.execute(text("""
+                SELECT pg_get_constraintdef(oid), convalidated
+                FROM pg_constraint
+                WHERE conrelid = 'upload_objects'::regclass
+                  AND conname = 'ck_upload_objects_status'
+            """)).one()
+        orm_definition = str(next(
+            constraint.sqltext for constraint in UploadObject.__table__.constraints
+            if constraint.name == "ck_upload_objects_status"
+        ))
+        self.assertTrue(validated)
+        self.assertEqual(set(re.findall(r"'([^']+)'", definition)), set(re.findall(r"'([^']+)'", orm_definition)))
+        self.assertIn("'ready'", definition)
 
     def test_patient_encounter_upload_refs_persist_after_fresh_session(self):
         username = f"summary-upload-{self.suffix}"

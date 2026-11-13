@@ -51,23 +51,28 @@ def get_authenticated_user(
     token = request.cookies.get(settings.AUTH_COOKIE_NAME)
     if not token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    session = db.scalar(
-        select(AuthSession).where(
+    auth_row = db.execute(
+        select(AuthSession, User, PlatformAdmin)
+        .join(User, User.id == AuthSession.user_id)
+        .outerjoin(PlatformAdmin, PlatformAdmin.user_id == AuthSession.user_id)
+        .where(
             AuthSession.token_hash == token_digest(token),
             AuthSession.revoked_at.is_(None),
             AuthSession.expires_at > datetime.now(timezone.utc),
         )
-    )
-    if session is None or session.user.status != "active":
+    ).first()
+    if auth_row is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    platform_admin = db.get(PlatformAdmin, session.user_id)
+    session, user, platform_admin = auth_row
+    if user.status != "active":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
     is_platform_admin = (
         platform_admin is not None
         and platform_admin.revoked_at is None
-        and session.user.email is not None
-        and session.user.email.strip().lower() == settings.PLATFORM_ADMIN_EMAIL.strip().lower()
+        and user.email is not None
+        and user.email.strip().lower() == settings.PLATFORM_ADMIN_EMAIL.strip().lower()
     )
-    return AuthenticatedUser(session.user, session, is_platform_admin)
+    return AuthenticatedUser(user, session, is_platform_admin)
 
 
 def require_tenant_membership(

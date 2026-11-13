@@ -17,6 +17,8 @@ from app.services.ai.ocr_interface import OcrServiceInterface
 SUPPORTED_DOCUMENT_CONTENT_TYPES = frozenset({
     "application/pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "image/png", "image/jpeg", "image/tiff", "image/webp",
 })
 
 
@@ -35,7 +37,7 @@ class DocumentExtractorInterface(ABC):
 class DocumentExtractorService(DocumentExtractorInterface):
     """Routes document extraction to the format-specific extractor.
 
-    Supported formats: PDF, DOCX. Unsupported formats return an
+    Supported formats: PDF, DOCX, and OCR-processed images. Unsupported formats return an
     "unsupported" status result without attempting extraction.
 
     PDF extraction can optionally use an OCR service for scanned pages.
@@ -43,17 +45,28 @@ class DocumentExtractorService(DocumentExtractorInterface):
 
     def __init__(self, ocr_service: Optional[OcrServiceInterface] = None) -> None:
         from app.services.ai.docx_extractor import DocxExtractor
+        from app.services.ai.image_extractor import ImageExtractor
+        from app.services.ai.xlsx_extractor import XlsxExtractor
         from app.services.ai.pdf_extractor import PdfExtractor
 
         self._ocr_service = ocr_service
         self._extractors: dict[str, DocumentExtractorInterface] = {
             "application/pdf": PdfExtractor(ocr_service=ocr_service),
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document": DocxExtractor(),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": XlsxExtractor(),
+            "image/png": ImageExtractor(ocr_service),
+            "image/jpeg": ImageExtractor(ocr_service),
+            "image/tiff": ImageExtractor(ocr_service),
+            "image/webp": ImageExtractor(ocr_service),
         }
 
     def extract(self, *, upload_id: UUID, filename: str, content_type: str, body: bytes) -> DocumentExtractionResult:
         normalized = (content_type or "").lower().strip()
 
+        if normalized == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":
+            return self._extractors[normalized].extract(upload_id=upload_id, filename=filename, body=body)
+        if normalized.startswith("image/") and normalized in self._extractors:
+            return self._extractors[normalized].extract(upload_id=upload_id, filename=filename, content_type=normalized, body=body)
         if normalized not in SUPPORTED_DOCUMENT_CONTENT_TYPES:
             return DocumentExtractionResult(
                 upload_id=upload_id,

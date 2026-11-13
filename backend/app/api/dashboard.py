@@ -20,41 +20,45 @@ def dashboard_stats(
     db: Session = Depends(get_tenant_db),
 ) -> DashboardStats:
     tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
-
-    total_patients = db.scalar(
-        select(func.count(Patient.id)).where(Patient.tenant_id == tenant_id)
-    ) or 0
-
-    reports_generated = db.scalar(
-        select(func.count(DischargeSummary.id)).where(
-            DischargeSummary.status == "approved",
-            DischargeSummary.tenant_id == tenant_id,
-        )
-    ) or 0
-
-    saved_drafts = db.scalar(
-        select(func.count(DischargeSummary.id)).where(
-            DischargeSummary.status == "draft",
-            DischargeSummary.tenant_id == tenant_id,
-        )
-    ) or 0
-
     now = datetime.now(timezone.utc)
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
-    reports_this_month = db.scalar(
-        select(func.count(DischargeSummary.id)).where(
-            DischargeSummary.status == "approved",
-            DischargeSummary.created_at >= month_start,
-            DischargeSummary.tenant_id == tenant_id,
+    stats = db.execute(
+        select(
+            select(func.count(Patient.id))
+            .where(Patient.tenant_id == tenant_id)
+            .scalar_subquery()
+            .label("total_patients"),
+            select(func.count(DischargeSummary.id))
+            .where(
+                DischargeSummary.status == "approved",
+                DischargeSummary.tenant_id == tenant_id,
+            )
+            .scalar_subquery()
+            .label("reports_generated"),
+            select(func.count(DischargeSummary.id))
+            .where(
+                DischargeSummary.status == "draft",
+                DischargeSummary.tenant_id == tenant_id,
+            )
+            .scalar_subquery()
+            .label("saved_drafts"),
+            select(func.count(DischargeSummary.id))
+            .where(
+                DischargeSummary.status == "approved",
+                DischargeSummary.created_at >= month_start,
+                DischargeSummary.tenant_id == tenant_id,
+            )
+            .scalar_subquery()
+            .label("reports_this_month"),
         )
-    ) or 0
+    ).one()
 
     return DashboardStats(
-        total_patients=total_patients,
-        reports_generated=reports_generated,
-        saved_drafts=saved_drafts,
-        reports_this_month=reports_this_month,
+        total_patients=stats.total_patients or 0,
+        reports_generated=stats.reports_generated or 0,
+        saved_drafts=stats.saved_drafts or 0,
+        reports_this_month=stats.reports_this_month or 0,
     )
 
 

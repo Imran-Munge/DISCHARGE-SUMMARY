@@ -25,6 +25,7 @@ from app.services.upload_scan_jobs import (
     renew_scan_job_lease,
 )
 from app.services.ai.repository import _get_upload
+from app.api import uploads as uploads_api
 from app.api.uploads import complete_upload, list_encounter_uploads, retry_upload_scan
 
 
@@ -71,6 +72,14 @@ class UploadScanPipelineTests(unittest.TestCase):
             job_id, token = job.id, job.lease_token
         with Session(self.engine) as db:
             return finish_scan_job(db, job_id=job_id, token=token, result=result, error_code=error)
+
+    def _make_pending(self):
+        with Session(self.engine) as db:
+            upload = db.get(UploadObject, self.upload_id)
+            upload.status = "pending_upload"
+            upload.storage_key = f"asset-{uuid4()}"
+            db.delete(db.scalar(select(UploadScanJob).where(UploadScanJob.upload_id == upload.id)))
+            db.commit()
 
     def test_clean_result_clears_upload_and_audits_transition(self):
         self.assertTrue(self._run_result("clean"))
@@ -152,20 +161,119 @@ class UploadScanPipelineTests(unittest.TestCase):
             self.assertEqual(rows[0].scan_attempt_count, 0)
             self.assertEqual(rows[0].scan_max_attempts, 8)
 
-    def test_upload_completion_quarantines_and_enqueues_atomically(self):
+    def test_upload_completion_marks_ready_without_scan_when_scanning_disabled(self):
+        self._make_pending()
         with Session(self.engine) as db:
-            upload = db.get(UploadObject, self.upload_id)
-            upload.status = "pending_upload"
-            db.commit()
             request = Request({"type": "http", "headers": [], "method": "POST", "path": "/"})
             identity = SimpleNamespace(user=SimpleNamespace(id=self.user_id))
             storage = SimpleNamespace(read_private_object=lambda *_: b"safe-content")
             with patch("app.api.uploads.CloudinaryUploadStorage", return_value=storage) as constructor:
                 constructor.validate = lambda *_: None
                 response = complete_upload(self.tenant_id, self.upload_id, request, None, identity, db)
+            self.assertEqual(response.status, "ready")
+            self.assertIsNone(db.scalar(select(UploadScanJob).where(UploadScanJob.upload_id == self.upload_id)))
+        with Session(self.engine) as fresh_db:
+            persisted = fresh_db.get(UploadObject, self.upload_id)
+            self.assertEqual(persisted.status, "ready")
+            self.assertIsNotNone(fresh_db.scalar(select(AuditEvent).where(
+                AuditEvent.action == "upload.ready",
+                AuditEvent.resource_id == self.upload_id,
+            )))
+
+    def test_upload_completion_quarantines_and_enqueues_when_scanning_enabled(self):
+        self._make_pending()
+        with Session(self.engine) as db:
+            request = Request({"type": "http", "headers": [], "method": "POST", "path": "/"})
+            identity = SimpleNamespace(user=SimpleNamespace(id=self.user_id))
+            storage = SimpleNamespace(read_private_object=lambda *_: b"safe-content")
+            with patch("app.api.uploads.CloudinaryUploadStorage", return_value=storage) as constructor, \
+                 patch.object(settings, "MALWARE_SCANNING_ENABLED", True):
+                constructor.validate = lambda *_: None
+                response = complete_upload(self.tenant_id, self.upload_id, request, None, identity, db)
             self.assertEqual(response.status, "quarantined")
-            job = db.scalar(select(UploadScanJob).where(UploadScanJob.upload_id == self.upload_id))
-            self.assertEqual(job.status, "queued")
+            self.assertEqual(db.scalar(select(UploadScanJob).where(UploadScanJob.upload_id == self.upload_id)).status, "queued")
+
+    def test_completed_upload_is_returned_by_tenant_scoped_listing(self):
+        self._make_pending()
+        with Session(self.engine) as db:
+            patient = Patient(
+                tenant_id=self.tenant_id, owner_user_id=self.user_id,
+                patient_code=f"PT-{uuid4().hex[:10]}", name="Synthetic Patient", phone="+919876543210",
+            )
+            db.add(patient)
+            db.flush()
+            encounter = Encounter(
+                tenant_id=self.tenant_id, patient_id=patient.id,
+                encounter_number=f"ENC-{uuid4().hex[:8]}", created_by_user_id=self.user_id,
+            )
+            db.add(encounter)
+            db.flush()
+            upload = db.get(UploadObject, self.upload_id)
+            upload.encounter_id = encounter.id
+            db.commit()
+            request = Request({"type": "http", "headers": [], "method": "POST", "path": "/"})
+            identity = SimpleNamespace(user=SimpleNamespace(id=self.user_id))
+            storage = SimpleNamespace(read_private_object=lambda *_: b"safe-content")
+            with patch("app.api.uploads.CloudinaryUploadStorage", return_value=storage) as constructor:
+                constructor.validate = lambda *_: None
+                complete_upload(self.tenant_id, self.upload_id, request, None, identity, db)
+            rows = list_encounter_uploads(self.tenant_id, encounter.id, identity, db)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].upload_id, self.upload_id)
+            self.assertEqual(rows[0].status, "ready")
+            self.assertTrue(rows[0].processing_eligible)
+
+    def test_completion_is_tenant_scoped_and_rejects_non_pending_uploads(self):
+        self._make_pending()
+        with Session(self.engine) as db:
+            other_tenant = Tenant(name="Other tenant", status="active")
+            db.add(other_tenant)
+            db.commit()
+            request = Request({"type": "http", "headers": [], "method": "POST", "path": "/"})
+            identity = SimpleNamespace(user=SimpleNamespace(id=self.user_id))
+            with self.assertRaises(HTTPException) as denied:
+                complete_upload(other_tenant.id, self.upload_id, request, None, identity, db)
+            self.assertEqual(denied.exception.status_code, 404)
+            self.assertEqual(db.get(UploadObject, self.upload_id).status, "pending_upload")
+
+            upload = db.get(UploadObject, self.upload_id)
+            upload.status = "clean"
+            db.commit()
+            with self.assertRaises(HTTPException) as invalid:
+                complete_upload(self.tenant_id, self.upload_id, request, None, identity, db)
+            self.assertEqual(invalid.exception.status_code, 409)
+            self.assertEqual(db.get(UploadObject, self.upload_id).status, "clean")
+
+    def test_database_constraint_matches_ready_lifecycle_and_rejects_unknown_status(self):
+        with Session(self.engine) as db:
+            upload = db.get(UploadObject, self.upload_id)
+            upload.status = "not_a_status"
+            with self.assertRaises(IntegrityError):
+                db.commit()
+            db.rollback()
+            self.assertEqual(db.get(UploadObject, self.upload_id).status, "quarantined")
+
+    def test_failed_completion_rolls_back_and_leaves_session_usable(self):
+        self._make_pending()
+        original_record_event = uploads_api.record_event
+
+        def fail_after_audit(*args, **kwargs):
+            event = original_record_event(*args, **kwargs)
+            event.actor_type = "invalid"
+            return event
+
+        with Session(self.engine) as db:
+            request = Request({"type": "http", "headers": [], "method": "POST", "path": "/"})
+            identity = SimpleNamespace(user=SimpleNamespace(id=self.user_id))
+            storage = SimpleNamespace(read_private_object=lambda *_: b"safe-content")
+            with patch("app.api.uploads.CloudinaryUploadStorage", return_value=storage), \
+                 patch("app.api.uploads.record_event", side_effect=fail_after_audit):
+                with self.assertRaises(HTTPException) as caught:
+                    complete_upload(self.tenant_id, self.upload_id, request, None, identity, db)
+            self.assertEqual(caught.exception.status_code, 503)
+            self.assertEqual(db.get(UploadObject, self.upload_id).status, "pending_upload")
+        with Session(self.engine) as fresh_db:
+            self.assertEqual(fresh_db.get(UploadObject, self.upload_id).status, "pending_upload")
 
     def test_stale_lease_cannot_finalize_job(self):
         with Session(self.engine) as db:
@@ -260,7 +368,8 @@ class UploadScanPipelineTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as caught:
                 retry_upload_scan(uuid4(), self.upload_id, request, None, identity, db)
             self.assertEqual(caught.exception.status_code, 404)
-            response = retry_upload_scan(self.tenant_id, self.upload_id, request, None, identity, db)
+            with patch.object(settings, "MALWARE_SCANNING_ENABLED", True):
+                response = retry_upload_scan(self.tenant_id, self.upload_id, request, None, identity, db)
             self.assertEqual(response.status, "quarantined")
             self.assertEqual(job.status, "queued")
             self.assertEqual(job.attempt_count, 0)

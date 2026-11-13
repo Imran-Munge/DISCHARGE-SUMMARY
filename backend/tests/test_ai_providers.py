@@ -729,9 +729,10 @@ def test_openrouter_model_selection_is_configurable():
 
     from app.services.ai.providers_real import OpenRouterNormalizationProvider, OpenRouterGenerationProvider
 
-    # anthropic/claude-haiku-5.5 is not a known OpenRouter model ID, so
-    # startup validation substitutes the validated default.
-    assert settings.AI_MODEL == "anthropic/claude-3-haiku"
+    # anthropic/claude-3-haiku is not a known OpenRouter model ID (replaced by
+    # anthropic/claude-haiku-5.5 at startup to avoid mid-request provider failures),
+    # so startup validation substitutes the validated default.
+    assert settings.AI_MODEL == "anthropic/claude-haiku-5.5"
     assert "gemini" not in settings.AI_MODEL
     assert "claude-3-sonnet-20240229" not in inspect.getsource(OpenRouterNormalizationProvider.normalize)
     assert "claude-3-sonnet-20240229" not in inspect.getsource(OpenRouterGenerationProvider.generate)

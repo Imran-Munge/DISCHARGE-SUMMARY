@@ -38,7 +38,8 @@ type StoredUpload = {
   original_filename: string;
   content_type: string;
   expected_bytes: number;
-  status: "pending_upload" | "quarantined" | "clean" | "rejected";
+  status: "pending_upload" | "ready" | "quarantined" | "clean" | "rejected";
+  processing_eligible: boolean;
   scan_job_status?: "queued" | "running" | "clean" | "rejected" | "failed" | null;
   scan_error_code?: string | null;
   created_at: string;
@@ -92,6 +93,7 @@ type PipelineStatus = {
   encounter_id: string;
   overall_status: "success" | "partial" | "empty" | "error" | "queued" | "running" | "not_started";
   job_status: "queued" | "running" | "completed" | "failed" | "cancelled" | null;
+  execution_id: string | null;
   stage_statuses: Record<string, string>;
   provider_modes: Record<string, string>;
   validation_issues: ValidationIssue[];
@@ -121,6 +123,13 @@ type DraftDetails = {
 const DOCUMENT_TYPES: Record<string, string> = {
   pdf: "application/pdf",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  tif: "image/tiff",
+  tiff: "image/tiff",
+  webp: "image/webp",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 };
 const AUDIO_TYPES: Record<string, string> = {
   mp3: "audio/mpeg",
@@ -147,8 +156,9 @@ function formatSize(bytes: number): string {
 
 
 function statusText(status: StoredUpload["status"]): string {
-  if (status === "clean") return "Scanned and available";
-  if (status === "quarantined") return "Received · scan pending";
+  if (status === "ready") return "Ready for processing";
+  if (status === "clean") return "Available";
+  if (status === "quarantined") return "Ready for processing";
   if (status === "rejected") return "Rejected by file validation";
   return "Upload not confirmed";
 }
@@ -238,6 +248,50 @@ function CreateSummaryPageInner() {
   const [newPatientEmail, setNewPatientEmail] = useState("");
   const [recording, setRecording] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Fetch doctor review checkpoint when encounter loads
+  useEffect(() => {
+    let cancelled = false;
+    if (encounter) {
+      (async () => {
+        try {
+          const response = await fetch(`${API}/v1/encounters/${encounter.id}/doctor-review/checkpoint`, {
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+          });
+          if (cancelled) return;
+          if (!response.ok) {
+            const text = await response.text();
+            throw new Error(`Checkpoint failed: ${response.status}`);
+          }
+          const data = await response.json();
+          if (!cancelled) {
+            setNormalizedStatus(data.normalized_status || "empty");
+            setHasClinicalData(data.has_clinical_data || false);
+            setSourceReferences(data.source_references || []);
+            setCheckpointWarnings(data.warnings || []);
+            setCheckpointErrors(data.errors || []);
+          }
+        } catch (err) {
+          if (!cancelled) {
+            setCheckpointErrors(["Unable to load checkpoint data"]);
+            setNormalizedStatus("empty");
+            setHasClinicalData(false);
+          }
+        }
+      })();
+    }
+    return () => { cancelled = true; };
+  }, [encounter?.id]);
+
+  // Doctor review checkpoint state
+  const [normalizedStatus, setNormalizedStatus] = useState("empty");
+  const [hasClinicalData, setHasClinicalData] = useState(false);
+  const [sourceReferences, setSourceReferences] = useState<string[]>([]);
+  const [checkpointWarnings, setCheckpointWarnings] = useState<string[]>([]);
+  const [checkpointErrors, setCheckpointErrors] = useState<string[]>([]);
+  const [isSavingDraft, setIsSavingDraft] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const queuedFilesRef = useRef<QueuedFile[]>([]);
   const documentSelectionLockRef = useRef(false);
@@ -316,10 +370,11 @@ function CreateSummaryPageInner() {
     }
   }
 
-  async function loadDraftDetails() {
+  async function loadDraftDetails(forExecutionId?: string | null) {
     if (!encounter) return;
     try {
-      const data = await requestJson<DraftDetails>('/v1/encounters/' + encounter.id + '/draft');
+      const executionQuery = forExecutionId ? `?execution_id=${encodeURIComponent(forExecutionId)}` : "";
+      const data = await requestJson<DraftDetails>('/v1/encounters/' + encounter.id + '/draft' + executionQuery);
       setDraftDetails(data);
       if (data.sections) {
         const clinicalNotes = Object.values(data.sections)
@@ -329,21 +384,26 @@ function CreateSummaryPageInner() {
         if (clinicalNotes.trim()) setNotes(clinicalNotes);
       }
     } catch (error) {
-      console.error('Failed to load draft details:', error);
+      // Silently handle 404 or missing draft without triggering a full page crash/overlay
+      const err = error as Error & { status?: number };
+      if (err.status === 404) {
+        setDraftDetails(null);
+      } else {
+        console.error('Failed to load draft details:', error);
+      }
     }
   }
 
-  async function loadPipelineStatus(encounterId: string) {
+  async function loadPipelineStatus(encounterId: string): Promise<PipelineStatus | null> {
     const requestId = ++pipelineRequestRef.current;
     setPipelineLoading(true);
     try {
       const data = await requestJson<PipelineStatus>(`/v1/encounters/${encounterId}/pipeline-status`);
       // Stale response protection: ignore responses from superseded requests.
-      if (requestId !== pipelineRequestRef.current) return;
+      if (requestId !== pipelineRequestRef.current) return null;
       setPipelineStatus(data);
-      if (data.job_status === "completed" || data.draft_exists || data.overall_status === "partial") {
-        // A completed job or a persisted draft means generation finished
-        // (success or partial with warnings): enable clinician review.
+      if (data.draft_exists) {
+        // Only set finished/completed and fetch draft details if draft_exists is true
         setFinishState("completed");
         if (!aiResponse) {
           void loadDraftDetails();
@@ -354,9 +414,10 @@ function CreateSummaryPageInner() {
         setFinishState("failed");
         setFinishError(data.errors.length > 0 ? data.errors.join(" ") : "AI processing failed.");
       }
+      return data;
     } catch (error) {
       // Stale response protection: ignore errors from superseded requests.
-      if (requestId !== pipelineRequestRef.current) return;
+      if (requestId !== pipelineRequestRef.current) return null;
       const err = error as Error & { status?: number };
       if (err.status === 404) {
         // No pipeline activity yet for this encounter; not an error.
@@ -364,6 +425,7 @@ function CreateSummaryPageInner() {
       } else if (err.status !== 401) {
         console.error("Failed to load pipeline status:", error);
       }
+      return null;
     } finally {
       // Stale response protection: only clear loading for the latest request.
       if (requestId === pipelineRequestRef.current) {
@@ -472,13 +534,13 @@ function CreateSummaryPageInner() {
   const selectedPatient = patients.find((patient) => patient.id === patientId) || null;
 const documents = storedUploads.filter((upload) => !upload.content_type.startsWith("audio/"));
 const audioUploads = storedUploads.filter((upload) => upload.content_type.startsWith("audio/"));
-const acceptedDocumentCount = documents.filter((upload) => upload.status === "quarantined" || upload.status === "clean").length;
+const acceptedDocumentCount = documents.filter((upload) => upload.processing_eligible).length;
 const documentQueue = queuedFiles.filter((item) => item.kind === "document");
 const audioQueue = queuedFiles.filter((item) => item.kind === "audio");
 const isDoctor = currentUser?.memberships.some((m) => m.role === "doctor") ?? false;
 
-const uploadsAllClean = storedUploads.length > 0 && storedUploads.every((upload) => upload.status === "clean");
-const hasFailedUpload = storedUploads.some((upload) => upload.status === "rejected" || upload.scan_job_status === "failed");
+const uploadsAllClean = storedUploads.length > 0 && storedUploads.every((upload) => upload.processing_eligible);
+const hasFailedUpload = storedUploads.some((upload) => upload.status === "rejected");
 const canStartProcessing = uploadsAllClean && !hasFailedUpload && !busy;
 const processingActive =
   finishState === "processing_accepted" || finishState === "processing" || finishState === "saving" || finishState === "starting";
@@ -964,29 +1026,32 @@ async function runAiProcessing() {
     return;
   }
 
-  // Authoritative pre-check: all required uploads must be confirmed clean by
-  // the backend before AI processing can start. Do not depend on stale client
-  // state or on the upload request having succeeded.
+  // Authoritative pre-check against backend upload state; scanner state is not
+  // part of eligibility while malware scanning is disabled.
   const allUploads = await requestJson<StoredUpload[]>(
     `/v1/tenants/${encounter.tenant_id}/uploads?encounter_id=${encodeURIComponent(encounter.id)}`,
   );
   const failedUpload = allUploads.find(
-    (upload) => upload.status === "rejected" || upload.scan_job_status === "failed",
+    (upload) => upload.status === "rejected",
   );
   if (failedUpload) {
     setBusy(true);
     setFinishError(
-      `File "${failedUpload.original_filename || failedUpload.upload_id}" failed security validation. Remove it or upload a clean file before processing.`,
+      `File "${failedUpload.original_filename || failedUpload.upload_id}" failed upload validation. Remove it before processing.`,
     );
     setFinishState("failed");
     setBusy(false);
     return;
   }
-  if (allUploads.length === 0 || !allUploads.every((upload) => upload.status === "clean")) {
-    setBusy(true);
-    setFinishError("All uploaded documents must complete security scanning before AI processing can start.");
-    setFinishState("failed");
-    setBusy(false);
+  if (allUploads.length === 0 || !allUploads.every((upload) => upload.processing_eligible)) {
+    setStoredUploads(allUploads);
+    setFinishError("");
+    setFinishState(allUploads.some((upload) => upload.status === "rejected")
+      ? "failed"
+      : "awaiting_scan");
+    if (allUploads.some((upload) => upload.status === "rejected")) {
+      showErrorToast("A file failed upload validation. Remove it before processing.");
+    }
     return;
   }
   setStoredUploads(allUploads);
@@ -1016,15 +1081,20 @@ async function runAiProcessing() {
             `/v1/tenants/${encounter.tenant_id}/uploads?encounter_id=${encodeURIComponent(encounter.id)}`,
           );
           setStoredUploads(rows);
-          if (rows.some((upload) => upload.status === "rejected" || upload.scan_job_status === "failed")) {
-            throw new Error("A file failed security validation. Remove it or upload a clean file before processing.");
+          if (rows.some((upload) => upload.status === "rejected")) {
+            throw new Error("A file failed upload validation. Remove it before processing.");
           }
-          if (rows.length > 0 && rows.every((upload) => upload.status === "clean")) return true;
-          await new Promise((resolve) => window.setTimeout(resolve, 2000));
+          if (rows.length > 0 && rows.every((upload) => upload.processing_eligible)) return true;
+          await new Promise((resolve) => window.setTimeout(resolve, 500));
         }
-        throw new Error("File security scanning is taking longer than expected. Try again in a moment.");
+        throw new Error("Upload completion is taking longer than expected. Try again in a moment.");
       },
-      process: (id) => requestJson<AiSummaryResponse>(`/v1/encounters/${id}/ai-summary`, { method: "POST" }),
+      process: async (id) => {
+        const response = await requestJson<AiSummaryResponse>(`/v1/encounters/${id}/ai-summary`, { method: "POST" });
+        setAiResponse(response);
+        if (response.execution_id) setExecutionId(response.execution_id);
+        return response;
+      },
       onState: (state) => {
         // The page owns "processing_accepted". The runner drives
         // "processing" while the synchronous POST is in flight and
@@ -1042,13 +1112,13 @@ async function runAiProcessing() {
       // Poll the authoritative pipeline status until the job reaches a
       // terminal state so the UI (and any backend error messages) reflect
       // the real result of the synchronous POST.
-      await awaitTerminalPipelineStatus(encounter.id);
-      if (pipelineStatus?.job_status === "failed" || pipelineStatus?.overall_status === "error") {
+      const terminalStatus = await awaitTerminalPipelineStatus(encounter.id);
+      if (terminalStatus?.job_status === "failed" || terminalStatus?.overall_status === "error") {
         // loadPipelineStatus already surfaced the backend error details.
         showErrorToast(finishError || "AI processing failed.");
       } else {
         setFinishState("completed");
-        await loadDraftDetails();
+        await loadDraftDetails(persisted.execution_id);
         showSuccessToast("AI draft generated. A clinician must review it before approval.");
       }
     }
@@ -1068,15 +1138,15 @@ async function runAiProcessing() {
   }
 }
 
-async function awaitTerminalPipelineStatus(encounterId: string) {
+async function awaitTerminalPipelineStatus(encounterId: string): Promise<PipelineStatus | null> {
   for (let attempt = 0; attempt < 10; attempt += 1) {
-    await loadPipelineStatus(encounterId);
-    const status = pipelineStatus;
+    const status = await loadPipelineStatus(encounterId);
     if (status && (status.job_status === "completed" || status.job_status === "failed")) {
-      return;
+      return status;
     }
     await new Promise((resolve) => window.setTimeout(resolve, 1000));
   }
+  return null;
 }
 
 async function markComplete() {
@@ -1087,7 +1157,7 @@ async function markComplete() {
     setEncounter(updated);
     setFinishState("review");
     showSuccessToast("Summary sent for clinician review.");
-    void router.push(`/review/${encounter.id}`);
+    void router.push(`/review/${encounter.id}${executionId ? `?execution_id=${encodeURIComponent(executionId)}` : ""}`);
   } catch (error) {
     showErrorToast(error instanceof Error ? error.message : "The summary could not be sent for review.");
   } finally {
@@ -1097,24 +1167,83 @@ async function markComplete() {
 
 async function saveDraft() {
   if (!encounter || busy) return;
-  setBusy(true);
+  setIsSavingDraft(true);
   setNotice("");
   try {
-    const updated = await requestJson<Encounter>(`/v1/encounters/${encounter.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ clinical_notes: notes.trim() || null }),
+    const response = await fetch(`${API}/v1/encounters/${encounter.id}/doctor-review/draft`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
     });
-    setEncounter(updated);
-    setDrafts((rows) => rows.map((row) => row.id === updated.id ? updated : row));
+    if (response.status === 401) {
+      window.dispatchEvent(new Event("summary-auth-required"));
+      setNotice("Your session has expired. Sign in again to continue.");
+      return;
+    }
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(`Save as draft failed: ${response.status}`);
+    }
+    const data = await response.json();
+    setNormalizedStatus(data.normalized_status || "partial");
+    setHasClinicalData(data.has_clinical_data || false);
+    setSourceReferences(data.source_references || []);
+    setCheckpointWarnings(data.warnings || []);
+    setCheckpointErrors(data.errors || []);
+    setEncounter(data.encounter || encounter);
     setLastSaved(new Date());
-    setNotice("Draft saved.");
+    setNotice("Draft saved successfully.");
   } catch (error) {
     setNotice(error instanceof Error ? error.message : "Draft could not be saved.");
+    setNormalizedStatus("empty");
+    setHasClinicalData(false);
+    setSourceReferences([]);
+    setCheckpointWarnings([]);
+    setCheckpointErrors([]);
   } finally {
-    setBusy(false);
+    setIsSavingDraft(false);
   }
 }
 
+
+async function continueGenerating() {
+  if (!encounter || busy || isGenerating) return;
+  setIsGenerating(true);
+  setNotice("");
+  try {
+    const response = await fetch(`${API}/v1/encounters/${encounter.id}/doctor-review/generate`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+    });
+    if (response.status === 401) {
+      window.dispatchEvent(new Event("summary-auth-required"));
+      setNotice("Your session has expired. Sign in again to continue.");
+      return;
+    }
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(`Continue generating failed: ${response.status}`);
+    }
+    const data = await response.json();
+    setNormalizedStatus(data.normalized_status || "partial");
+    setHasClinicalData(data.has_clinical_data || false);
+    setSourceReferences(data.source_references || []);
+    setCheckpointWarnings(data.warnings || []);
+    setCheckpointErrors(data.errors || []);
+    setEncounter(data.encounter || encounter);
+    setIsGenerating(false);
+    setNotice("Summary generation started.");
+    // Navigate to review page with execution_id
+    const executionId = data.execution_id || data.generation_id;
+    if (executionId) {
+      void router.push(`/review/${encounter.id}?execution_id=${encodeURIComponent(executionId)}`);
+    }
+  } catch (error) {
+    setNotice(error instanceof Error ? error.message : "Could not start generation.");
+    setIsGenerating(false);
+  }
+}
 
 const steps = ["Patient", "Documents", "Audio & Notes", "Review"];
 
@@ -1133,12 +1262,16 @@ return (
           {encounter && (
             <div className="create-summary-save-status">
               <button className="secondary-button" type="button" onClick={() => void saveDraft()} disabled={busy}>
-                <Icon name="check" size={15} /> {busy ? "Saving…" : "Save Draft"}
-              </button>
+                <Icon name="check" size={15} /> {busy ? "Saving…" : "Save Draft"}</button>
               <small>{lastSaved ? `Last saved ${lastSaved.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Saved draft available"}</small>
-            </div>
-          )}
-        </div>
+              {normalizedStatus !== "empty" && (
+                <div className="checkpoint-status" style={{ marginLeft: "1em", fontSize: "0.8em" }}>
+                  <strong>Checkpoint:</strong> {normalizedStatus}{" "}{hasClinicalData ? "• clinical data available" : "• no clinical data"}
+                  {sourceReferences.length > 0 && <span>• {sourceReferences.length} source reference{s}</span>}
+                  {checkpointWarnings.length > 0 && <span style={{ color: "orange" }}>• {checkpointWarnings.join(", ")}</span>}
+                  {checkpointErrors.length > 0 && <span style={{ color: "red" }}>• {checkpointErrors.join(", ")}</span>}
+                </div>
+              )}</div>
         {notice && <div className="intake-feedback" role="status">{notice}</div>}
         {patientError && <div className="intake-feedback intake-feedback-error" role="alert"><span>{patientError}</span><button className="secondary-button" type="button" onClick={() => window.location.reload()}>Retry</button></div>}
 
@@ -1251,13 +1384,13 @@ return (
               <div className="summary-panel-title">
                 <p className="summary-panel-eyebrow eyebrow">STEP 2 · DOCUMENTS</p>
                 <h2>Upload patient documents</h2>
-                <p className="summary-panel-subtitle">Documents are uploaded privately and held for security scanning.</p>
+                <p className="summary-panel-subtitle">Documents are uploaded privately and validated before processing.</p>
               </div>
               <span className="summary-panel-patient-tag">{selectedPatient?.name || encounter.patient.name}</span>
             </header>
             <div className="summary-panel-body">
               <div className={`summary-upload-zone ${documentQueue.length ? "has-selection" : ""}`} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
-                <input ref={fileInputRef} type="file" disabled={busy} accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(event) => { addFiles(event.target.files, "document"); event.target.value = ""; }} />
+                <input ref={fileInputRef} type="file" disabled={busy} accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg,.tif,.tiff,.webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/png,image/jpeg,image/tiff,image/webp" onChange={(event) => { addFiles(event.target.files, "document"); event.target.value = ""; }} />
                 {documentQueue.length === 0 ? (
                   <div className="summary-upload-empty-state">
                     <span className="summary-upload-icon"><Icon name="upload" size={22} /></span>
@@ -1292,7 +1425,7 @@ return (
                     );
                   })
                 )}
-                <input ref={replaceInputRef} className="visually-hidden" type="file" disabled={busy} accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(event) => { replaceQueued(documentQueue[0]?.id || "", event.target.files?.[0]); event.target.value = ""; }} />
+                <input ref={replaceInputRef} className="visually-hidden" type="file" disabled={busy} accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg,.tif,.tiff,.webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/png,image/jpeg,image/tiff,image/webp" onChange={(event) => { replaceQueued(documentQueue[0]?.id || "", event.target.files?.[0]); event.target.value = ""; }} />
               </div>
               {documentQueue.some((item) => item.state !== "uploaded") && (
                 <button className="primary-button summary-upload-button" type="button" onClick={() => void uploadQueued("document")} disabled={busy || documentQueue.some((item) => item.state === "uploading")}>
@@ -1307,7 +1440,7 @@ return (
                 ))}
                 {!documents.length && !documentQueue.length && <p className="summary-empty-files">No documents uploaded yet.</p>}
               </div>
-              <p className="summary-help">Each file is uploaded privately, checksum and file validated, then held in quarantine until scanning completes.</p>
+              <p className="summary-help">Each file is uploaded privately and checked for file type, size, and checksum. Malware scanning is disabled.</p>
               <div className="create-actions">
                 <button className="secondary-button" type="button" onClick={() => setStep(1)}>Back</button>
                 <button className="primary-button" type="button" disabled={acceptedDocumentCount === 0 || busy || documentQueue.some((item) => item.state !== "uploaded")} onClick={() => setStep(3)}>
@@ -1334,7 +1467,7 @@ return (
                 <div className="summary-optional-heading">
                   <div>
                     <h3>Audio recording or file</h3>
-                    <p>Optional · recordings are stored privately and held for scanning.</p>
+                    <p>Optional · recordings are stored privately and validated before processing.</p>
                   </div>
                   <Icon name="mic" size={20} />
                 </div>
@@ -1360,7 +1493,7 @@ return (
                               onClick={() => handleAudioPlay(upload.upload_id, downloadUrl)}
                               aria-label={isPlaying ? `Pause ${upload.original_filename}` : `Play ${upload.original_filename}`}
                               aria-pressed={isPlaying}
-                              disabled={upload.status !== "clean"}
+                              disabled={!(upload.processing_eligible)}
                             >
                               <Icon name={isPlaying ? "pause" : "play"} size={20} />
                             </button>
@@ -1372,8 +1505,8 @@ return (
                             </span>
                           </div>
                           <span className={`summary-file-status ${upload.status}`}>{statusText(upload.status)}</span>
-                          {upload.status !== "clean" && (
-                            <span className="audio-playback-unavailable" title="Audio available after security scan completes">
+                          {!(upload.processing_eligible) && (
+                            <span className="audio-playback-unavailable" title="Audio is available after upload validation">
                               <Icon name="shield-alert" size={16} />
                             </span>
                           )}
@@ -1535,9 +1668,9 @@ return (
                       name={
                         finishState === "failed"
                           ? "shield-alert"
-                          : storedUploads.some((u) => u.status === "rejected" || u.scan_job_status === "failed")
+                          : storedUploads.some((u) => u.status === "rejected")
                           ? "shield-alert"
-                          : storedUploads.some((u) => u.status !== "clean" && u.status !== "rejected")
+                          : storedUploads.some((u) => !["ready", "clean", "quarantined", "rejected"].includes(u.status))
                           ? "clock"
                           : "shield-check"
                       }
@@ -1545,28 +1678,31 @@ return (
                     />
                     <div>
                       <strong>
-                        {finishState === "failed"
+                        {finishState === "failed" && storedUploads.some((u) => u.status === "rejected")
+                          ? "A file failed upload validation."
+                          : finishState === "failed"
                           ? "Processing needs attention."
-                          : storedUploads.some((u) => u.status === "rejected" || u.scan_job_status === "failed")
-                          ? "A file failed security validation."
-                          : storedUploads.some((u) => u.status !== "clean" && u.status !== "rejected")
-                          ? "Waiting for security scan to complete."
+                          : storedUploads.some((u) => u.status === "rejected")
+                          ? "A file failed upload validation."
+                          : storedUploads.some((u) => !["ready", "clean", "quarantined", "rejected"].includes(u.status))
+                          ? "Waiting for upload validation to complete."
                           : finishState === "scan_complete"
-                          ? "Security scan completed. Ready to generate."
+                          ? "Document ready for processing."
                           : "Ready to generate the discharge-summary draft."}
                       </strong>
                       <p>
-                        {finishState === "failed"
+                        {finishState === "failed" && storedUploads.some((u) => u.status === "rejected")
+                          ? "Remove the rejected file before processing."
+                          : finishState === "failed"
                           ? finishError || "AI processing could not be completed."
-                          : storedUploads.some((u) => u.status === "rejected" || u.scan_job_status === "failed")
-                          ? "Remove the failed file or upload a clean document before processing."
-                          : storedUploads.some((u) => u.status !== "clean" && u.status !== "rejected")
-                          ? "All uploaded documents must pass malware scanning before AI processing can start."
+                          : storedUploads.some((u) => u.status === "rejected")
+                          ? "Remove the rejected file before processing."
+                          : storedUploads.some((u) => !["ready", "clean", "quarantined", "rejected"].includes(u.status))
+                          ? "Wait for upload validation to finish before processing."
                           : finishState === "scan_complete"
                           ? "Generate the discharge-summary draft from your verified documents."
                           : "We will extract text from uploaded PDFs and documents, run OCR when needed, transcribe optional audio with the configured speech provider (such as Whisper), normalize clinical information, generate a draft and validate it. Actual backend stage results will be shown below."}
                       </p>
-                      {finishError && finishState === "failed" && <p role="alert">{finishError}</p>}
                     </div>
                   </div>
                   <div className="create-actions">
@@ -1577,16 +1713,16 @@ return (
                       className="primary-button"
                       type="button"
                       onClick={() => void runAiProcessing()}
-                      disabled={busy || !(storedUploads.length > 0 && storedUploads.every((u) => u.status === "clean")) || storedUploads.some((u) => u.status !== "clean" && u.status !== "rejected") || storedUploads.some((u) => u.status === "rejected" || u.scan_job_status === "failed")}
+                      disabled={busy || !(storedUploads.length > 0 && storedUploads.every((u) => u.processing_eligible)) || storedUploads.some((u) => u.status === "rejected")}
                     >
                       {busy
                         ? "Preparing…"
                         : finishState === "failed"
                         ? "Retry AI Processing"
-                        : storedUploads.some((u) => u.status !== "clean" && u.status !== "rejected")
-                        ? "Waiting for scan…"
-                        : storedUploads.some((u) => u.status === "rejected" || u.scan_job_status === "failed")
-                        ? "Fix scan errors"
+                        : storedUploads.some((u) => !["ready", "clean", "quarantined", "rejected"].includes(u.status))
+                        ? "Waiting for upload…"
+                        : storedUploads.some((u) => u.status === "rejected")
+                        ? "Remove rejected file"
                         : "Agree and Continue"}
                       <Icon name="file-plus" size={16} />
                     </button>
@@ -1685,6 +1821,11 @@ return (
                     <button className="secondary-button" type="button" onClick={() => void saveDraft()} disabled={busy}>
                       Save as Draft
                     </button>
+                    {normalizedStatus !== "empty" && hasClinicalData && (
+                      <button className="secondary-button" type="button" onClick={() => void continueGenerating()} disabled={isGenerating}>
+                        Continue Generating
+                      </button>
+                    )}
                     {finishState === "completed" ? (
                       <>
                         {isDoctor ? (
@@ -1808,7 +1949,7 @@ return (
               </li>
               <li className={`step-item ${step >= 3 ? "complete" : step === 2 ? "current" : "pending"}`}>
                 <span className="check-icon">{step >= 3 ? <Icon name="check" size={12} /> : 2}</span>
-                <div className="step-text"><strong>Documents uploaded</strong><em>Patient files added and scanned</em></div>
+                <div className="step-text"><strong>Documents uploaded</strong><em>{storedUploads.length === 0 ? "No files uploaded" : storedUploads.some((upload) => upload.status === "rejected") ? "Upload validation failed" : storedUploads.every((upload) => upload.processing_eligible) ? "Received · ready for processing" : "Upload in progress"}</em></div>
               </li>
               <li className={`step-item ${step >= 4 ? "complete" : step === 3 ? "current" : "pending"}`}>
                 <span className="check-icon">{step >= 4 ? <Icon name="check" size={12} /> : 3}</span>

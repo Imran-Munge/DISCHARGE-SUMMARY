@@ -67,6 +67,7 @@ class PipelineStatusResponse(BaseModel):
     encounter_id: UUID
     overall_status: Literal["success", "partial", "empty", "error", "queued", "running", "not_started"]
     job_status: Literal["queued", "running", "completed", "failed", "cancelled"] | None = None
+    execution_id: UUID | None = None
     stage_statuses: dict[str, str] = Field(default_factory=dict)
     provider_modes: dict[str, str] = Field(default_factory=dict)
     validation_issues: list[ValidationIssueResponse] = Field(default_factory=list)

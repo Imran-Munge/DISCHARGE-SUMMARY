@@ -84,16 +84,13 @@ test("empty, mismatched, error, or malformed pipeline responses never count as s
   ]) assert.throws(() => assertPersistedDraft(response, encounterId));
 });
 
-test("processing timeline reflects actual scan job status and does not claim pending files are scanned", () => {
-  const queued = processingTimeline([{ status: "quarantined", scan_job_status: "queued" }], "idle", null);
-  assert.equal(queued.find((stage) => stage.name === "Security Scan").state, "Waiting");
-  const running = processingTimeline([{ status: "quarantined", scan_job_status: "running" }], "idle", null);
-  assert.equal(running.find((stage) => stage.name === "Security Scan").state, "Processing");
-  const clean = processingTimeline([{ status: "clean", scan_job_status: "clean" }], "idle", null);
-  assert.equal(clean.find((stage) => stage.name === "Security Scan").state, "Completed");
-  const failed = processingTimeline([{ status: "quarantined", scan_job_status: "failed", scan_error_code: "scanner_unavailable" }], "idle", null);
-  assert.equal(failed.find((stage) => stage.name === "Security Scan").state, "Failed");
-  assert.match(failed.find((stage) => stage.name === "Security Scan").detail, /scanner_unavailable/);
+test("processing timeline treats a ready upload as eligible without claiming it was scanned", () => {
+  const ready = processingTimeline([{ status: "ready", scan_job_status: null }], "idle", null);
+  const stage = ready.find((item) => item.name === "Document eligibility");
+  assert.equal(stage.state, "Completed");
+  assert.match(stage.detail, /scanning is disabled/);
+  const rejected = processingTimeline([{ status: "rejected" }], "idle", null);
+  assert.equal(rejected.find((item) => item.name === "Document eligibility").state, "Failed");
 });
 
 test("pipeline timeline uses backend stage results and labels mock output clearly", () => {
@@ -104,66 +101,18 @@ test("pipeline timeline uses backend stage results and labels mock output clearl
     stage_statuses: { extract_documents: "success", ocr: "skipped", transcribe_audio: "skipped", normalize: "success", generate_provider: "success", generate: "success", validate: "success" },
     errors: [], warnings: [],
   });
-  assert.equal(timeline.find((stage) => stage.name === "PDF/DOCX Extraction").state, "Completed");
+  assert.equal(timeline.find((stage) => stage.name === "Document Extraction").state, "Completed");
   assert.equal(timeline.find((stage) => stage.name === "OCR Fallback").state, "Skipped");
   assert.match(timeline.find((stage) => stage.name === "AI Provider").detail, /not real AI output/);
   assert.equal(timeline.find((stage) => stage.name === "Doctor Review").state, "Waiting");
   assert.equal(timeline.find((stage) => stage.name === "PDF Generation").state, "Blocked");
 });
 
-test("security scan maps a rejected scan job to Failed with a rejection message", () => {
-  const rejected = processingTimeline([{ status: "quarantined", scan_job_status: "rejected", scan_error_code: "malware_detected" }], "idle", null);
-  const stage = rejected.find((stage) => stage.name === "Security Scan");
-  assert.equal(stage.state, "Failed");
-  assert.match(stage.detail, /malware_detected/);
-});
-
-test("security scan maps a rejected scan job without an error code to a meaningful rejection message", () => {
-  const rejected = processingTimeline([{ status: "quarantined", scan_job_status: "rejected" }], "idle", null);
-  const stage = rejected.find((stage) => stage.name === "Security Scan");
-  assert.equal(stage.state, "Failed");
-  assert.match(stage.detail, /security validation/);
-});
-
-test("security scan maps a failed scan job to Failed with the error detail", () => {
-  const failed = processingTimeline([{ status: "quarantined", scan_job_status: "failed", scan_error_code: "scanner_unavailable" }], "idle", null);
-  const stage = failed.find((stage) => stage.name === "Security Scan");
-  assert.equal(stage.state, "Failed");
-  assert.match(stage.detail, /scanner_unavailable/);
-});
-
-test("security scan maps queued and running scan jobs to Waiting and Processing", () => {
-  const queued = processingTimeline([{ status: "quarantined", scan_job_status: "queued" }], "idle", null);
-  assert.equal(queued.find((stage) => stage.name === "Security Scan").state, "Waiting");
-  const running = processingTimeline([{ status: "quarantined", scan_job_status: "running" }], "idle", null);
-  assert.equal(running.find((stage) => stage.name === "Security Scan").state, "Processing");
-});
-
-test("security scan maps clean scan jobs to Completed", () => {
-  const clean = processingTimeline([{ status: "clean", scan_job_status: "clean" }], "idle", null);
-  assert.equal(clean.find((stage) => stage.name === "Security Scan").state, "Completed");
-  const allClean = processingTimeline([
-    { status: "clean", scan_job_status: "clean" },
-    { status: "clean", scan_job_status: "clean" },
-  ], "idle", null);
-  assert.equal(allClean.find((stage) => stage.name === "Security Scan").state, "Completed");
-});
-
-test("security scan treats missing or null scan job status as Waiting safely", () => {
-  const missing = processingTimeline([{ status: "quarantined" }], "idle", null);
-  assert.equal(missing.find((stage) => stage.name === "Security Scan").state, "Waiting");
-  const nullStatus = processingTimeline([{ status: "quarantined", scan_job_status: null }], "idle", null);
-  assert.equal(nullStatus.find((stage) => stage.name === "Security Scan").state, "Waiting");
-});
-
-test("security scan aggregates multiple uploads so a failure takes precedence over completion", () => {
-  const mixed = processingTimeline([
-    { status: "clean", scan_job_status: "clean" },
-    { status: "quarantined", scan_job_status: "failed", scan_error_code: "scanner_unavailable" },
-  ], "idle", null);
-  const stage = mixed.find((stage) => stage.name === "Security Scan");
-  assert.equal(stage.state, "Failed");
-  assert.match(stage.detail, /scanner_unavailable/);
+test("legacy quarantined uploads are eligible under disabled scanning without a clean claim", () => {
+  const timeline = processingTimeline([{ status: "quarantined", scan_job_status: "queued" }], "idle", null);
+  const stage = timeline.find((item) => item.name === "Document eligibility");
+  assert.equal(stage.state, "Completed");
+  assert.match(stage.detail, /scanning is disabled/);
 });
 
 test("pipeline response represents every PipelineResponse field end to end", () => {

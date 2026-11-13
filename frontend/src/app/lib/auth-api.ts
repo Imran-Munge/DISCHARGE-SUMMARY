@@ -10,6 +10,22 @@ export type CurrentUser = {
   is_platform_admin: boolean;
 };
 
+let currentUserPromise: Promise<CurrentUser> | null = null;
+
+function clearCurrentUserCache(): void {
+  currentUserPromise = null;
+}
+
+function fetchCurrentUser(): Promise<CurrentUser> {
+  if (!currentUserPromise) {
+    currentUserPromise = authFetch<CurrentUser>("/v1/auth/me").catch((error) => {
+      currentUserPromise = null;
+      throw error;
+    });
+  }
+  return currentUserPromise;
+}
+
 async function authFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
@@ -20,6 +36,7 @@ async function authFetch<T>(path: string, options: RequestInit = {}): Promise<T>
     },
   });
   if (!response.ok) {
+    if (response.status === 401) clearCurrentUserCache();
     throw new Error(await apiErrorMessage(response, "Authentication request failed"));
   }
   if (response.status === 204) return undefined as T;
@@ -27,41 +44,77 @@ async function authFetch<T>(path: string, options: RequestInit = {}): Promise<T>
 }
 
 export const authApi = {
-  me: () => authFetch<CurrentUser>("/v1/auth/me"),
-  logout: () => authFetch<void>("/v1/auth/logout", { method: "POST" }),
-  passwordLogin: (username: string, password: string) =>
-    authFetch<LoginResult>("/v1/auth/password/login", { method: "POST", body: JSON.stringify({ username, password }) }),
+  me: fetchCurrentUser,
+  logout: async () => {
+    try {
+      return await authFetch<void>("/v1/auth/logout", { method: "POST" });
+    } finally {
+      clearCurrentUserCache();
+    }
+  },
+  passwordLogin: async (username: string, password: string) => {
+    const result = await authFetch<LoginResult>("/v1/auth/password/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    });
+    clearCurrentUserCache();
+    return result;
+  },
   requestPasswordReset: (email: string) =>
     authFetch("/v1/auth/password-reset/request", { method: "POST", body: JSON.stringify({ email }) }),
-  confirmPasswordReset: (token: string, password: string) =>
-    authFetch("/v1/auth/password-reset/confirm", { method: "POST", body: JSON.stringify({ token, password }) }),
+  confirmPasswordReset: async (token: string, password: string) => {
+    const result = await authFetch("/v1/auth/password-reset/confirm", {
+      method: "POST",
+      body: JSON.stringify({ token, password }),
+    });
+    clearCurrentUserCache();
+    return result;
+  },
   sendOtp: (phone: string, purpose: "login" | "phone_password_reset" = "login") =>
     authFetch<{ challenge_id: string | null; retry_after_seconds: number }>("/v1/auth/otp/send", {
       method: "POST",
       body: JSON.stringify({ phone, purpose }),
     }),
-  verifyOtp: (challengeId: string, phone: string, code: string) =>
-    authFetch("/v1/auth/otp/verify", {
+  verifyOtp: async (challengeId: string, phone: string, code: string) => {
+    const result = await authFetch("/v1/auth/otp/verify", {
       method: "POST",
       body: JSON.stringify({ challenge_id: challengeId, phone, code }),
-    }),
+    });
+    clearCurrentUserCache();
+    return result;
+  },
   googleChallenge: () =>
     authFetch<{ challenge_id: string; nonce: string; state: string }>("/v1/auth/challenges/google", { method: "POST" }),
-  googleLogin: (idToken: string, challengeId: string, state: string) =>
-    authFetch<LoginResult>("/v1/auth/google", {
+  googleLogin: async (idToken: string, challengeId: string, state: string) => {
+    const result = await authFetch<LoginResult>("/v1/auth/google", {
       method: "POST",
       body: JSON.stringify({ id_token: idToken, challenge_id: challengeId, state }),
-    }),
-  acceptInvitation: (email: string, pin: string, password: string) =>
-    authFetch("/v1/auth/invitations/accept", { method: "POST", body: JSON.stringify(invitationAcceptPayload(email, pin, password)) }),
-  acceptOrganizationInvitation: (email: string, pin: string, organizationName?: string) =>
-    authFetch("/v1/auth/invitations/accept", {
+    });
+    clearCurrentUserCache();
+    return result;
+  },
+  acceptInvitation: async (email: string, pin: string, password: string) => {
+    const result = await authFetch("/v1/auth/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify(invitationAcceptPayload(email, pin, password)),
+    });
+    clearCurrentUserCache();
+    return result;
+  },
+  acceptOrganizationInvitation: async (email: string, pin: string, organizationName?: string) => {
+    const result = await authFetch("/v1/auth/invitations/accept", {
       method: "POST",
       body: JSON.stringify({ email: email.trim(), pin, organization_name: organizationName?.trim() }),
-    }),
-  resetPhonePassword: (challengeId: string, phone: string, code: string, password: string) =>
-    authFetch("/v1/auth/phone-password-reset/verify", {
+    });
+    clearCurrentUserCache();
+    return result;
+  },
+  resetPhonePassword: async (challengeId: string, phone: string, code: string, password: string) => {
+    const result = await authFetch("/v1/auth/phone-password-reset/verify", {
       method: "POST",
       body: JSON.stringify({ challenge_id: challengeId, phone, code, password }),
-    }),
+    });
+    clearCurrentUserCache();
+    return result;
+  },
 };

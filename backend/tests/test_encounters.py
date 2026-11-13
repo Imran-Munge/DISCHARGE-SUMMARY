@@ -406,6 +406,36 @@ class EncounterWorkflowTests(unittest.TestCase):
             result = delete_all_drafts(identity, db)
             self.assertEqual(result["deleted_count"], 0)
 
+    def test_list_drafts_is_tenant_scoped_and_avoids_per_row_queries(self) -> None:
+        with Session(self.engine) as db:
+            tenant, user, patient, identity = self.workspace(db)
+            create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+            create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+
+            _outsider_tenant, _outsider_user, outsider_patient, outsider_identity = self.workspace(
+                db, "Other Hospital"
+            )
+            create_encounter(EncounterCreate(patient_id=outsider_patient.id), outsider_identity, db)
+
+            select_queries = 0
+
+            def count_selects(_conn, _cursor, statement, _parameters, _context, _executemany) -> None:
+                nonlocal select_queries
+                if statement.lstrip().upper().startswith("SELECT"):
+                    select_queries += 1
+
+            event.listen(self.engine, "before_cursor_execute", count_selects)
+            try:
+                db.info["tenant_id"] = tenant.id
+                drafts = list_drafts(identity, db)
+            finally:
+                db.info.pop("tenant_id", None)
+                event.remove(self.engine, "before_cursor_execute", count_selects)
+
+            self.assertEqual(len(drafts), 2)
+            self.assertEqual({draft.tenant_id for draft in drafts}, {tenant.id})
+            self.assertLessEqual(select_queries, 4)
+
     def test_delete_in_review_encounter_succeeds(self) -> None:
         with Session(self.engine) as db:
             tenant, user, patient, identity = self.workspace(db)

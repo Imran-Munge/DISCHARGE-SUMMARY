@@ -79,7 +79,7 @@ test("login layout includes desktop, tablet, mobile, and short-viewport rules", 
   assert.match(styles, /@media \(max-width: 360px\)/);
   assert.match(styles, /@media \(max-height: 800px\) and \(min-width: 761px\)/);
   assert.match(styles, /background-size:\s*cover/);
-  assert.match(styles, /url\('\/hospital-login-photo\.jpg'\)/);
+  assert.match(styles, /url\('\/hospital-login-photo\.webp'\)/);
 });
 
 test("login navigation uses Next routing and the Google effect has complete dependencies", () => {

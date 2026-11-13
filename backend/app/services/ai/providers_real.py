@@ -62,6 +62,21 @@ class ProviderError(Exception):
     """Raised when a provider call fails after all retries."""
 
 
+def _choice_text(choice: dict[str, Any]) -> str:
+    """Read OpenAI-compatible string content and Anthropic-style block arrays."""
+    message = choice.get("message", {}) or {}
+    content = message.get("content", "")
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        return "".join(
+            block.get("text", "")
+            for block in content
+            if isinstance(block, dict) and isinstance(block.get("text"), str)
+        ).strip()
+    return ""
+
+
 def _error_category(status_code: int | None, error_message: str) -> str:
     """Categorize a provider error without exposing secrets.
 
@@ -929,8 +944,10 @@ class OpenRouterNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
                 choices = data.get("choices", [])
                 text = ""
                 if choices:
-                    message = choices[0].get("message", {}) or {}
-                    text = message.get("content", "") or ""
+                    choice = choices[0] or {}
+                    if choice.get("finish_reason") == "length":
+                        raise ProviderError("OpenRouter normalization response was truncated at the token limit")
+                    text = _choice_text(choice)
 
                 if not text:
                     raise ProviderError("OpenRouter returned no text content")
@@ -1126,8 +1143,10 @@ class OpenRouterGenerationProvider(_BaseAIProvider, _JsonParseMixin):
                 choices = result_data.get("choices", [])
                 text = ""
                 if choices:
-                    message = choices[0].get("message", {}) or {}
-                    text = message.get("content", "") or ""
+                    choice = choices[0] or {}
+                    if choice.get("finish_reason") == "length":
+                        raise ProviderError("OpenRouter generation response was truncated at the token limit")
+                    text = _choice_text(choice)
 
                 if not text:
                     raise ProviderError("OpenRouter returned no text content")

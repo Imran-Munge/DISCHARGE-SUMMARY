@@ -4,8 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { Icon } from "./Icon";
-
-const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
+import { authApi } from "./auth-api";
 
 export function SignOutButton({ className }: { className: string }) {
   const router = useRouter();
@@ -23,7 +22,7 @@ export function SignOutButton({ className }: { className: string }) {
     setSigningOut(true);
     setShowDialog(false);
     try {
-      await fetch(API + "/v1/auth/logout", { method: "POST", credentials: "include", cache: "no-store" });
+      await authApi.logout();
     } catch {
       // Continue to the sign-in screen even if the session has already expired.
     } finally {

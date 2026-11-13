@@ -5,6 +5,8 @@ import zipfile
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 ALLOWED_CONTENT_TYPES = {"application/pdf", DOCX, XLSX}
+IMAGE_CONTENT_TYPES = {"image/png", "image/jpeg", "image/tiff", "image/webp"}
+ALLOWED_CONTENT_TYPES |= IMAGE_CONTENT_TYPES
 AUDIO_CONTENT_TYPES = {"audio/mpeg", "audio/wav", "audio/mp4", "audio/webm", "audio/ogg"}
 ALLOWED_CONTENT_TYPES |= AUDIO_CONTENT_TYPES
 
@@ -21,6 +23,16 @@ def validate_file_signature(content_type: str, body: bytes) -> None:
     if content_type == "application/pdf":
         if not body.startswith(b"%PDF-"):
             raise InvalidUpload("File content does not match PDF type")
+        return
+    if content_type.startswith("image/"):
+        signatures = {
+            "image/png": body.startswith(b"\x89PNG\r\n\x1a\n"),
+            "image/jpeg": body.startswith(b"\xff\xd8\xff"),
+            "image/tiff": body.startswith((b"II*\x00", b"MM\x00*")),
+            "image/webp": len(body) >= 12 and body[:4] == b"RIFF" and body[8:12] == b"WEBP",
+        }
+        if not signatures.get(content_type, False):
+            raise InvalidUpload("File content does not match image type")
         return
     if content_type == "audio/mpeg":
         valid = body.startswith(b"ID3") or (len(body) >= 2 and body[0] == 0xFF and body[1] & 0xE0 == 0xE0)

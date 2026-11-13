@@ -86,7 +86,9 @@ function ReviewPageInner() {
     async function loadDraft() {
       setLoading(true);
       try {
-        const data = await requestJson<DraftDetails>(`/v1/encounters/${encounterId}/draft`);
+        const executionId = new URLSearchParams(window.location.search).get("execution_id");
+        const executionQuery = executionId ? `?execution_id=${encodeURIComponent(executionId)}` : "";
+        const data = await requestJson<DraftDetails>(`/v1/encounters/${encounterId}/draft${executionQuery}`);
         if (cancelled) return;
         setDraft(data);
       } catch (error) {

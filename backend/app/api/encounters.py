@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
+from pydantic import BaseModel, Field
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -1118,3 +1120,398 @@ def delete_all_drafts(
                      actor_user_id=identity.user.id, actor_type="user", tenant_id=encounter.tenant_id)
     db.commit()
     return {"deleted_count": deleted_count}
+
+# ---------------------------------------------------------------------------
+# Doctor review checkpoint (intermediate review before summary generation)
+# ---------------------------------------------------------------------------
+
+class DoctorReviewCheckpointRequest(BaseModel):
+    """Request to save the normalized clinical data as a draft at the checkpoint."""
+
+    model_config = {"extra": "forbid"}
+    preserve_source_references: bool = True
+
+
+class DoctorReviewCheckpointResponse(BaseModel):
+    """Response for doctor review checkpoint states."""
+
+    model_config = {"extra": "forbid"}
+    encounter_id: UUID
+    normalized_status: str  # "success", "partial", "empty"
+    has_clinical_data: bool
+    source_references: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+
+
+@router.get(
+    "/encounters/{encounter_id}/doctor-review/checkpoint",
+    response_model=DoctorReviewCheckpointResponse,
+    tags=["encounters"],
+)
+def get_doctor_review_checkpoint(
+    encounter_id: UUID,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+) -> DoctorReviewCheckpointResponse:
+    """Retrieve the normalized clinical information for doctor review at the checkpoint.
+
+    After clinical normalization completes, this endpoint provides the normalized
+    clinical data for the doctor to review before summary generation is triggered.
+    The summary remains a draft until the doctor explicitly continues generation.
+    """
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    membership = require_tenant_membership(db, identity, tenant_id, allowed_roles={"doctor"})
+    encounter = _get(db, encounter_id, tenant_id)
+
+    # Find the latest normalization run for this encounter
+    normalization_run = db.scalar(
+        select(NormalizationRun)
+        .where(NormalizationRun.encounter_id == encounter_id)
+        .order_by(NormalizationRun.created_at.desc())
+        .limit(1)
+    )
+
+    source_references: list[str] = []
+    warnings: list[str] = []
+    errors: list[str] = []
+    has_clinical_data = False
+    normalized_status = "empty"
+
+    if normalization_run is not None and normalization_run.result is not None:
+        nr = normalization_run.result
+        normalized_status = nr.status or "empty"
+        has_clinical_data = bool(
+            nr.data.diagnoses
+            or nr.data.medications
+            or nr.data.allergies
+            or nr.data.symptoms
+            or nr.data.examination_findings
+            or nr.data.investigations
+            or nr.data.procedures
+            or nr.data.history
+        )
+        source_references = nr.data.source_references if nr.data else []
+        warnings = nr.warnings or []
+        errors = nr.errors or []
+
+    # If no normalization run exists, check if documents have been extracted
+    # and normalization hasn't been attempted yet
+    if normalized_status == "empty":
+        from app.services.ai.repository import get_latest_extraction
+        latest_extraction = get_latest_extraction(db, encounter_id)
+        if latest_extraction is not None and latest_extraction.result is not None:
+            # Extraction succeeded but normalization hasn't run; mark as pending
+            normalized_status = "partial"
+            has_clinical_data = False
+            source_references = []
+            warnings = ["Clinical normalization has not yet been performed."]
+
+    return DoctorReviewCheckpointResponse(
+        encounter_id=encounter_id,
+        normalized_status=normalized_status,
+        has_clinical_data=has_clinical_data,
+        source_references=source_references,
+        warnings=warnings,
+        errors=errors,
+    )
+
+
+class SaveAsDraftRequest(BaseModel):
+    """Request to save normalized clinical information as a draft at the checkpoint."""
+
+    model_config = {"extra": "forbid"}
+    preserve_source_references: bool = True
+
+
+@router.post(
+    "/encounters/{encounter_id}/doctor-review/draft",
+    response_model=DoctorReviewCheckpointResponse,
+    tags=["encounters"],
+)
+def save_as_draft(
+    encounter_id: UUID,
+    payload: SaveAsDraftRequest,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+) -> DoctorReviewCheckpointResponse:
+    """Save the current normalized clinical information as a draft.
+
+    Does NOT execute summary generation. The summary remains a draft.
+    The doctor can return later and continue generation.
+    """
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    membership = require_tenant_membership(db, identity, tenant_id, allowed_roles={"doctor"})
+    encounter = _get(db, encounter_id, tenant_id)
+
+    # Find the latest normalization run for this encounter
+    normalization_run = db.scalar(
+        select(NormalizationRun)
+        .where(NormalizationRun.encounter_id == encounter_id)
+        .order_by(NormalizationRun.created_at.desc())
+        .limit(1)
+    )
+
+    if normalization_run is None or normalization_run.result is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No normalization result available to save as draft. Ensure clinical normalization has completed.",
+        )
+
+    nr = normalization_run.result
+    if nr.status == "error":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot save as draft: clinical normalization failed.",
+        )
+
+    # Check if a draft version already exists from a previous save-as-draft
+    existing_draft = db.scalar(
+        select(DraftVersion)
+        .where(DraftVersion.encounter_id == encounter_id)
+        .where(DraftVersion.generation_id.isnot(None))
+        .order_by(DraftVersion.version_number.desc())
+        .limit(1)
+    )
+
+    # Get the generation_run_id from the normalization run or create a new reference
+    generation_run_id: UUID | None = None
+    if normalization_run.generation_run_id is not None:
+        generation_run_id = normalization_run.generation_run_id
+
+    if existing_draft is not None:
+        # Return the existing draft checkpoint response
+        return DoctorReviewCheckpointResponse(
+            encounter_id=encounter_id,
+            normalized_status=normalized_status if normalized_status else "partial",
+            has_clinical_data=existing_draft.has_clinical_data if hasattr(existing_draft, 'has_clinical_data') else False,
+            source_references=existing_draft.source_references if hasattr(existing_draft, 'source_references') else [],
+            warnings=existing_draft.warnings if hasattr(existing_draft, 'warnings') else [],
+            errors=existing_draft.errors if hasattr(existing_draft, 'errors') else [],
+        )
+
+    # Extract source references from the normalized data
+    source_refs: list[str] = []
+    if nr.data:
+        source_refs = list(nr.data.source_references) if nr.data.source_references else []
+        if payload.preserve_source_references:
+            # Also add source references from the normalized data fields
+            if nr.data.patient_demographics.name.source_references:
+                source_refs.extend(nr.data.patient_demographics.name.source_references)
+            if nr.data.patient_demographics.date_of_birth.source_references:
+                source_refs.extend(nr.data.patient_demographics.date_of_birth.source_references)
+            if nr.data.patient_demographics.gender.source_references:
+                source_refs.extend(nr.data.patient_demographics.gender.source_references)
+            if nr.data.medical_record_number.source_references:
+                source_refs.extend(nr.data.medical_record_number.source_references)
+            for dx in nr.data.diagnoses:
+                source_refs.extend(dx.name.source_references)
+                source_refs.extend(dx.code.source_references)
+            for med in nr.data.medications:
+                source_refs.extend(med.name.source_references)
+                source_refs.extend(med.dosage.source_references)
+                source_refs.extend(med.route.source_references)
+                source_refs.extend(med.frequency.source_references)
+            for allergy in nr.data.allergies:
+                source_refs.extend(allergy.allergen.source_references)
+                source_refs.extend(allergy.reaction.source_references)
+
+    # Create a new draft version associated with the normalization run
+    from uuid import uuid4
+    draft_version_id = generation_run_id or uuid4()
+
+    # Check if a draft version already exists for this generation_id
+    draft_already_exists = db.scalar(
+        select(DraftVersion).where(DraftVersion.generation_id == generation_run_id)
+        if generation_run_id
+        else False
+    )
+
+    if draft_already_exists is not None:
+        # Return the existing draft checkpoint response
+        return DoctorReviewCheckpointResponse(
+            encounter_id=encounter_id,
+            normalized_status=normalized_status if normalized_status else "partial",
+            has_clinical_data=bool(nr.data) if nr.data else False,
+            source_references=list(existing_draft.source_references) if existing_draft.source_references else [],
+            warnings=existing_draft.warnings if existing_draft.warnings else [],
+            errors=existing_draft.errors if existing_draft.errors else [],
+        )
+
+    # Create a new draft version
+    draft_version = DraftVersion(
+        tenant_id=tenant_id,
+        encounter_id=encounter_id,
+        generation_id=generation_run_id or uuid4(),
+        version_number=1,
+        status="draft",
+        content={},
+        source_references=source_refs,
+    )
+    db.add(draft_version)
+
+    # Update the encounter summary to reflect that it's at the draft checkpoint
+    if encounter.summary is not None:
+        encounter.summary.status = "draft"
+        encounter.summary.updated_by_user_id = identity.user.id
+
+    # Record the event
+    from app.services.ai.repository import record_event
+    record_event(
+        db,
+        action="encounter.ai_summary.draft.save_checkpoint",
+        resource_type="encounter",
+        outcome="success",
+        actor_user_id=identity.user.id,
+        actor_type="user",
+        tenant_id=tenant_id,
+        resource_id=encounter_id,
+        reason_code="draft_saved_at_checkpoint",
+    )
+    db.commit()
+    db.refresh(encounter)
+
+    return DoctorReviewCheckpointResponse(
+        encounter_id=encounter_id,
+        normalized_status=normalized_status if normalized_status else "partial",
+        has_clinical_data=bool(nr.data) if nr.data else False,
+        source_references=source_refs,
+        warnings=nr.warnings if nr.warnings else [],
+        errors=nr.errors if nr.errors else [],
+    )
+
+
+class ContinueGeneratingRequest(BaseModel):
+    """Request to continue summary generation from the doctor review checkpoint."""
+
+    model_config = {"extra": "forbid"}
+
+
+@router.post(
+    "/encounters/{encounter_id}/doctor-review/generate",
+    response_model=DoctorReviewCheckpointResponse,
+    tags=["encounters"],
+)
+def continue_generating(
+    encounter_id: UUID,
+    payload: ContinueGeneratingRequest,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+) -> DoctorReviewCheckpointResponse:
+    """Trigger the summary-generation stage from the doctor review checkpoint.
+
+    Validates that normalized clinical data is available and valid,
+    then triggers the actual summary-generation stage.
+    """
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    membership = require_tenant_membership(db, identity, tenant_id, allowed_roles={"doctor"})
+    encounter = _get(db, encounter_id, tenant_id)
+
+    # Find the latest normalization run for this encounter
+    normalization_run = db.scalar(
+        select(NormalizationRun)
+        .where(NormalizationRun.encounter_id == encounter_id)
+        .order_by(NormalizationRun.created_at.desc())
+        .limit(1)
+    )
+
+    if normalization_run is None or normalization_run.result is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No normalization result available to continue generation. Ensure clinical normalization has completed.",
+        )
+
+    nr = normalization_run.result
+    if nr.status == "error":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot continue generation: clinical normalization failed.",
+        )
+    if nr.status == "empty":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot continue generation: no clinical data was extracted from the documents. "
+                    "Review the source documents and ensure they contain clinical information.",
+        )
+
+    # Check if a generation run already exists for this encounter
+    existing_generation = db.scalar(
+        select(GenerationRun)
+        .where(GenerationRun.encounter_id == encounter_id)
+        .order_by(GenerationRun.created_at.desc())
+        .limit(1)
+    )
+
+    if existing_generation is not None and existing_generation.status != "error":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A summary generation is already in progress for this encounter. "
+                    "Wait for it to complete or contact support if this seems incorrect.",
+        )
+
+    # Check if a draft already exists from a previous save-as-draft
+    existing_draft = db.scalar(
+        select(DraftVersion)
+        .where(DraftVersion.encounter_id == encounter_id)
+        .where(DraftVersion.generation_id.isnot(None))
+        .order_by(DraftVersion.version_number.desc())
+        .limit(1)
+    )
+
+    # Update the encounter summary status to indicate generation is starting
+    if encounter.summary is not None:
+        encounter.summary.status = "in_review"
+        encounter.summary.updated_by_user_id = identity.user.id
+
+    # Run the generation pipeline
+    from app.services.ai.dependencies import get_pipeline_orchestrator
+
+    orchestrator = get_pipeline_orchestrator()
+
+    try:
+        result = orchestrator.process_encounter_with_job(
+            db=db,
+            tenant_id=tenant_id,
+            encounter_id=encounter_id,
+        )
+    except Exception as e:
+        # Reset summary status on failure
+        if encounter.summary is not None:
+            encounter.summary.status = "draft"
+            encounter.summary.updated_by_user_id = identity.user.id
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Summary generation failed: {str(e)}",
+        )
+
+    # Determine the checkpoint response based on the pipeline result
+    generation_status = "success"
+    if result.status == "error":
+        generation_status = "error"
+        error_msg = result.errors[0] if result.errors else "Generation failed"
+        if "provider error" in error_msg:
+            error_msg = "Summary generation provider error - check OpenRouter API credits and model configuration"
+        elif "model not found" in error_msg:
+            error_msg = "Summary generation model configuration error"
+
+    # Get the generation result if available
+    draft_sections: dict[str, dict] = {}
+    global_warnings: list[str] = []
+    if result.generation_result and result.generation_result.draft:
+        draft_sections = result.generation_result.draft.sections or {}
+        global_warnings = result.generation_result.draft.global_warnings or []
+
+    # Determine if validation can proceed to review
+    can_proceed_to_review = bool(
+        result.validation_result and result.validation_result.status in ("info_only", "warning")
+    )
+
+    return DoctorReviewCheckpointResponse(
+        encounter_id=encounter_id,
+        normalized_status=nr.status,
+        has_clinical_data=bool(nr.data) if nr.data else False,
+        source_references=nr.data.source_references if nr.data else [],
+        warnings=global_warnings,
+        errors=[result.errors[0]] if result.errors else [] if result.status == "error" else [],
+    )
