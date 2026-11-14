@@ -546,9 +546,9 @@ useEffect(() => {
 }, [encounter?.id, isDoctor]);
 
 
-const uploadsAllClean = storedUploads.length > 0 && storedUploads.every((upload) => upload.processing_eligible);
+const uploadsProcessingEligible = storedUploads.length > 0 && storedUploads.every((upload) => upload.processing_eligible);
 const hasFailedUpload = storedUploads.some((upload) => upload.status === "rejected");
-const canStartProcessing = uploadsAllClean && !hasFailedUpload && !busy;
+const canStartProcessing = uploadsProcessingEligible && !hasFailedUpload && !busy;
 const processingActive =
   finishState === "processing_accepted" || finishState === "processing" || finishState === "saving" || finishState === "starting";
 const canDoctorReview =
