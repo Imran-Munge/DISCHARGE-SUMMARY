@@ -244,6 +244,16 @@ class PipelineOrchestrator:
                 body: bytes = b""
 
                 if artifact.storage_key:
+                    # Reject storage keys that are still in the initial pending state,
+                    # as the Cloudinary asset has not yet been persisted and the read will fail.
+                    if artifact.storage_key.startswith("pending/"):
+                        document_extraction_failed = True
+                        result.warnings.append(
+                            f"Document extraction skipped for upload {artifact.upload_id}: "
+                            "storage key is incomplete. Please retry the upload or wait for validation to finish."
+                        )
+                        continue
+
                     if storage is None and not storage_unavailable:
                         try:
                             storage = CloudinaryUploadStorage()
@@ -377,6 +387,38 @@ class PipelineOrchestrator:
         result.stage_statuses["ocr"] = "failed" if ocr_failed else "success" if ocr_attempted else "skipped"
         document_artifacts = [artifact for artifact in document_artifacts if artifact.upload_id in successful_document_ids]
 
+        # Summarize extraction failures for reporting
+        extraction_failure_reasons: list[str] = []
+        if document_extraction_failed:
+            for artifact in document_artifacts:
+                if artifact.upload_id not in successful_document_ids:
+                    # Determine the reason the upload was not successful
+                    extractions = [a for a in context.artifacts if a.upload_id == artifact.upload_id and a.kind == "document"]
+                    if extractions:
+                        extractions_result = extractions[0]  # simplified: use first artifact's extraction
+                        if hasattr(extractions_result, 'warnings') and extractions_result.warnings:
+                            for w in extractions_result.warnings:
+                                if "no usable text" in w.lower():
+                                    extraction_failure_reasons.append(
+                                        f"upload {artifact.upload_id}: extraction returned no usable text"
+                                    )
+                                elif "OCR" in w and ("unavailable" in w.lower() or "not installed" in w.lower()):
+                                    extraction_failure_reasons.append(
+                                        f"upload {artifact.upload_id}: OCR {w}"
+                                    )
+                                else:
+                                    extraction_failure_reasons.append(
+                                        f"upload {artifact.upload_id}: {w}"
+                                    )
+                        else:
+                            extraction_failure_reasons.append(
+                                f"upload {artifact.upload_id}: document extraction failed"
+                            )
+                    else:
+                        extraction_failure_reasons.append(
+                            f"upload {artifact.upload_id}: document extraction failed"
+                        )
+
         # ------------------------------------------------------------------
         # Step 3: Transcribe supplied clean audio only after document
         # extraction/OCR has finished.
@@ -451,13 +493,24 @@ class PipelineOrchestrator:
         transcribed_audio_ids = set(context.transcript_sources.keys())
         if not document_artifacts and not transcribed_audio_ids:
             result.status = "error"
+            # Build a descriptive error message based on what failed
+            error_parts: list[str] = ["No clean source could be extracted or transcribed; normalization and generation were not started."]
+            
+            # Report if document extraction specifically failed
+            if document_extraction_failed:
+                error_parts.insert(
+                    1,
+                    f"Document extraction {'failed' if not extraction_failure_reasons else '; ' + '; '.join(extraction_failure_reasons)}"
+                )
+            
+            # Report if OCR is unavailable
             if ocr_unavailable:
-                result.errors.append(
-                    "No clean source could be extracted or transcribed; normalization and generation were not started. "
+                error_parts.insert(
+                    2,
                     "Tesseract OCR is unavailable. Install tesseract-ocr on the backend and retry."
                 )
-            else:
-                result.errors.append("No clean source could be extracted or transcribed; normalization and generation were not started.")
+            
+            result.errors.append(" ".join(error_parts))
             result.stage_statuses.update({"normalize": "blocked", "generate": "blocked", "validate": "blocked"})
             result.stage_statuses["generate_provider"] = "blocked"
             return result

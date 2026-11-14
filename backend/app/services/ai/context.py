@@ -72,6 +72,22 @@ def build_encounter_context(
         elif not settings.MALWARE_SCANNING_ENABLED and upload.status == "quarantined":
             eligible_uploads.append(upload)
 
+    # Validate that eligible uploads have a valid Cloudinary storage key.
+    # A key starting with "pending/" indicates the upload lifecycle is incomplete
+    # (content not yet persisted or completion step was not reached).
+    # An empty or missing storage key similarly prevents Cloudinary retrieval.
+    for upload in eligible_uploads:
+        if not upload.storage_key:
+            raise ValueError(
+                f"Upload {upload.id} has a missing storage key. "
+                "The upload lifecycle may not be complete. Please retry the upload."
+            )
+        if upload.storage_key.startswith("pending/"):
+            raise ValueError(
+                f"Upload {upload.id} has an incomplete storage key. "
+                "Please retry the upload or wait for validation to finish."
+            )
+
     artifacts = []
     transcripts = []
     transcript_sources: dict[UUID, str] = {}

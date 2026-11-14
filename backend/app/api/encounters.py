@@ -482,6 +482,30 @@ def generate_ai_summary(
             tenant_id=tenant_id,
             encounter_id=encounter_id,
         )
+    except ValueError as ve:
+        # The build_encounter_context() raises ValueError when an eligible
+        # upload has a pending storage key (incomplete upload lifecycle).
+        # Return HTTP 409 Conflict with a clear, actionable message rather
+        # than a 500 internal server error.
+        if "incomplete storage key" in str(ve).lower():
+            record_event(
+                db,
+                action="encounter.ai_summary.generate",
+                resource_type="encounter",
+                outcome="failure",
+                actor_user_id=identity.user.id,
+                actor_type="user",
+                tenant_id=tenant_id,
+                resource_id=encounter_id,
+                reason_code="incomplete_upload",
+            )
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A document upload is incomplete. Please retry the upload before generating the discharge summary.",
+            ) from ve
+        # For other ValueErrors, fall through to the general exception handler
+        raise
     except Exception as exc:
         record_event(
             db,
