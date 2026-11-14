@@ -249,41 +249,6 @@ function CreateSummaryPageInner() {
   const [recording, setRecording] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Fetch doctor review checkpoint when encounter loads
-  useEffect(() => {
-    let cancelled = false;
-    if (encounter) {
-      (async () => {
-        try {
-          const response = await fetch(`${API}/v1/encounters/${encounter.id}/doctor-review/checkpoint`, {
-            credentials: "include",
-            headers: { "Content-Type": "application/json" },
-          });
-          if (cancelled) return;
-          if (!response.ok) {
-            const text = await response.text();
-            throw new Error(`Checkpoint failed: ${response.status}`);
-          }
-          const data = await response.json();
-          if (!cancelled) {
-            setNormalizedStatus(data.normalized_status || "empty");
-            setHasClinicalData(data.has_clinical_data || false);
-            setSourceReferences(data.source_references || []);
-            setCheckpointWarnings(data.warnings || []);
-            setCheckpointErrors(data.errors || []);
-          }
-        } catch (err) {
-          if (!cancelled) {
-            setCheckpointErrors(["Unable to load checkpoint data"]);
-            setNormalizedStatus("empty");
-            setHasClinicalData(false);
-          }
-        }
-      })();
-    }
-    return () => { cancelled = true; };
-  }, [encounter?.id]);
-
   // Doctor review checkpoint state
   const [normalizedStatus, setNormalizedStatus] = useState("empty");
   const [hasClinicalData, setHasClinicalData] = useState(false);
@@ -538,6 +503,48 @@ const acceptedDocumentCount = documents.filter((upload) => upload.processing_eli
 const documentQueue = queuedFiles.filter((item) => item.kind === "document");
 const audioQueue = queuedFiles.filter((item) => item.kind === "audio");
 const isDoctor = currentUser?.memberships.some((m) => m.role === "doctor") ?? false;
+
+useEffect(() => {
+  let cancelled = false;
+  if (!encounter || !isDoctor) {
+    setNormalizedStatus("empty");
+    setHasClinicalData(false);
+    setSourceReferences([]);
+    setCheckpointWarnings([]);
+    setCheckpointErrors([]);
+    return () => { cancelled = true; };
+  }
+
+  (async () => {
+    try {
+      const response = await fetch(`${API}/v1/encounters/${encounter.id}/doctor-review/checkpoint`, {
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+      });
+      if (cancelled) return;
+      if (!response.ok) {
+        throw new Error(`Checkpoint failed: ${response.status}`);
+      }
+      const data = await response.json();
+      if (!cancelled) {
+        setNormalizedStatus(data.normalized_status || "empty");
+        setHasClinicalData(data.has_clinical_data || false);
+        setSourceReferences(data.source_references || []);
+        setCheckpointWarnings(data.warnings || []);
+        setCheckpointErrors(data.errors || []);
+      }
+    } catch {
+      if (!cancelled) {
+        setCheckpointErrors(["Unable to load checkpoint data"]);
+        setNormalizedStatus("empty");
+        setHasClinicalData(false);
+      }
+    }
+  })();
+
+  return () => { cancelled = true; };
+}, [encounter?.id, isDoctor]);
+
 
 const uploadsAllClean = storedUploads.length > 0 && storedUploads.every((upload) => upload.processing_eligible);
 const hasFailedUpload = storedUploads.some((upload) => upload.status === "rejected");
