@@ -60,9 +60,9 @@ def _get_upload(
 
     A clean status is required when scanning is enabled. When scanning is
     disabled, upload completion still verifies file signature, size, checksum,
-    and private-storage contents; those uploads are marked ready (or may be
-    legacy quarantined) and can be processed without falsely claiming a clean
-    malware scan.
+    and private-storage contents; those uploads are marked ready and can be
+    processed without falsely claiming a clean malware scan. Quarantined
+    uploads remain blocked until they pass scanning.
     """
     eligible_statuses = ("clean",)
     if not settings.MALWARE_SCANNING_ENABLED:
