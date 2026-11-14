@@ -21,6 +21,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
+
 from app.models.identity import (
     AudioTranscription,
     DocumentExtraction,
@@ -54,12 +56,23 @@ from app.services.audit import record_event
 def _get_upload(
     db: Session, *, tenant_id: UUID, upload_id: UUID
 ) -> Optional[UploadObject]:
-    """Fetch an upload, verifying tenant scope and non-quarantined/rejected status."""
+    """Fetch an upload eligible under the active malware-scanning policy.
+
+    A clean status is required when scanning is enabled. When scanning is
+    disabled, upload completion still verifies file signature, size, checksum,
+    and private-storage contents; those uploads are marked ready (or may be
+    legacy quarantined) and can be processed without falsely claiming a clean
+    malware scan.
+    """
+    eligible_statuses = ("clean",)
+    if not settings.MALWARE_SCANNING_ENABLED:
+        eligible_statuses = ("clean", "ready", "quarantined")
+
     return db.scalar(
         select(UploadObject).where(
             UploadObject.id == upload_id,
             UploadObject.tenant_id == tenant_id,
-            UploadObject.status == "clean",
+            UploadObject.status.in_(eligible_statuses),
         )
     )
 
@@ -115,7 +128,7 @@ def save_document_extraction(
     Idempotent: if a DocumentExtraction already exists for this upload and
     tenant, its rows are updated in place rather than duplicated.
 
-    Verifies the upload exists, belongs to the tenant, and is clean.
+    Verifies the upload exists, belongs to the tenant, and is eligible under the configured scanning policy.
     Child ExtractionPage rows are created in the same savepoint.
     On any failure, the savepoint is rolled back and the exception
     propagates to the caller.
@@ -123,7 +136,7 @@ def save_document_extraction(
     upload = _get_upload(db, tenant_id=tenant_id, upload_id=artifact.upload_id)
     if upload is None:
         raise ValueError(
-            f"Upload {artifact.upload_id} not found, not clean, or not in tenant {tenant_id}"
+            f"Upload {artifact.upload_id} not found, not eligible for processing, or not in tenant {tenant_id}"
         )
 
     encounter = _get_encounter(db, tenant_id=tenant_id, encounter_id=encounter_id)
@@ -205,7 +218,7 @@ def save_audio_transcription(
     Idempotent: if an AudioTranscription already exists for this upload and
     tenant, its rows are updated in place rather than duplicated.
 
-    Verifies the upload exists, belongs to the tenant, and is clean.
+    Verifies the upload exists, belongs to the tenant, and is eligible under the configured scanning policy.
     Child TranscriptionSegment rows are created in the same savepoint.
     On any failure, the savepoint is rolled back and the exception
     propagates to the caller.
@@ -213,7 +226,7 @@ def save_audio_transcription(
     upload = _get_upload(db, tenant_id=tenant_id, upload_id=result.upload_id)
     if upload is None:
         raise ValueError(
-            f"Upload {result.upload_id} not found, not clean, or not in tenant {tenant_id}"
+            f"Upload {result.upload_id} not found, not eligible for processing, or not in tenant {tenant_id}"
         )
 
     encounter = _get_encounter(db, tenant_id=tenant_id, encounter_id=encounter_id)
