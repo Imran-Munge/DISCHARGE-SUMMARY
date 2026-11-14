@@ -27,13 +27,17 @@ function fetchCurrentUser(): Promise<CurrentUser> {
 }
 
 async function authFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers);
+  // JSON content types are only needed when sending a JSON body. Setting this
+  // on GET requests causes an avoidable CORS preflight on cross-origin APIs.
+  if (options.body != null && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
     credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      ...(options.headers || {}),
-    },
+    headers,
   });
   if (!response.ok) {
     if (response.status === 401) clearCurrentUserCache();
