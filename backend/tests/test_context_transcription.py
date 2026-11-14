@@ -304,6 +304,22 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
         self.assertEqual(len(context.artifacts), 1)
         self.assertEqual(context.artifacts[0].status, "quarantined")
 
+    def test_ready_upload_is_not_eligible_when_scanning_is_enabled(self):
+        """Previously ready uploads must be scanned before processing is allowed."""
+        from app.core.config import settings
+
+        ready_upload = _make_upload(
+            self.upload_id_1, "ready.pdf", "application/pdf", status="ready",
+        )
+        db = _make_db_session(_make_encounter(), _make_summary(), [ready_upload])
+
+        with patch.object(settings, "MALWARE_SCANNING_ENABLED", True):
+            context = build_encounter_context(
+                db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
+            )
+
+        self.assertEqual(context.artifacts, [])
+
     def test_quarantined_upload_is_not_eligible_when_scanning_is_enabled(self):
         from app.core.config import settings
 
