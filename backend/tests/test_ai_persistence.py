@@ -359,8 +359,8 @@ class RepositoryPersistenceTests(unittest.TestCase):
                     )
             self.assertIn("not eligible", str(ctx.exception).lower())
 
-    def test_quarantined_upload_excluded(self):
-        """A quarantined upload cannot be persisted."""
+    def test_quarantined_upload_excluded_when_scanning_enabled(self):
+        """A quarantined upload cannot be persisted while scanning is enabled."""
         with Session(self.engine) as db:
             tenant, user, patient, encounter = self._create_workspace(db)
             upload = self._create_upload(
@@ -566,8 +566,8 @@ class RepositoryPersistenceTests(unittest.TestCase):
             self.assertEqual(segments[1].text, "March 10.")
             self.assertEqual(segments[1].confidence, 94)
 
-    def test_audio_transcription_quarantined_upload_excluded(self):
-        """A quarantined audio upload cannot be persisted."""
+    def test_audio_transcription_quarantined_upload_excluded_when_scanning_enabled(self):
+        """A quarantined audio upload cannot be persisted while scanning is enabled."""
         with Session(self.engine) as db:
             tenant, user, patient, encounter = self._create_workspace(db)
             upload = self._create_upload(
