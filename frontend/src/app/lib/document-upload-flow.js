@@ -4,6 +4,15 @@ function createPdfPreview(file, urlApi = URL) {
     : undefined;
 }
 
+function createImagePreview(file, urlApi = URL) {
+  const extension = file?.name?.split(".").pop()?.toLowerCase();
+  const supportedTypes = ["image/jpeg", "image/png", "image/webp"];
+  const supportedExtensions = ["jpg", "jpeg", "png", "webp"];
+  return file && (supportedTypes.includes(file.type) || supportedExtensions.includes(extension))
+    ? urlApi.createObjectURL(file)
+    : undefined;
+}
+
 function revokeDocumentPreview(item, urlApi = URL) {
   if (item && item.previewUrl) urlApi.revokeObjectURL(item.previewUrl);
 }
@@ -61,6 +70,6 @@ async function uploadDocumentFile({ item, tenantId, encounterId, api, fetcher = 
 }
 
 module.exports = {
-  createPdfPreview, replacePdfPreview, revokeDocumentPreview,
+  createPdfPreview, createImagePreview, replacePdfPreview, revokeDocumentPreview,
   replaceDocumentSelection, removeDocumentSelection, ensureDocumentCanBeReplaced, uploadDocumentFile,
 };

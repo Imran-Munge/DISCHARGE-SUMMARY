@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {
-  createPdfPreview, replacePdfPreview, revokeDocumentPreview,
+  createPdfPreview, createImagePreview, replacePdfPreview, revokeDocumentPreview,
   replaceDocumentSelection, removeDocumentSelection, ensureDocumentCanBeReplaced, uploadDocumentFile,
 } = require("../src/app/lib/document-upload-flow.js");
 
@@ -20,6 +20,16 @@ test("PDF selection creates a local preview URL; replacement and removal revoke 
   assert.deepEqual(created, ["blob:first.pdf", "blob:second.pdf"]);
   assert.deepEqual(revoked, created);
   assert.equal(createPdfPreview({ type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }, urls), undefined);
+});
+
+test("supported raster images receive a local preview and unsupported formats do not", () => {
+  const created = [];
+  const urls = { createObjectURL(file) { const url = `blob:${file.name}`; created.push(url); return url; } };
+  assert.equal(createImagePreview({ name: "scan.png", type: "image/png" }, urls), "blob:scan.png");
+  assert.equal(createImagePreview({ name: "photo.jpeg", type: "" }, urls), "blob:photo.jpeg");
+  assert.equal(createImagePreview({ name: "scan.tiff", type: "image/tiff" }, urls), undefined);
+  assert.equal(createImagePreview({ name: "notes.docx", type: "" }, urls), undefined);
+  assert.deepEqual(created, ["blob:scan.png", "blob:photo.jpeg"]);
 });
 
 test("a second supported document replaces the current selection; remove leaves other queue items alone", () => {

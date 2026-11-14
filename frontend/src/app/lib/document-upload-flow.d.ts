@@ -1,4 +1,5 @@
 export function createPdfPreview(file: File, urlApi?: Pick<typeof URL, "createObjectURL">): string | undefined;
+export function createImagePreview(file: File, urlApi?: Pick<typeof URL, "createObjectURL">): string | undefined;
 export function revokeDocumentPreview(item: { previewUrl?: string }, urlApi?: Pick<typeof URL, "revokeObjectURL">): void;
 export function replacePdfPreview(item: { previewUrl?: string }, file: File, urlApi?: Pick<typeof URL, "createObjectURL" | "revokeObjectURL">): string | undefined;
 export function replaceDocumentSelection<T extends { kind: string }>(items: T[], selected: T): T[];

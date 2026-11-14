@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { Icon } from "../lib/Icon";
 import { WorkspaceHeader } from "../lib/WorkspaceHeader";
 import { ToastProvider, useToast } from "../lib/Toast";
-import { createPdfPreview, ensureDocumentCanBeReplaced, removeDocumentSelection, replaceDocumentSelection, revokeDocumentPreview, uploadDocumentFile } from "../lib/document-upload-flow";
+import { createImagePreview, createPdfPreview, ensureDocumentCanBeReplaced, removeDocumentSelection, replaceDocumentSelection, revokeDocumentPreview, uploadDocumentFile } from "../lib/document-upload-flow";
 import { createFinishRunner, processingTimeline } from "../lib/create-summary-finish";
 import { authApi } from "../lib/auth-api";
 
@@ -248,6 +248,11 @@ function CreateSummaryPageInner() {
   const [newPatientEmail, setNewPatientEmail] = useState("");
   const [recording, setRecording] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [normalizedStatus, setNormalizedStatus] = useState("empty");
+  const [hasClinicalData, setHasClinicalData] = useState(false);
+  const [sourceReferences, setSourceReferences] = useState<string[]>([]);
+  const [checkpointWarnings, setCheckpointWarnings] = useState<string[]>([]);
+  const [checkpointErrors, setCheckpointErrors] = useState<string[]>([]);
 
   // Fetch doctor review checkpoint when encounter loads
   useEffect(() => {
@@ -272,7 +277,7 @@ function CreateSummaryPageInner() {
             setCheckpointWarnings(data.warnings || []);
             setCheckpointErrors(data.errors || []);
           }
-        } catch (err) {
+        } catch {
           if (!cancelled) {
             setCheckpointErrors(["Unable to load checkpoint data"]);
             setNormalizedStatus("empty");
@@ -285,11 +290,6 @@ function CreateSummaryPageInner() {
   }, [encounter?.id]);
 
   // Doctor review checkpoint state
-  const [normalizedStatus, setNormalizedStatus] = useState("empty");
-  const [hasClinicalData, setHasClinicalData] = useState(false);
-  const [sourceReferences, setSourceReferences] = useState<string[]>([]);
-  const [checkpointWarnings, setCheckpointWarnings] = useState<string[]>([]);
-  const [checkpointErrors, setCheckpointErrors] = useState<string[]>([]);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const replaceInputRef = useRef<HTMLInputElement>(null);
@@ -537,10 +537,13 @@ const audioUploads = storedUploads.filter((upload) => upload.content_type.starts
 const acceptedDocumentCount = documents.filter((upload) => upload.processing_eligible).length;
 const documentQueue = queuedFiles.filter((item) => item.kind === "document");
 const audioQueue = queuedFiles.filter((item) => item.kind === "audio");
+const hasUnuploadedDocuments = documentQueue.some((item) => item.state !== "uploaded");
+const canContinueFromDocuments = acceptedDocumentCount > 0 && !busy && !hasUnuploadedDocuments;
 const isDoctor = currentUser?.memberships.some((m) => m.role === "doctor") ?? false;
 
 const uploadsAllClean = storedUploads.length > 0 && storedUploads.every((upload) => upload.processing_eligible);
 const hasFailedUpload = storedUploads.some((upload) => upload.status === "rejected");
+const documentsStepComplete = acceptedDocumentCount > 0 && !hasUnuploadedDocuments && !hasFailedUpload;
 const canStartProcessing = uploadsAllClean && !hasFailedUpload && !busy;
 const processingActive =
   finishState === "processing_accepted" || finishState === "processing" || finishState === "saving" || finishState === "starting";
@@ -812,7 +815,7 @@ async function selectDocument(file: File) {
     if (current) discardQueuedLocally(current.id);
     const selected: QueuedFile = {
       id: crypto.randomUUID(), file, kind: "document", state: "ready", progress: 0,
-      previewUrl: createPdfPreview(file),
+      previewUrl: createPdfPreview(file) || createImagePreview(file),
     };
     setQueuedFiles((rows) => replaceDocumentSelection(rows, selected));
     setNotice("");
@@ -1392,7 +1395,7 @@ return (
               <span className="summary-panel-patient-tag">{selectedPatient?.name || encounter.patient.name}</span>
             </header>
             <div className="summary-panel-body">
-              <div className={`summary-upload-zone ${documentQueue.length ? "has-selection" : ""}`} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
+              <div className={`summary-upload-zone ${documentQueue.length ? "has-selection" : ""}`} aria-busy={documentQueue.some((item) => item.state === "uploading")} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
                 <input ref={fileInputRef} type="file" disabled={busy} accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg,.tif,.tiff,.webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/png,image/jpeg,image/tiff,image/webp" onChange={(event) => { addFiles(event.target.files, "document"); event.target.value = ""; }} />
                 {documentQueue.length === 0 ? (
                   <div className="summary-upload-empty-state">
@@ -1414,16 +1417,21 @@ return (
                             <strong>{item.file.name}</strong>
                             <small>{kindLabel} · {formatSize(item.file.size)}</small>
                             {item.error && <em>{item.error}</em>}
-                            {item.state === "uploading" && <progress max={100} value={item.progress} aria-label={`Uploading ${item.file.name}`} />}
+                            {item.state === "uploading" && <progress aria-label={`Uploading ${item.file.name}`} />}
                           </div>
                           <span className={`summary-file-status ${item.state}`}>
-                            {item.state === "uploading" ? `Uploading ${item.progress}%` : item.state === "failed" ? "Upload failed" : item.state === "uploaded" ? statusText(uploaded?.status || "pending_upload") : "Ready to upload"}
+                            {item.state === "uploading" ? "Uploading…" : item.state === "failed" ? "Upload failed" : item.state === "uploaded" ? statusText(uploaded?.status || "pending_upload") : "Ready to upload"}
                           </span>
                           <button className="summary-document-action summary-document-action-replace" type="button" disabled={busy || item.state === "uploading"} onClick={() => replaceInputRef.current?.click()}><Icon name="refresh-ccw" size={14} /> Replace</button>
                           <button className="summary-document-action summary-document-action-remove" type="button" disabled={busy || item.state === "uploading"} onClick={() => void removeQueued(item.id)} aria-label={`Remove ${item.file.name}`}><Icon name="trash-2" size={14} /> Remove</button>
                         </div>
-                        {item.previewUrl && <div className="summary-pdf-preview"><iframe src={item.previewUrl} title={`Preview of ${item.file.name}`} /></div>}
-                        {!item.previewUrl && <div className="summary-document-type-preview"><Icon name="file-text" size={24} /><span>{kindLabel} document selected</span><small>Preview is not available for this file type.</small></div>}
+                        {item.previewUrl && fileContentType(item.file, "document")?.startsWith("image/") ? (
+                          <div className="summary-image-preview"><img src={item.previewUrl} alt={`Preview of ${item.file.name}`} /></div>
+                        ) : item.previewUrl ? (
+                          <div className="summary-pdf-preview"><iframe src={item.previewUrl} title={`Preview of ${item.file.name}`} /></div>
+                        ) : (
+                          <div className="summary-document-type-preview"><Icon name="file-text" size={24} /><span>{kindLabel} document selected</span><small>Preview is not available for this file type.</small></div>
+                        )}
                       </article>
                     );
                   })
@@ -1432,7 +1440,7 @@ return (
               </div>
               {documentQueue.some((item) => item.state !== "uploaded") && (
                 <button className="primary-button summary-upload-button" type="button" onClick={() => void uploadQueued("document")} disabled={busy || documentQueue.some((item) => item.state === "uploading")}>
-                  {busy ? "Uploading document…" : documentQueue.some((item) => item.state === "failed") ? "Retry upload" : "Upload document"} <Icon name="upload" size={16} />
+                  {busy ? <><span className="summary-loading-spinner" aria-hidden="true" /> Uploading document…</> : documentQueue.some((item) => item.state === "failed") ? "Retry upload" : "Upload document"} {!busy && <Icon name="upload" size={16} />}
                 </button>
               )}
               <div className="summary-file-list">
@@ -1446,11 +1454,25 @@ return (
               <p className="summary-help">Each file is uploaded privately and checked for file type, size, and checksum. Malware scanning is disabled.</p>
               <div className="create-actions">
                 <button className="secondary-button" type="button" onClick={() => setStep(1)}>Back</button>
-                <button className="primary-button" type="button" disabled={acceptedDocumentCount === 0 || busy || documentQueue.some((item) => item.state !== "uploaded")} onClick={() => setStep(3)}>
+                <button className="primary-button" type="button" disabled={!canContinueFromDocuments} onClick={() => setStep(3)}>
                   Continue to audio & notes <Icon name="arrow-right" size={16} />
                 </button>
               </div>
-              {acceptedDocumentCount === 0 && <p className="summary-inline-error" role="status">Upload at least one document to continue. Files rejected by validation do not count.</p>}
+              {!canContinueFromDocuments && (
+                <p className="summary-upload-guidance" role="status" aria-live="polite">
+                  {documents.some((upload) => upload.status === "rejected")
+                    ? "A document was rejected. Remove or replace it before continuing."
+                    : documentQueue.some((item) => item.state === "failed")
+                    ? "The upload failed. Retry the upload or replace the document."
+                    : documentQueue.some((item) => item.state === "ready")
+                    ? "Upload the selected document to continue."
+                    : documentQueue.some((item) => item.state === "uploading")
+                    ? "Your document is uploading. You can continue when the upload finishes."
+                    : documents.length > 0
+                    ? "The upload is complete. Wait for validation to finish before continuing."
+                    : "Upload at least one document to continue. Audio and notes are optional."}
+                </p>
+              )}
             </div>
           </div>
         )}
@@ -1950,9 +1972,24 @@ return (
                 <span className="check-icon">{step >= 2 ? <Icon name="check" size={12} /> : 1}</span>
                 <div className="step-text"><strong>Patient selected</strong><em>Chosen and encounter created</em></div>
               </li>
-              <li className={`step-item ${step >= 3 ? "complete" : step === 2 ? "current" : "pending"}`}>
-                <span className="check-icon">{step >= 3 ? <Icon name="check" size={12} /> : 2}</span>
-                <div className="step-text"><strong>Documents uploaded</strong><em>{storedUploads.length === 0 ? "No files uploaded" : storedUploads.some((upload) => upload.status === "rejected") ? "Upload validation failed" : storedUploads.every((upload) => upload.processing_eligible) ? "Received · ready for processing" : "Upload in progress"}</em></div>
+              <li className={`step-item ${documentsStepComplete ? "complete" : step === 2 ? "current" : "pending"}`}>
+                <span className="check-icon">{documentsStepComplete ? <Icon name="check" size={12} /> : 2}</span>
+                <div className="step-text">
+                  <strong>Documents</strong>
+                  <em>{documentQueue.some((item) => item.state === "uploading")
+                    ? "Uploading document…"
+                    : documentQueue.some((item) => item.state === "failed")
+                    ? "Upload failed · retry needed"
+                    : documentQueue.some((item) => item.state === "ready")
+                    ? "Selected · upload required"
+                    : documents.some((upload) => upload.status === "rejected")
+                    ? "Validation failed"
+                    : documentsStepComplete
+                    ? `${acceptedDocumentCount} document${acceptedDocumentCount === 1 ? "" : "s"} ready`
+                    : documents.length > 0
+                    ? "Validating upload…"
+                    : "No document uploaded"}</em>
+                </div>
               </li>
               <li className={`step-item ${step >= 4 ? "complete" : step === 3 ? "current" : "pending"}`}>
                 <span className="check-icon">{step >= 4 ? <Icon name="check" size={12} /> : 3}</span>
