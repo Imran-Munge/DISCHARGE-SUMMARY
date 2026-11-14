@@ -2,16 +2,19 @@
 
 A multi-tenant hospital workspace for managing patients, discharge encounters, clinical source documents and AI-assisted discharge-summary workflows.
 
-> **Clinical safety:** AI output is a draft only. An authorized clinician must review and approve clinical content before it is used. Use synthetic patient data for local development and testing.
+> **Clinical safety:** AI-generated content is a draft only. An authorized clinician must review and approve clinical content before it is used. Use synthetic patient data for local development and testing.
 
-## Stack
+## Stack and service boundaries
 
-- **Frontend:** Next.js 16, React 19, TypeScript
-- **Backend:** FastAPI, Python
-- **Database:** PostgreSQL with SQLAlchemy and Alembic
-- **Uploads:** private Cloudinary storage
-- **AI providers:** configurable backend-side provider adapters (mock mode for local development)
+- **Frontend:** Next.js 16, React 19 and TypeScript
+- **Backend:** FastAPI and Python
+- **Database:** Supabase-hosted PostgreSQL, accessed by the backend through SQLAlchemy and psycopg; schema changes are managed by Alembic
+- **Authentication:** the application's FastAPI authentication flows (Google sign-in for platform admin and username/password for hospital users)
+- **Patient image assets:** private Cloudinary assets
+- **AI:** backend-side provider adapters; mock providers are available for local development
 - **Tests:** pytest (backend), Node test runner and ESLint (frontend)
+
+**Supabase is the managed PostgreSQL host in this setup.** The backend connects to its PostgreSQL endpoint using `DATABASE_URL`; the app does not need a separately installed local PostgreSQL server. The current application does not use Supabase Auth or Supabase Storage for its sign-in or patient-image flows. Do not put a Supabase database password, service-role key or other private credential in a `NEXT_PUBLIC_*` variable.
 
 ## Repository layout
 
@@ -23,53 +26,56 @@ docs/           Product and architecture documentation
 
 ## Prerequisites
 
-Install:
-
+- Git
 - Node.js 20 or newer and npm
 - Python 3.12 or newer
-- PostgreSQL 15 or newer
-- Git
+- A Supabase project with its PostgreSQL database available
+- Google OAuth client credentials for the Admin sign-in flow
 
 Optional document-processing tools, depending on the files you test:
 
-- Tesseract OCR (and language packs such as `tesseract-ocr-hin` for Hindi)
+- Tesseract OCR (install language packs such as `tesseract-ocr-hin` if Hindi OCR is required)
 - Poppler utilities (used by `pdf2image`)
 
+You do **not** need to install PostgreSQL locally for the normal development setup.
+
 ## 1. Get the code
+
+For a new checkout:
 
 ```bash
 git clone https://github.com/Imran-Munge/DISCHARGE-SUMMARY.git
 cd DISCHARGE-SUMMARY
 ```
 
-If you already have the repository:
+For an existing checkout:
 
 ```bash
 git pull
 ```
 
-## 2. Create the local PostgreSQL database
+## 2. Prepare Supabase PostgreSQL
 
-Make sure PostgreSQL is running. On Ubuntu:
+1. Open your project in the [Supabase Dashboard](https://supabase.com/dashboard).
+2. Open **Connect** and copy the PostgreSQL connection string. Prefer the **Session pooler** connection for a local backend when a direct connection is not reachable from your network (for example, on IPv4-only networks). The direct connection is also suitable when your environment supports it.
+3. Use the connection details supplied by your own Supabase project. Do not copy credentials from screenshots, examples or another project.
+4. Use the same project consistently for the API and migrations. Prefer a separate Supabase project for development rather than running development migrations against production data.
 
-```bash
-sudo systemctl enable --now postgresql
-sudo -u postgres psql
+For the API and Alembic, use the direct or session-pooler connection string, not the transaction-pooler endpoint. Migrations need a normal persistent PostgreSQL session.
+
+The backend uses SQLAlchemy's psycopg driver. Supabase may show a URI beginning with `postgresql://`; set the SQLAlchemy scheme to `postgresql+psycopg://` while keeping the host, port, username, password and database from the Supabase connection details. Require TLS with `sslmode=require`.
+
+Example shape only — replace every placeholder with the values from **your** Supabase project's Connect panel:
+
+```env
+DATABASE_URL=postgresql+psycopg://postgres.<PROJECT_REF>:<DATABASE_PASSWORD>@<SESSION_POOLER_HOST>:5432/postgres?sslmode=require
 ```
 
-At the PostgreSQL prompt, create a local role and database (choose your own password):
-
-```sql
-CREATE ROLE discharge_user WITH LOGIN PASSWORD 'change_this_local_password';
-CREATE DATABASE discharge_summary OWNER discharge_user;
-\q
-```
-
-If you already have a PostgreSQL role/database for this project, reuse those instead of creating duplicates.
+If you use the direct connection, use its exact host, port and username instead. URL-encode special characters in the database password before putting it in the URI. Keep this URL private.
 
 ## 3. Configure and start the backend
 
-Run from the repository root:
+From the repository root:
 
 ```bash
 cd backend
@@ -80,29 +86,41 @@ python -m pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Edit `backend/.env`. At minimum, set a working local database URL and a unique OTP salt:
+Edit `backend/.env`. Set at least the following values:
 
 ```env
 APP_ENV=development
-DATABASE_URL=postgresql+psycopg://discharge_user:change_this_local_password@localhost:5432/discharge_summary
+DATABASE_URL=postgresql+psycopg://postgres.<PROJECT_REF>:<DATABASE_PASSWORD>@<SESSION_POOLER_HOST>:5432/postgres?sslmode=require
 OTP_HASH_SALT=replace_with_a_long_random_secret
 FRONTEND_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+GOOGLE_CLIENT_IDS=your_google_oauth_client_id
 EMAIL_PROVIDER=test
 SMS_PROVIDER=test
+SUPABASE_PROJECT_ID=your_supabase_project_ref
 ```
 
-Generate a random OTP salt with:
+Generate a random OTP salt:
 
 ```bash
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Copy the generated value into `OTP_HASH_SALT`. Keep `.env` private; never commit real credentials or patient data.
+Copy the generated value into `OTP_HASH_SALT`. Configure the remaining provider settings only when you need those integrations. Keep `.env` private and never commit real credentials or patient data.
 
-Apply database migrations and start the API:
+### Apply database migrations
+
+Run migrations from the `backend/` directory with the virtual environment active:
 
 ```bash
 python -m alembic upgrade head
+python -m alembic current
+```
+
+Alembic applies the repository's schema migrations to the database selected by `DATABASE_URL`. Confirm that this points to your development Supabase project before running migrations. Do not manually create a second local database or edit the schema directly to work around a failed migration.
+
+### Start the API
+
+```bash
 python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
@@ -111,9 +129,9 @@ Keep this terminal open. The API is available at:
 - API root: http://localhost:8000/
 - Swagger docs: http://localhost:8000/docs
 - Liveness probe: http://localhost:8000/health/live
-- Readiness / database probe: http://localhost:8000/health/ready
+- Readiness/database probe: http://localhost:8000/health/ready
 
-Run backend commands from the `backend/` directory with its virtual environment activated. Prefer `python -m ...` so commands use the same interpreter where dependencies were installed.
+Run backend commands from `backend/` with `.venv` activated. Prefer `python -m ...` so commands use the interpreter where the dependencies were installed.
 
 ## 4. Configure and start the frontend
 
@@ -131,7 +149,7 @@ NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
 NEXT_PUBLIC_GOOGLE_CLIENT_ID=your_google_oauth_client_id
 ```
 
-The Google client ID is needed for the Admin Google sign-in flow. Configure the matching local origin in the Google OAuth client. Do not put private API keys, database credentials, Resend keys or AI provider keys in `NEXT_PUBLIC_*` variables.
+The Google client ID must match the one configured in the backend's `GOOGLE_CLIENT_IDS`. Add `http://localhost:3000` as an authorized JavaScript origin in the Google OAuth client.
 
 Start the frontend:
 
@@ -141,12 +159,14 @@ npm run dev
 
 Open http://localhost:3000.
 
+Never add a database URL, Supabase service-role key, Resend key, Cloudinary secret or AI provider key to `NEXT_PUBLIC_*` variables. Those are server-side secrets.
+
 ## 5. Local sign-in and onboarding
 
-- The Admin flow uses the Google account configured by backend `PLATFORM_ADMIN_EMAIL` and the registered Google client ID.
+- The Admin flow uses Google sign-in. The verified admin email is controlled by backend `PLATFORM_ADMIN_EMAIL`.
 - Hospital users sign in with the username and password provisioned by the platform admin.
-- With `EMAIL_PROVIDER=test`, local email verification can be completed using the development OTP returned by the local-only flow. Do not use test providers in production.
-- The current onboarding and environment details are documented in [backend/docs/LOCAL_ONBOARDING.md](backend/docs/LOCAL_ONBOARDING.md).
+- With `EMAIL_PROVIDER=test`, the local-only verification flow can return a development OTP. Do not use test providers in production.
+- See [Local onboarding and email setup](backend/docs/LOCAL_ONBOARDING.md) for the current onboarding flow and production email configuration.
 
 ## 6. Run tests and checks
 
@@ -164,25 +184,29 @@ npm run lint
 npm run build
 ```
 
+Tests that require a database must use a dedicated test database/project or isolated test schema. Do not point destructive test fixtures at a production Supabase project.
+
 ## 7. Optional upload-scanning worker
 
-The upload scanner is a separate backend process. Run it only when the database scan-worker role/connection, private storage credentials and a reachable ClamAV daemon have been configured. Set the scanner-related values in `backend/.env` (including `MALWARE_SCANNER_HOST`, `MALWARE_SCANNER_PORT`, and the restricted `UPLOAD_SCAN_DATABASE_URL` where required).
+The upload scanner is a separate backend process. It requires a reachable ClamAV daemon and a restricted scanner database connection. Configure `MALWARE_SCANNER_HOST` and `MALWARE_SCANNER_PORT` for your local/container network.
 
-From `backend/` with `.venv` active, start it in its own terminal:
+Where the worker uses `UPLOAD_SCAN_DATABASE_URL`, configure it with the restricted database role and connection details for the same Supabase project. Do not give the worker the database owner's credentials. The example in `.env.example` is a template; provision the role and grants required by the worker before starting it.
+
+From `backend/` with `.venv` active, run it in its own terminal:
 
 ```bash
 python -m app.services.upload_scan_worker
 ```
 
-Do not treat an upload as safe merely because it was accepted by the API. Keep the quarantine/scan workflow enabled and do not bypass scan status checks.
+Do not treat an upload as safe merely because the API accepted it. Keep quarantine and scan-status checks enabled; do not bypass them.
 
 ## Useful commands
 
 | Task | Command | Run from |
 |---|---|---|
 | Start API | `python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000` | `backend/` |
-| Apply migrations | `python -m alembic upgrade head` | `backend/` |
-| Migration status | `python -m alembic current` | `backend/` |
+| Apply Supabase schema migrations | `python -m alembic upgrade head` | `backend/` |
+| Check migration version | `python -m alembic current` | `backend/` |
 | Backend tests | `python -m pytest` | `backend/` |
 | Start frontend | `npm run dev` | `frontend/` |
 | Frontend tests | `npm test` | `frontend/` |
@@ -197,7 +221,9 @@ Do not treat an upload as safe merely because it was accepted by the API. Keep t
 
 ## Security and production notes
 
-- Keep database, OAuth, email, Cloudinary and AI credentials in backend environment secrets, not in source control or browser-visible variables.
-- Use HTTPS, secure cookies, production OAuth origins and a production email/SMS provider when deploying.
-- Preserve tenant scoping, upload quarantine and malware-scan checks, and clinician review/approval boundaries.
+- Keep Supabase database credentials, OAuth credentials, email keys, Cloudinary secrets and AI provider keys in backend environment secrets, never in source control or browser-visible variables.
+- Use a separate Supabase project for development, staging and production where practical. Back up production before applying schema migrations.
+- The backend connects to PostgreSQL using its database credentials; do not assume Supabase Row Level Security is automatically applied to SQLAlchemy connections. Preserve and test the application's backend tenant-scoping and authorization checks.
+- Use HTTPS, secure cookies, production OAuth origins and production email/SMS providers when deploying.
+- Preserve tenant scoping, upload quarantine/malware-scan checks and clinician review/approval boundaries.
 - Do not use real patient information in development or send it to external AI providers until privacy, security, contractual and regulatory reviews are complete.
