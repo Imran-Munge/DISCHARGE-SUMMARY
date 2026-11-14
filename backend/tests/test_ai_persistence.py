@@ -416,7 +416,7 @@ class RepositoryPersistenceTests(unittest.TestCase):
                     artifact=artifact,
                     result=result,
                 )
-            self.assertIn("not clean", str(ctx.exception).lower())
+            self.assertIn("not eligible", str(ctx.exception).lower())
 
     def test_wrong_tenant_rejected(self):
         """Results cannot be associated with an upload from another tenant."""
