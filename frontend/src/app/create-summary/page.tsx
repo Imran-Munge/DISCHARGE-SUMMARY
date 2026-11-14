@@ -158,7 +158,7 @@ function formatSize(bytes: number): string {
 function statusText(status: StoredUpload["status"]): string {
   if (status === "ready") return "Ready for processing";
   if (status === "clean") return "Available";
-  if (status === "quarantined") return "Ready for processing";
+  if (status === "quarantined") return "Awaiting malware scan";
   if (status === "rejected") return "Rejected by file validation";
   return "Upload not confirmed";
 }
