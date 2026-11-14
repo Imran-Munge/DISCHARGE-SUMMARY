@@ -284,11 +284,11 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
         self.assertEqual(len(context.artifacts), 1)
         self.assertTrue(any("timeout" in w.lower() for w in context.warnings))
 
-    def test_legacy_quarantined_upload_is_eligible_when_scanning_disabled(self):
-        """Old validated quarantined uploads are usable without claiming scan completion."""
+    def test_ready_upload_is_eligible_when_scanning_is_disabled(self):
+        """Validated ready uploads are usable without claiming scan completion."""
         quarantined_upload = _make_upload(
-            self.upload_id_1, "quarantined.wav", "audio/wav",
-            status="quarantined",
+            self.upload_id_1, "ready.wav", "audio/wav",
+            status="ready",
             storage_key=f"authenticated/{TENANT_ID}/{self.upload_id_1}",
         )
         db = _make_db_session(_make_encounter(), _make_summary(), [quarantined_upload])
@@ -302,7 +302,7 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
         )
 
         self.assertEqual(len(context.artifacts), 1)
-        self.assertEqual(context.artifacts[0].status, "quarantined")
+        self.assertEqual(context.artifacts[0].status, "ready")
 
     def test_ready_upload_is_not_eligible_when_scanning_is_enabled(self):
         """Previously ready uploads must be scanned before processing is allowed."""
@@ -436,15 +436,15 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
         self.assertEqual(len(context.artifacts), 1)
         self.assertTrue(any("storage" in w.lower() for w in context.warnings))
 
-    def test_quarantined_legacy_upload_is_included_but_rejected_upload_is_not(self):
-        """Disabled-scanning policy accepts old quarantine without including rejected files."""
+    def test_ready_upload_is_included_but_rejected_upload_is_not(self):
+        """Disabled-scanning policy accepts ready uploads without including rejected files."""
         clean_upload = _make_upload(
             self.upload_id_1, "note.pdf", "application/pdf",
             storage_key=f"authenticated/{TENANT_ID}/{self.upload_id_1}",
         )
-        quarantined_upload = _make_upload(
-            self.upload_id_2, "quar.pdf", "application/pdf",
-            status="quarantined",
+        ready_upload = _make_upload(
+            self.upload_id_2, "ready.pdf", "application/pdf",
+            status="ready",
             storage_key=f"authenticated/{TENANT_ID}/{self.upload_id_2}",
         )
         rejected_upload = _make_upload(
@@ -454,7 +454,7 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
         )
         db = _make_db_session(
             _make_encounter(), _make_summary(),
-            [clean_upload, quarantined_upload, rejected_upload],
+            [clean_upload, ready_upload, rejected_upload],
         )
 
         context = build_encounter_context(
