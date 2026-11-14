@@ -32,10 +32,19 @@ docs/           Product and architecture documentation
 - A Supabase project with its PostgreSQL database available
 - Google OAuth client credentials for the Admin sign-in flow
 
-Optional document-processing tools, depending on the files you test:
+Document-processing tools:
 
-- Tesseract OCR (install language packs such as `tesseract-ocr-hin` if Hindi OCR is required)
-- Poppler utilities (used by `pdf2image`)
+- Tesseract OCR is required for scanned PDFs and image uploads. Install language packs such as `tesseract-ocr-hin` if Hindi OCR is required.
+- Poppler utilities are required to render scanned PDF pages for OCR.
+
+On Ubuntu or Debian, install both with:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y tesseract-ocr poppler-utils
+```
+
+Without Tesseract, selectable-text PDFs and DOCX files can still be extracted, but scanned PDFs and images cannot be processed.
 
 You do **not** need to install PostgreSQL locally for the normal development setup.
 

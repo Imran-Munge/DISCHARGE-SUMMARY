@@ -789,6 +789,48 @@ class TestPipelineOrchestrator(unittest.TestCase):
         self.assertEqual(len(result.normalization_result.data.patient_demographics.date_of_birth.values), 1)
         self.assertIn("corrupted", result.warnings[0].lower() if result.warnings else "")
 
+    def test_missing_ocr_reports_install_instructions_and_blocks_generation(self):
+        upload_id = uuid4()
+        artifact = _make_artifact(
+            upload_id,
+            kind="document",
+            filename="scan.png",
+            content_type="image/png",
+        )
+        extraction_service = _make_mock_extractor({
+            upload_id: _make_extraction_result(
+                upload_id=upload_id,
+                filename="scan.png",
+                content_type="image/png",
+                status="error",
+                errors=["Image OCR is unavailable"],
+            )
+        })
+        normalization_service = _make_mock_normalization_service()
+        generation_service = _make_mock_generation_service()
+        service = PipelineOrchestrator(
+            transcription_service=_make_mock_transcription_service(),
+            document_extractor=extraction_service,
+            normalization_service=normalization_service,
+            generation_service=generation_service,
+            validation_service=_make_mock_validation_service(),
+        )
+
+        with patch("app.services.ai.pipeline.build_encounter_context") as mock_build:
+            mock_build.return_value = self._make_context(artifacts=[artifact])
+            result = service.process_encounter(
+                db=MagicMock(),
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+            )
+
+        self.assertEqual(result.status, "error")
+        self.assertIn("Install tesseract-ocr", result.errors[0])
+        self.assertEqual(result.stage_statuses["ocr"], "failed")
+        self.assertEqual(result.stage_statuses["normalize"], "blocked")
+        normalization_service.normalize.assert_not_called()
+        generation_service.generate.assert_not_called()
+
     def test_transcription_failure_with_usable_documents(self):
         """Transcription fails but document extraction succeeds."""
         upload_id = uuid4()

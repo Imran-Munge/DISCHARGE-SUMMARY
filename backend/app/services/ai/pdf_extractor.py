@@ -225,10 +225,13 @@ class PdfExtractor:
                         if "timeout" in ocr_result.error.lower():
                             warnings.append(f"Page {index} OCR timed out: {ocr_result.error}")
                         elif "OCR service is not available" in ocr_result.error:
-                            # OCR service unavailable AND no native text → page is blank
                             pages[-1].is_blank = True
                             pages[-1].is_ocr_failed = False
                             blank_page_numbers.append(index)
+                            warnings.append(
+                                f"Page {index} OCR service is not available. "
+                                "Install tesseract-ocr on the backend to process scanned PDFs."
+                            )
                         else:
                             warnings.append(f"Page {index} OCR failed: {ocr_result.error}")
                     else:

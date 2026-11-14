@@ -231,6 +231,7 @@ class PipelineOrchestrator:
         document_extraction_failed = False
         ocr_attempted = False
         ocr_failed = False
+        ocr_unavailable = False
 
         document_artifacts = [a for a in context.artifacts if a.kind == "document"]
         audio_artifacts = [a for a in context.artifacts if a.kind == "audio"]
@@ -276,9 +277,22 @@ class PipelineOrchestrator:
 
                 if any(page.ocr_applied for page in extraction_result.pages):
                     ocr_attempted = True
+                extraction_messages = [
+                    *extraction_result.errors,
+                    *extraction_result.warnings,
+                ]
+                ocr_unavailable = ocr_unavailable or any(
+                    "ocr" in message.lower()
+                    and any(
+                        marker in message.lower()
+                        for marker in ("unavailable", "not available", "not installed")
+                    )
+                    for message in extraction_messages
+                )
                 if any("OCR" in warning and ("failed" in warning.lower() or "not available" in warning.lower())
                        for warning in extraction_result.warnings):
                     ocr_failed = True
+                ocr_failed = ocr_failed or ocr_unavailable
 
                 if extraction_result.status in ("corrupted", "unsupported", "error", "empty", "timeout"):
                     details = extraction_result.errors or ["No extraction details were provided."]
@@ -437,7 +451,13 @@ class PipelineOrchestrator:
         transcribed_audio_ids = set(context.transcript_sources.keys())
         if not document_artifacts and not transcribed_audio_ids:
             result.status = "error"
-            result.errors.append("No clean source could be extracted or transcribed; normalization and generation were not started.")
+            if ocr_unavailable:
+                result.errors.append(
+                    "No clean source could be extracted or transcribed; normalization and generation were not started. "
+                    "Tesseract OCR is unavailable. Install tesseract-ocr on the backend and retry."
+                )
+            else:
+                result.errors.append("No clean source could be extracted or transcribed; normalization and generation were not started.")
             result.stage_statuses.update({"normalize": "blocked", "generate": "blocked", "validate": "blocked"})
             result.stage_statuses["generate_provider"] = "blocked"
             return result

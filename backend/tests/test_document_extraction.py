@@ -510,6 +510,7 @@ class TestPdfOcrIntegration(unittest.TestCase):
             self.assertFalse(page.ocr_applied)
         # Warnings should mention no extractable text
         self.assertTrue(any("no extractable text" in w for w in result.warnings))
+        self.assertTrue(any("Install tesseract-ocr" in w for w in result.warnings))
 
     def test_normal_pdf_no_ocr_needed(self):
         """Normal PDF with selectable text should not trigger OCR."""
