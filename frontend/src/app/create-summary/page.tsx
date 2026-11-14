@@ -507,11 +507,6 @@ const isDoctor = currentUser?.memberships.some((m) => m.role === "doctor") ?? fa
 useEffect(() => {
   let cancelled = false;
   if (!encounter || !isDoctor) {
-    setNormalizedStatus("empty");
-    setHasClinicalData(false);
-    setSourceReferences([]);
-    setCheckpointWarnings([]);
-    setCheckpointErrors([]);
     return () => { cancelled = true; };
   }
 
