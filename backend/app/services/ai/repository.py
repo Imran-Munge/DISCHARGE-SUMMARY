@@ -66,7 +66,7 @@ def _get_upload(
     """
     eligible_statuses = ("clean",)
     if not settings.MALWARE_SCANNING_ENABLED:
-        eligible_statuses = ("clean", "ready", "quarantined")
+        eligible_statuses = ("clean", "ready")
 
     return db.scalar(
         select(UploadObject).where(
