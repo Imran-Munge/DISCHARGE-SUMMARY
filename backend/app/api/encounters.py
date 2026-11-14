@@ -151,7 +151,9 @@ def list_drafts(
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_tenant_db),
 ):
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
     encounters = db.scalars(select(Encounter).join(DischargeSummary).where(
+        Encounter.tenant_id == tenant_id,
         DischargeSummary.status.in_(("draft", "in_review")),
     ).order_by(Encounter.updated_at.desc())).all()
     return [_response(encounter, db.get(Patient, encounter.patient_id)) for encounter in encounters]
