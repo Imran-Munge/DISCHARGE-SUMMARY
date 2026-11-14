@@ -183,7 +183,7 @@ class PipelineOrchestrator:
 
         # ------------------------------------------------------------------
         # Step 1: Build metadata-only context. Uploads are already tenant-scoped
-        # and clean-filtered by the context repository.
+        # and filtered by the configured malware-scanning eligibility policy.
         # ------------------------------------------------------------------
         try:
             context = build_encounter_context(
@@ -208,7 +208,7 @@ class PipelineOrchestrator:
             result.stage_statuses.update({"extract_documents": "blocked", "ocr": "blocked", "transcribe_audio": "blocked", "normalize": "blocked", "generate_provider": "blocked", "generate": "blocked", "validate": "blocked"})
             return result
 
-        # If there are no clean uploads, there is nothing to process.
+        # If there are no eligible uploads, there is nothing to process.
         if not context.artifacts:
             result.status = "empty"
             result.warnings.extend(context.warnings)
@@ -422,7 +422,7 @@ class PipelineOrchestrator:
             )
             if not transcription_complete or transcription_persistence_failed:
                 result.status = "error"
-                result.errors.append("Audio transcription or persistence did not complete for every clean audio upload; normalization and generation were not started.")
+                result.errors.append("Audio transcription or persistence did not complete for every eligible audio upload; normalization and generation were not started.")
                 result.stage_statuses.update({"normalize": "blocked", "generate": "blocked", "validate": "blocked"})
                 return result
 
@@ -437,7 +437,7 @@ class PipelineOrchestrator:
         transcribed_audio_ids = set(context.transcript_sources.keys())
         if not document_artifacts and not transcribed_audio_ids:
             result.status = "error"
-            result.errors.append("No clean source could be extracted or transcribed; normalization and generation were not started.")
+            result.errors.append("No eligible source could be extracted or transcribed; normalization and generation were not started.")
             result.stage_statuses.update({"normalize": "blocked", "generate": "blocked", "validate": "blocked"})
             result.stage_statuses["generate_provider"] = "blocked"
             return result
