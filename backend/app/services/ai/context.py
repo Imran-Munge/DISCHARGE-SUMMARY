@@ -67,9 +67,10 @@ def build_encounter_context(
     ).order_by(UploadObject.created_at.asc())).all()
     eligible_uploads = []
     for upload in uploads:
-        if upload.status in ("ready", "clean"):
-            eligible_uploads.append(upload)
-        elif not settings.MALWARE_SCANNING_ENABLED and upload.status == "quarantined":
+        if upload.status == "clean" or (
+            not settings.MALWARE_SCANNING_ENABLED
+            and upload.status in ("ready", "quarantined")
+        ):
             eligible_uploads.append(upload)
 
     artifacts = []
@@ -137,7 +138,7 @@ def build_encounter_context(
                     warnings.extend(result.warnings)
 
     if not artifacts:
-        warnings.append("No clean, supported encounter artifacts are available.")
+        warnings.append("No eligible, supported encounter artifacts are available.")
 
     return EncounterContext(
         tenant_id=tenant_id, encounter_id=encounter.id, patient_id=encounter.patient_id,
