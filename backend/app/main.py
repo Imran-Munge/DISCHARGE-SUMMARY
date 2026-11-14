@@ -73,6 +73,13 @@ def root():
     }
 
 
+@app.get("/health/live")
+def liveness_check():
+    # Keep orchestrator liveness probes independent of database availability.
+    return {"status": "ok"}
+
+
+@app.get("/health/ready")
 @app.get("/health")
 def health_check():
     try:
