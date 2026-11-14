@@ -33,11 +33,10 @@ def build_encounter_context(
     """Metadata-only context; tenant and encounter scope are mandatory.
 
     Uploads eligible under the configured scanning policy are included.
-    With scanning disabled, `ready` uploads and legacy quarantined uploads
-    are eligible because upload completion already enforced signature, size,
-    checksum and authenticated-storage validation. A scan result is never
-    fabricated, and no scan-job state is consulted.
-    Clean uploads from a previously enabled scanner remain eligible. Audio
+    With scanning disabled, `ready` uploads are eligible because upload
+    completion already enforced signature, size, checksum and authenticated
+    private-storage validation. Quarantined uploads remain blocked until a
+    scanner marks them clean. A scan result is never fabricated. Audio
     uploads are optionally
     transcribed via the injected TranscriptionService; transcription results
     are appended to EncounterContext.transcripts. Private file reads,
@@ -68,8 +67,7 @@ def build_encounter_context(
     eligible_uploads = []
     for upload in uploads:
         if upload.status == "clean" or (
-            not settings.MALWARE_SCANNING_ENABLED
-            and upload.status in ("ready", "quarantined")
+            not settings.MALWARE_SCANNING_ENABLED and upload.status == "ready"
         ):
             eligible_uploads.append(upload)
 
