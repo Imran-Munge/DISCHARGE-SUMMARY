@@ -148,7 +148,7 @@ def list_encounter_uploads(
                 upload.status == "clean"
                 or (
                     not settings.MALWARE_SCANNING_ENABLED
-                    and upload.status in ("ready", "quarantined")
+                    and upload.status == "ready"
                 )
             ),
             created_at=upload.created_at,
