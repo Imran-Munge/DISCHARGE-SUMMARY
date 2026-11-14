@@ -223,6 +223,36 @@ class UploadScanPipelineTests(unittest.TestCase):
             self.assertEqual(rows[0].status, "ready")
             self.assertTrue(rows[0].processing_eligible)
 
+    def test_ready_upload_is_not_processing_eligible_when_scanning_is_enabled(self):
+        self._make_pending()
+        with Session(self.engine) as db:
+            patient = Patient(
+                tenant_id=self.tenant_id, owner_user_id=self.user_id,
+                patient_code=f"PT-{uuid4().hex[:10]}", name="Synthetic Patient", phone="+919876543210",
+            )
+            db.add(patient)
+            db.flush()
+            encounter = Encounter(
+                tenant_id=self.tenant_id, patient_id=patient.id,
+                encounter_number=f"ENC-{uuid4().hex[:8]}", created_by_user_id=self.user_id,
+            )
+            db.add(encounter)
+            db.flush()
+            upload = db.get(UploadObject, self.upload_id)
+            upload.encounter_id = encounter.id
+            upload.status = "ready"
+            db.commit()
+
+            with patch.object(settings, "MALWARE_SCANNING_ENABLED", True):
+                rows = list_encounter_uploads(
+                    self.tenant_id, encounter.id,
+                    SimpleNamespace(user=SimpleNamespace(id=self.user_id)), db,
+                )
+
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0].status, "ready")
+            self.assertFalse(rows[0].processing_eligible)
+
     def test_completion_is_tenant_scoped_and_rejects_non_pending_uploads(self):
         self._make_pending()
         with Session(self.engine) as db:
