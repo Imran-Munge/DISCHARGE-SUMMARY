@@ -129,9 +129,24 @@ class Settings(BaseSettings):
     OPENROUTER_API_KEY: str = ""
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
 
+    # Groq provider configuration
+    GROQ_API_KEY: str = ""
+    GROQ_BASE_URL: str = "https://api.groq.com/openai/v1"
+    GROQ_TRANSCRIPTION_MODEL: str = "whisper-large-v3"
+    GROQ_NORMALIZATION_MODEL: str = "qwen/qwen3.8-27b"
+    GROQ_GENERATION_MODEL: str = "openai/gpt-oss-120b"
+
+    # Cerebras provider configuration
+    CEREBRAS_API_KEY: str = ""
+    CEREBRAS_BASE_URL: str = "https://api.cerebras.ai/v1"
+    CEREBRAS_NORMALIZATION_MODEL: str = "qwen-3.8-27b"
+    CEREBRAS_GENERATION_MODEL: str = "gpt-oss-120b"
+
     AI_REQUEST_TIMEOUT_SECONDS: int = 30
     AI_MAX_RETRIES: int = 3
     AI_ENABLE_REAL_PROVIDERS: bool = False
+    AI_FREE_ONLY: bool = True
+    AI_ALLOW_PAID_PROVIDER_FALLBACK: bool = False
 
     # Total wall-clock budget for a single provider call (all retries
     # included). Prevents nested retry compounding from hanging the
@@ -204,6 +219,8 @@ class Settings(BaseSettings):
             "openai": "AI_OPENAI_API_KEY",
             "anthropic": "AI_ANTHROPIC_API_KEY",
             "openrouter": "OPENROUTER_API_KEY",
+            "groq": "GROQ_API_KEY",
+            "cerebras": "CEREBRAS_API_KEY",
         }
 
         # Map provider setting fields to their value for checking.

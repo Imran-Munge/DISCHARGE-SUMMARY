@@ -11,6 +11,9 @@ from app.services.ai.providers_real import (
     OpenAITranscriptionProvider,
     OpenRouterGenerationProvider,
     OpenRouterNormalizationProvider,
+    GroqTranscriptionProvider,
+    GroqNormalizationProvider,
+    GroqGenerationProvider,
 )
 from app.services.ai.transcription_service import TranscriptionService
 from app.services.ai.tesseract_ocr import TesseractOcrService
@@ -42,6 +45,8 @@ def _reset_env() -> None:
     setattr(settings, "AI_ANTHROPIC_API_KEY", "")
     setattr(settings, "AI_OPENAI_API_KEY", "")
     setattr(settings, "OPENROUTER_API_KEY", "")
+    setattr(settings, "GROQ_API_KEY", "")
+    setattr(settings, "CEREBRAS_API_KEY", "")
 
 
 def _require_ai_credentials(provider_name: str, api_key: str | None) -> None:
@@ -70,6 +75,10 @@ def get_transcription_service() -> TranscriptionService:
             _require_ai_credentials("openai", settings.AI_OPENAI_API_KEY)
             if settings.AI_OPENAI_API_KEY:
                 return TranscriptionService(provider=OpenAITranscriptionProvider())
+        if provider_name == "groq":
+            _require_ai_credentials("groq", settings.GROQ_API_KEY)
+            if settings.GROQ_API_KEY:
+                return TranscriptionService(provider=GroqTranscriptionProvider())
     return TranscriptionService(provider=MockTranscriptionProvider())
 
 
@@ -88,7 +97,7 @@ def get_normalization_service():
     Uses a real provider when configured with credentials and real providers
     are enabled (APP_ENV=production or AI_ENABLE_REAL_PROVIDERS=True);
     otherwise falls back to the mock service.
-    Supported provider names: "anthropic", "openrouter", "mock".
+    Supported provider names: "anthropic", "openrouter", "groq", "mock".
     When real providers are enabled, a configured real provider with missing
     credentials raises an error instead of silently falling back to mock.
     """
@@ -102,6 +111,10 @@ def get_normalization_service():
             _require_ai_credentials("openrouter", settings.OPENROUTER_API_KEY)
             if settings.OPENROUTER_API_KEY:
                 return OpenRouterNormalizationProvider()
+        if provider_name == "groq":
+            _require_ai_credentials("groq", settings.GROQ_API_KEY)
+            if settings.GROQ_API_KEY:
+                return GroqNormalizationProvider()
     return MockNormalizationService()
 
 
@@ -112,7 +125,7 @@ def get_generation_service():
     Uses a real provider when configured with credentials and real providers
     are enabled (APP_ENV=production or AI_ENABLE_REAL_PROVIDERS=True);
     otherwise falls back to the mock service.
-    Supported provider names: "anthropic", "openrouter", "mock".
+    Supported provider names: "anthropic", "openrouter", "groq", "mock".
     Always emits status "draft" - never "approved" or "final".
     When real providers are enabled, a configured real provider with missing
     credentials raises an error instead of silently falling back to mock.
@@ -127,6 +140,10 @@ def get_generation_service():
             _require_ai_credentials("openrouter", settings.OPENROUTER_API_KEY)
             if settings.OPENROUTER_API_KEY:
                 return OpenRouterGenerationProvider()
+        if provider_name == "groq":
+            _require_ai_credentials("groq", settings.GROQ_API_KEY)
+            if settings.GROQ_API_KEY:
+                return GroqGenerationProvider()
     return GenerationService()
 
 

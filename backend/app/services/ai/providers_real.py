@@ -1191,3 +1191,376 @@ class OpenRouterGenerationProvider(_BaseAIProvider, _JsonParseMixin):
                 raise ProviderError(f"OpenRouter summary generation failed: {category}") from last_error
             except Exception as exc:
                 raise ProviderError(f"OpenRouter summary generation failed: unexpected error ({type(exc).__name__})") from exc
+
+# ---------------------------------------------------------------------------
+# Groq providers
+# ---------------------------------------------------------------------------
+
+
+class GroqTranscriptionProvider(AudioTranscriptionProvider):
+    """Groq Whisper-large-v3 audio transcription provider.
+
+    Calls the Groq Whisper API to transcribe audio bytes into text.
+    Groq provides OpenAI-compatible Whisper endpoints.
+    """
+
+    def __init__(self, api_key: str | None = None) -> None:
+        key = api_key or settings.GROQ_API_KEY
+        if not key:
+            raise ProviderError("Groq API key not configured (GROQ_API_KEY)")
+        _BaseAIProvider.__init__(
+            self,
+            api_key=key,
+            base_url=settings.GROQ_BASE_URL,
+            provider_name="groq",
+        )
+
+    def transcribe(self, audio_bytes: bytes, content_type: str, language: str | None = None) -> ProviderTranscriptionResult:
+        """Transcribe audio using Groq Whisper-large-v3."""
+        try:
+            files = {
+                "file": (f"audio.{content_type.split('/')[-1]}", audio_bytes, content_type),
+            }
+            data = {
+                "model": settings.GROQ_TRANSCRIPTION_MODEL,
+                "response_format": "json",
+            }
+            if language:
+                data["language"] = language
+            headers = {"Authorization": f"Bearer {self._api_key}"}
+
+            last_error: Exception | None = None
+            deadline = time.monotonic() + self._total_timeout
+            for attempt in range(self._max_retries + 1):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    response = self._client.post(
+                        f"{self._base_url}/audio/transcriptions",
+                        files=files,
+                        data=data,
+                        headers=headers,
+                        timeout=min(self._timeout, remaining),
+                    )
+                    if response.status_code in (429, 500, 502, 503, 504):
+                        last_error = ProviderError(
+                            f"Groq Whisper returned HTTP {response.status_code}"
+                        )
+                        if attempt < self._max_retries:
+                            time.sleep(min(0.5 * (attempt + 1), remaining))
+                            continue
+                        raise last_error
+                    response.raise_for_status()
+                    result = response.json()
+                    return ProviderTranscriptionResult(
+                        text=result.get("text", ""),
+                        language=result.get("language"),
+                        requested_language=language,
+                        provider_language=result.get("language"),
+                        segments=[
+                            TranscriptionSegment(
+                                start_time=seg.get("start", 0.0),
+                                end_time=seg.get("end", 0.0),
+                                text=seg.get("text", ""),
+                                confidence=seg.get("confidence"),
+                            )
+                            for seg in result.get("segments", [])
+                        ],
+                        duration_seconds=result.get("duration"),
+                        confidence=None,
+                        provider="groq",
+                        model=settings.GROQ_TRANSCRIPTION_MODEL,
+                        warnings=[],
+                    )
+                except httpx.TimeoutException as exc:
+                    last_error = ProviderError(f"Groq Whisper timed out: {exc}")
+                    if attempt < self._max_retries:
+                        time.sleep(min(0.5 * (attempt + 1), remaining))
+                        continue
+                    raise last_error
+                except httpx.RequestError as exc:
+                    last_error = ProviderError(f"Groq Whisper request failed: {exc}")
+                    if attempt < self._max_retries:
+                        time.sleep(min(0.5 * (attempt + 1), remaining))
+                        continue
+                    raise last_error
+            raise last_error if last_error else ProviderError("Groq Whisper failed")
+        except Exception as exc:
+            return ProviderTranscriptionResult(
+                text="",
+                language=None,
+                requested_language=language,
+                provider_language=None,
+                segments=[],
+                duration_seconds=None,
+                confidence=None,
+                provider="groq",
+                model=settings.GROQ_TRANSCRIPTION_MODEL,
+                warnings=[],
+                errors=[f"Transcription failed: {exc}"],
+            )
+
+
+class GroqNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
+    """Groq Qwen3.8 27B clinical normalization provider.
+
+    Sends encounter context text to Groq and expects structured JSON output
+    matching NormalizedClinicalData.
+    """
+
+    def __init__(self, api_key: str | None = None) -> None:
+        key = api_key or settings.GROQ_API_KEY
+        if not key:
+            raise ProviderError("Groq API key not configured (GROQ_API_KEY)")
+        _BaseAIProvider.__init__(
+            self,
+            api_key=key,
+            base_url=settings.GROQ_BASE_URL,
+            provider_name="groq",
+        )
+
+    def normalize(self, context: EncounterContext) -> NormalizationResult:
+        """Normalize clinical information using Groq Qwen 3.8 27B."""
+        try:
+            text_parts: list[str] = []
+            source_refs: list[str] = []
+
+            for artifact in context.artifacts:
+                if artifact.kind == "document":
+                    for page_ref, page_text in context.document_page_sources.get(artifact.upload_id, []):
+                        if page_text.strip():
+                            text_parts.append(f"[Document: {page_ref}]\n{page_text}")
+                            source_refs.append(page_ref)
+            for upload_id, transcript_text in context.transcript_sources.items():
+                text_parts.append(f"[Audio: upload:{upload_id}] {transcript_text}")
+                source_refs.append(f"upload:{upload_id}")
+
+            combined_text = "\n\n".join(text_parts) if text_parts else ""
+
+            system_prompt = (
+                "You are a clinical data normalization assistant. "
+                "Extract structured clinical information from the provided "
+                "document and audio transcript text. "
+                "Output ONLY valid JSON matching this schema: "
+                '{"patient_demographics": {"name": {"status": "present|absent|unknown|conflicting", "values": [], "selected_value": null, "source_references": [{"source_reference": "string", "raw_text": "string"}]}, "date_of_birth": {...}, "gender": {...}, "medical_record_number": {...}}, '
+                '"encounter_dates": {"admission_date": {...}, "discharge_date": {...}}, '
+                '"diagnoses": [{"name": {...}, "code": {...}, "status": "..."}], '
+                '"history": [{"category": "string", "text": {...}}], '
+                '"symptoms": [{"name": {...}, "onset": {...}, "severity": {...}}], '
+                '"examination_findings": [{"system": "string", "finding": {...}, "status": "..."}], '
+                '"investigations": [{"name": {...}, "result": {...}, "unit": {...}, "reference_range": {...}, "status": "..."}], '
+                '"procedures": [{"name": {...}, "date": {...}, "status": "..."}], '
+                '"medications": [{"name": {...}, "dosage": {...}, "route": {...}, "frequency": {...}, "status": "..."}], '
+                '"allergies": [{"allergen": {...}, "reaction": {...}, "status": "..."}], '
+                '"follow_up": [{"text": {...}, "due_date": {...}}], '
+                '"missing_fields": [], "conflicting_fields": [], '
+                '"source_references": []}'
+                "\n\n"
+                "Rules: "
+                "1. Never invent patient names, medications, dosages, diagnoses, or clinical instructions. "
+                "2. Only extract information explicitly present in the text. "
+                "3. If multiple sources disagree on a value, set status to 'conflicting' and list all values. "
+                "4. If information is not present, set status to 'unknown'. "
+                "5. source_references must reference the original upload IDs (e.g. 'upload:{uuid}#page:n'). "
+                "6. Confidence scores are 0-100 if available, otherwise null."
+            )
+
+            user_prompt = (
+                f"Encounter: {context.encounter_number}\n"
+                f"Template: {context.template_type}\n"
+                f"Clinical notes: {context.clinical_notes or 'None'}\n\n"
+                f"Source text:\n{combined_text}"
+            )
+
+            payload = {
+                "model": settings.GROQ_NORMALIZATION_MODEL,
+                "max_tokens": 4000,
+                "temperature": 0.2,
+                "messages": [
+                    {"role": "user", "content": user_prompt}
+                ],
+            }
+
+            data = self._post_json("/chat/completions", payload)
+
+            # Extract response text
+            choices = data.get("choices", [])
+            text = ""
+            if choices:
+                choice = choices[0] or {}
+                text = _choice_text(choice)
+
+            if not text:
+                raise ProviderError("Groq returned no text content")
+
+            # Parse JSON as dict first, then add encounter_id before validation
+            norm_data_dict = self._parse_json_response(text, dict)
+            norm_data_dict["encounter_id"] = str(context.encounter_id)
+            norm_data = NormalizedClinicalData.model_validate(norm_data_dict)
+
+            # Build source reference set from normalized data
+            all_source_refs: set[str] = set()
+            for ref in norm_data.source_references:
+                all_source_refs.add(ref)
+            for sr_list in [
+                norm_data.patient_demographics.name.source_references,
+                norm_data.patient_demographics.date_of_birth.source_references,
+                norm_data.patient_demographics.gender.source_references,
+                norm_data.encounter_dates.admission_date.source_references,
+                norm_data.encounter_dates.discharge_date.source_references,
+            ]:
+                for sr in sr_list:
+                    all_source_refs.add(sr.source_reference)
+            for dx in norm_data.diagnoses:
+                for sr in dx.name.source_references + dx.code.source_references:
+                    all_source_refs.add(sr.source_reference)
+            for med in norm_data.medications:
+                for sr in med.name.source_references + med.dosage.source_references + med.route.source_references + med.frequency.source_references:
+                    all_source_refs.add(sr.source_reference)
+            for allergy in norm_data.allergies:
+                for sr in allergy.allergen.source_references + allergy.reaction.source_references:
+                    all_source_refs.add(sr.source_reference)
+
+            norm_data.source_references = sorted(all_source_refs)
+
+            # Determine status
+            has_clinical_data = bool(
+                norm_data.diagnoses or norm_data.medications or norm_data.allergies
+                or norm_data.symptoms or norm_data.examination_findings
+                or norm_data.investigations or norm_data.procedures
+            )
+            has_demo_or_dates = (
+                norm_data.patient_demographics.name.status == "present"
+                or norm_data.patient_demographics.date_of_birth.status == "present"
+                or norm_data.patient_demographics.gender.status == "present"
+                or norm_data.encounter_dates.admission_date.status == "present"
+                or norm_data.encounter_dates.discharge_date.status == "present"
+            )
+
+            if norm_data.conflicting_fields:
+                status: NormalizationStatus = "partial"
+            elif not has_clinical_data and not has_demo_or_dates:
+                status = "empty"
+            elif norm_data.missing_fields:
+                status = "partial"
+            else:
+                status = "success"
+
+            return NormalizationResult(
+                encounter_id=context.encounter_id,
+                status=status,
+                data=norm_data,
+                provider="groq",
+                model=settings.GROQ_NORMALIZATION_MODEL,
+                warnings=norm_data.warnings,
+                errors=[],
+            )
+
+        except ProviderError as exc:
+            return NormalizationResult(
+                encounter_id=context.encounter_id,
+                status="error",
+                data=NormalizedClinicalData(encounter_id=context.encounter_id),
+                provider="groq",
+                model=settings.GROQ_NORMALIZATION_MODEL,
+                warnings=[],
+                errors=["Groq clinical normalization failed; check provider availability and configuration."],
+            )
+
+
+class GroqGenerationProvider(_BaseAIProvider, _JsonParseMixin):
+    """Groq Qwen 3.8 27B discharge-summary generation provider.
+
+    Consumes NormalizedClinicalData and produces a StructuredDischargeDraft.
+    """
+
+    def __init__(self, api_key: str | None = None) -> None:
+        key = api_key or settings.GROQ_API_KEY
+        if not key:
+            raise ProviderError("Groq API key not configured (GROQ_API_KEY)")
+        _BaseAIProvider.__init__(
+            self,
+            api_key=key,
+            base_url=settings.GROQ_BASE_URL,
+            provider_name="groq",
+        )
+
+    def generate(self, normalization_result: NormalizationResult) -> GenerationResult:
+        """Generate a structured discharge-summary draft from normalized data."""
+        try:
+            data: NormalizedClinicalData = normalization_result.data
+
+            system_prompt = (
+                "You are a clinical documentation assistant. "
+                "Generate a structured discharge-summary draft from the provided "
+                "normalized clinical data. Output ONLY valid JSON matching this schema: "
+                '{"sections": {"patient_and_encounter_details": {"text": "string", "source_references": [], "missing_information": [], "conflicts": []}, ...}, '
+                '"global_warnings": [], "requires_clinician_review": true}'
+                "\n\n"
+                "Rules: "
+                "1. The draft status is always 'draft' - never 'approved' or 'final'. "
+                "2. Never invent patient names, medications, dosages, diagnoses, or clinical instructions. "
+                "3. Only include information present in the normalized data. "
+                "4. If a field is missing, mark it as 'Not documented' and list it in missing_information. "
+                "5. If values conflict, list all conflicting values. "
+                "6. Preserve all source_references from the normalized data. "
+                "7. requires_clinician_review must always be true."
+            )
+
+            # Build a concise summary of normalized data for the prompt
+            data_summary = self._summarize_normalized_data(data)
+
+            payload = {
+                "model": settings.GROQ_GENERATION_MODEL,
+                "max_tokens": 4000,
+                "temperature": 0.2,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": f"Normalized clinical data:\n{json.dumps(data_summary, indent=2)}\n\n"
+                                   f"Source references: {json.dumps(data.source_references)}",
+                    }
+                ],
+            }
+
+            result_data = self._post_json("/chat/completions", payload)
+
+            content_blocks = result_data.get("content", [])
+            text = ""
+            for block in content_blocks:
+                if block.get("type") == "text":
+                    text = block.get("text", "")
+                    break
+
+            if not text:
+                raise ProviderError("Groq returned no text content")
+
+            draft = self._parse_json_response(text, StructuredDischargeDraft)
+            draft.status = "draft"  # Always draft, never approved
+            draft.requires_clinician_review = True
+
+            # Collect input artifact IDs from source references
+            input_artifact_ids: list[UUID] = []
+            seen: set[UUID] = set()
+            for ref in data.source_references:
+                if ref.startswith("upload:"):
+                    try:
+                        uid = UUID(ref.split(":", 1)[1])
+                        if uid not in seen:
+                            seen.add(uid)
+                            input_artifact_ids.append(uid)
+                    except ValueError:
+                        pass
+
+            return GenerationResult(
+                provider="groq",
+                model=settings.GROQ_GENERATION_MODEL,
+                draft=draft,
+                input_artifact_ids=input_artifact_ids,
+            )
+
+        except ProviderError as exc:
+            raise ProviderError("Groq summary generation failed; check provider availability and configuration.") from exc
+        except Exception as exc:
+            raise ProviderError("Groq summary generation failed; check provider availability and configuration.") from exc
