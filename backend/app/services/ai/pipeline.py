@@ -364,7 +364,7 @@ class PipelineOrchestrator:
         document_artifacts = [artifact for artifact in document_artifacts if artifact.upload_id in successful_document_ids]
 
         # ------------------------------------------------------------------
-        # Step 3: Transcribe supplied clean audio only after document
+        # Step 3: Transcribe supplied eligible audio only after document
         # extraction/OCR has finished.
         # ------------------------------------------------------------------
         transcript_sources = dict(context.transcript_sources)
