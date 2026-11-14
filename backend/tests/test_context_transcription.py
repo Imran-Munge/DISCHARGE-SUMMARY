@@ -286,23 +286,41 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
 
     def test_ready_upload_is_eligible_when_scanning_is_disabled(self):
         """Validated ready uploads are usable without claiming scan completion."""
-        quarantined_upload = _make_upload(
+        ready_upload = _make_upload(
             self.upload_id_1, "ready.wav", "audio/wav",
             status="ready",
             storage_key=f"authenticated/{TENANT_ID}/{self.upload_id_1}",
         )
-        db = _make_db_session(_make_encounter(), _make_summary(), [quarantined_upload])
+        db = _make_db_session(_make_encounter(), _make_summary(), [ready_upload])
 
         provider = MockTranscriptionProvider()
         service = TranscriptionService(provider=provider)
 
-        context = build_encounter_context(
-            db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
-            transcription_service=service,
-        )
+        from app.core.config import settings
+        with patch.object(settings, "MALWARE_SCANNING_ENABLED", False):
+            context = build_encounter_context(
+                db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
+                transcription_service=service,
+            )
 
         self.assertEqual(len(context.artifacts), 1)
         self.assertEqual(context.artifacts[0].status, "ready")
+
+    def test_quarantined_upload_is_not_eligible_when_scanning_is_disabled(self):
+        """Quarantined files remain blocked even when scanning is turned off."""
+        quarantined_upload = _make_upload(
+            self.upload_id_1, "quarantined.pdf", "application/pdf",
+            status="quarantined",
+        )
+        db = _make_db_session(_make_encounter(), _make_summary(), [quarantined_upload])
+
+        from app.core.config import settings
+        with patch.object(settings, "MALWARE_SCANNING_ENABLED", False):
+            context = build_encounter_context(
+                db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
+            )
+
+        self.assertEqual(context.artifacts, [])
 
     def test_ready_upload_is_not_eligible_when_scanning_is_enabled(self):
         """Previously ready uploads must be scanned before processing is allowed."""
