@@ -1267,11 +1267,14 @@ return (
               {normalizedStatus !== "empty" && (
                 <div className="checkpoint-status" style={{ marginLeft: "1em", fontSize: "0.8em" }}>
                   <strong>Checkpoint:</strong> {normalizedStatus}{" "}{hasClinicalData ? "• clinical data available" : "• no clinical data"}
-                  {sourceReferences.length > 0 && <span>• {sourceReferences.length} source reference{s}</span>}
+                  {sourceReferences.length > 0 && <span>• {sourceReferences.length} source reference{sourceReferences.length === 1 ? "" : "s"}</span>}
                   {checkpointWarnings.length > 0 && <span style={{ color: "orange" }}>• {checkpointWarnings.join(", ")}</span>}
                   {checkpointErrors.length > 0 && <span style={{ color: "red" }}>• {checkpointErrors.join(", ")}</span>}
                 </div>
-              )}</div>
+              )}
+            </div>
+          )}
+        </div>
         {notice && <div className="intake-feedback" role="status">{notice}</div>}
         {patientError && <div className="intake-feedback intake-feedback-error" role="alert"><span>{patientError}</span><button className="secondary-button" type="button" onClick={() => window.location.reload()}>Retry</button></div>}
 
