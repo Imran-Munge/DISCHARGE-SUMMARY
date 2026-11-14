@@ -144,8 +144,13 @@ def list_encounter_uploads(
             content_type=upload.content_type,
             expected_bytes=upload.expected_bytes,
             status=upload.status,
-            processing_eligible=(upload.status in ("ready", "clean") or
-                                 (upload.status == "quarantined" and not settings.MALWARE_SCANNING_ENABLED)),
+            processing_eligible=(
+                upload.status == "clean"
+                or (
+                    not settings.MALWARE_SCANNING_ENABLED
+                    and upload.status in ("ready", "quarantined")
+                )
+            ),
             created_at=upload.created_at,
             scan_job_status=(scan_jobs[upload.id].status if upload.id in scan_jobs else None),
             scan_attempt_count=(scan_jobs[upload.id].attempt_count if upload.id in scan_jobs else None),
