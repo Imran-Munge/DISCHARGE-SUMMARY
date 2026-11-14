@@ -294,6 +294,71 @@ class RepositoryPersistenceTests(unittest.TestCase):
             self.assertEqual(saved.page_count, 1)
             self.assertIsNone(saved.ocr_applied_pages)
 
+    def test_ready_upload_persists_when_scanning_is_disabled(self):
+        """Validated ready uploads can persist extraction without a fake clean scan."""
+        with Session(self.engine) as db:
+            tenant, user, _, encounter = self._create_workspace(db)
+            upload = self._create_upload(
+                db, tenant.id, encounter.id, user.id, "ready-note.pdf",
+                "application/pdf", f"authenticated/{tenant.id}/{uuid4()}",
+                status="ready",
+            )
+            artifact = self._make_artifact(
+                upload.id, status="ready", storage_key=upload.storage_key
+            )
+            result = DocumentExtractionResult(
+                upload_id=upload.id,
+                filename="ready-note.pdf",
+                content_type="application/pdf",
+                status="success",
+                full_text="Discharge diagnosis: pneumonia.",
+                page_count=1,
+            )
+
+            with patch("app.services.ai.repository.settings.MALWARE_SCANNING_ENABLED", False):
+                extraction = save_document_extraction(
+                    db=db,
+                    tenant_id=tenant.id,
+                    encounter_id=encounter.id,
+                    artifact=artifact,
+                    result=result,
+                )
+            db.commit()
+
+            self.assertEqual(extraction.full_text, "Discharge diagnosis: pneumonia.")
+            self.assertEqual(db.get(UploadObject, upload.id).status, "ready")
+
+    def test_ready_upload_rejected_when_scanning_is_enabled(self):
+        """Ready is not equivalent to a clean malware scan when scanning is enabled."""
+        with Session(self.engine) as db:
+            tenant, user, _, encounter = self._create_workspace(db)
+            upload = self._create_upload(
+                db, tenant.id, encounter.id, user.id, "ready-note.pdf",
+                "application/pdf", f"authenticated/{tenant.id}/{uuid4()}",
+                status="ready",
+            )
+            artifact = self._make_artifact(
+                upload.id, status="ready", storage_key=upload.storage_key
+            )
+            result = DocumentExtractionResult(
+                upload_id=upload.id,
+                filename="ready-note.pdf",
+                content_type="application/pdf",
+                status="success",
+                full_text="Must not be persisted.",
+            )
+
+            with patch("app.services.ai.repository.settings.MALWARE_SCANNING_ENABLED", True):
+                with self.assertRaises(ValueError) as ctx:
+                    save_document_extraction(
+                        db=db,
+                        tenant_id=tenant.id,
+                        encounter_id=encounter.id,
+                        artifact=artifact,
+                        result=result,
+                    )
+            self.assertIn("not eligible", str(ctx.exception).lower())
+
     def test_quarantined_upload_excluded(self):
         """A quarantined upload cannot be persisted."""
         with Session(self.engine) as db:
@@ -313,15 +378,16 @@ class RepositoryPersistenceTests(unittest.TestCase):
                 full_text="Should not be persisted.",
             )
 
-            with self.assertRaises(ValueError) as ctx:
-                save_document_extraction(
-                    db=db,
-                    tenant_id=tenant.id,
-                    encounter_id=encounter.id,
-                    artifact=artifact,
-                    result=result,
-                )
-            self.assertIn("not clean", str(ctx.exception).lower())
+            with patch("app.services.ai.repository.settings.MALWARE_SCANNING_ENABLED", True):
+                with self.assertRaises(ValueError) as ctx:
+                    save_document_extraction(
+                        db=db,
+                        tenant_id=tenant.id,
+                        encounter_id=encounter.id,
+                        artifact=artifact,
+                        result=result,
+                    )
+            self.assertIn("not eligible", str(ctx.exception).lower())
 
     def test_rejected_upload_excluded(self):
         """A rejected upload cannot be persisted."""
@@ -519,14 +585,15 @@ class RepositoryPersistenceTests(unittest.TestCase):
                 provider="mock",
             )
 
-            with self.assertRaises(ValueError) as ctx:
-                save_audio_transcription(
-                    db=db,
-                    tenant_id=tenant.id,
-                    encounter_id=encounter.id,
-                    result=result,
-                )
-            self.assertIn("not clean", str(ctx.exception).lower())
+            with patch("app.services.ai.repository.settings.MALWARE_SCANNING_ENABLED", True):
+                with self.assertRaises(ValueError) as ctx:
+                    save_audio_transcription(
+                        db=db,
+                        tenant_id=tenant.id,
+                        encounter_id=encounter.id,
+                        result=result,
+                    )
+            self.assertIn("not eligible", str(ctx.exception).lower())
 
     # ------------------------------------------------------------------
     # Pipeline integration tests
