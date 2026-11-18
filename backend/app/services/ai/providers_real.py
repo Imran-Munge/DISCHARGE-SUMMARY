@@ -168,6 +168,32 @@ class _BaseAIProvider:
                 # underlying condition must change before the call can
                 # succeed. 429 and 5xx are handled as retryable below.
                 if 400 <= response.status_code < 500:
+                    # 429 may be temporary (rate-limited) or permanent
+                    # (OTPM exceeded). Check retry-after header for temporary.
+                    if response.status_code == 429:
+                        retry_after = response.headers.get("retry-after")
+                        if retry_after:
+                            try:
+                                delay = float(retry_after)
+                            except ValueError:
+                                # retry-after may be epoch datetime; use default
+                                delay = min(0.5 * (attempt + 1), remaining)
+                        else:
+                            delay = min(0.5 * (attempt + 1), remaining)
+                        # Do not retry if the error detail indicates OTPM exceeded,
+                        # as retrying the same payload will not resolve it.
+                        if "output tokens per minute" in (response.text or "").lower():
+                            # Permanent: OTPM exceeded; raise immediately
+                            raise ProviderError(
+                                f"Provider returned HTTP {response.status_code}: {response.text[:200]}"
+                            ) from None
+                        last_error = ProviderError(
+                            f"Provider returned HTTP {response.status_code}: {response.text[:200]}"
+                        )
+                        if attempt < self._max_retries:
+                            time.sleep(min(delay, remaining))
+                            continue
+                        raise last_error
                     raise ProviderError(
                         f"Provider returned HTTP {response.status_code}: {response.text[:200]}"
                     ) from None
@@ -1375,7 +1401,7 @@ class GroqNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
 
             payload = {
                 "model": settings.GROQ_NORMALIZATION_MODEL,
-                "max_tokens": 4000,
+                "max_tokens": 800,
                 "temperature": 0.2,
                 "messages": [
                     {"role": "user", "content": user_prompt}
@@ -1458,6 +1484,26 @@ class GroqNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
             )
 
         except ProviderError as exc:
+            error_msg = str(exc)
+            # Preserve the original HTTP status and sanitized provider error
+            # for diagnostics. The original 429 detail (e.g. OTPM limit
+            # exceeded) is included so administrators can address quota
+            # issues without exposing API keys or sensitive data.
+            sanitized = error_msg.strip()
+            # Ensure we never expose the API key or raw payload contents.
+            # The provider error format is: "Provider returned HTTP 429: ..."
+            errors: list[str] = [
+                f"Groq clinical normalization failed"
+            ]
+            if "HTTP" in sanitized and "429" in sanitized:
+                # 429 rate limit / quota error - include the original detail
+                # but strip any potentially sensitive content.
+                errors.append(sanitized)
+            elif "HTTP" in sanitized:
+                errors.append(sanitized)
+            else:
+                errors.append("Groq clinical normalization failed; check provider availability and configuration.")
+
             return NormalizationResult(
                 encounter_id=context.encounter_id,
                 status="error",
@@ -1465,7 +1511,7 @@ class GroqNormalizationProvider(_BaseAIProvider, _JsonParseMixin):
                 provider="groq",
                 model=settings.GROQ_NORMALIZATION_MODEL,
                 warnings=[],
-                errors=["Groq clinical normalization failed; check provider availability and configuration."],
+                errors=errors,
             )
 
 

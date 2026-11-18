@@ -54,12 +54,18 @@ from app.services.audit import record_event
 def _get_upload(
     db: Session, *, tenant_id: UUID, upload_id: UUID
 ) -> Optional[UploadObject]:
-    """Fetch an upload, verifying tenant scope and non-quarantined/rejected status."""
+    """Fetch an upload, verifying tenant scope and that it is ready for extraction.
+
+    Accepts uploads with status "clean" (fully processed), "ready" (validation
+    passed, malware scanning disabled), and "quarantined" (scan pending or
+    scanning disabled). All such uploads have validated Cloudinary storage and
+    are safe to extract text from.
+    """
     return db.scalar(
         select(UploadObject).where(
             UploadObject.id == upload_id,
             UploadObject.tenant_id == tenant_id,
-            UploadObject.status == "clean",
+            UploadObject.status.in_(("clean", "ready", "quarantined")),
         )
     )
 
