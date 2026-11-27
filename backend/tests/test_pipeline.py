@@ -61,6 +61,7 @@ from app.services.ai.transcription_contracts import (
 from app.services.ai.transcription_service import TranscriptionService
 from app.services.ai.validation_service import ValidationService
 from app.services.storage import StorageUnavailable
+from app.services.storage_factory import get_upload_storage
 from app.services.ai.validation_contracts import (
     ValidationIssue,
     ValidationResult,
@@ -1269,11 +1270,11 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 warnings=[],
             )
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage"
-            ) as mock_storage_cls:
+                "app.services.ai.pipeline.get_upload_storage"
+            ) as mock_get_storage:
                 mock_storage = MagicMock()
                 mock_storage.read_private_object.return_value = pdf_bytes
-                mock_storage_cls.return_value = mock_storage
+                mock_get_storage.return_value = mock_storage
                 result = service.process_encounter(
                     db=MagicMock(),
                     tenant_id=self.tenant_id,
@@ -1319,7 +1320,7 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 warnings=[],
             )
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage"
+                "app.services.ai.pipeline.get_upload_storage"
             ) as mock_storage_cls:
                 mock_storage = MagicMock()
                 mock_storage.read_private_object.return_value = docx_bytes
@@ -1368,7 +1369,7 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 warnings=[],
             )
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage"
+                "app.services.ai.pipeline.get_upload_storage"
             ) as mock_storage_cls:
                 mock_storage = MagicMock()
                 mock_storage.read_private_object.return_value = b""
@@ -1417,7 +1418,7 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 warnings=[],
             )
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage"
+                "app.services.ai.pipeline.get_upload_storage"
             ) as mock_storage_cls:
                 mock_storage_cls.side_effect = StorageUnavailable("not configured")
                 result = service.process_encounter(
@@ -1477,7 +1478,7 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 warnings=[],
             )
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage"
+                "app.services.ai.pipeline.get_upload_storage"
             ) as mock_storage_cls:
                 mock_storage = MagicMock()
                 mock_storage.read_private_object.side_effect = read_side_effect
@@ -1528,7 +1529,7 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 warnings=[],
             )
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage"
+                "app.services.ai.pipeline.get_upload_storage"
             ) as mock_storage_cls:
                 mock_storage = MagicMock()
                 mock_storage.read_private_object.side_effect = StorageUnavailable("read failed")
@@ -1737,7 +1738,7 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 warnings=[],
             )
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage"
+                "app.services.ai.pipeline.get_upload_storage"
             ) as mock_storage_cls:
                 mock_storage = MagicMock()
                 mock_storage.read_private_object.return_value = doc_bytes
@@ -1874,11 +1875,11 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 warnings=[],
             )
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage"
-            ) as mock_storage_cls:
+                "app.services.ai.pipeline.get_upload_storage"
+            ) as mock_get_storage:
                 mock_storage = MagicMock()
                 mock_storage.read_private_object.return_value = pdf_bytes
-                mock_storage_cls.return_value = mock_storage
+                mock_get_storage.return_value = mock_storage
                 result = service.process_encounter(
                     db=MagicMock(),
                     tenant_id=self.tenant_id,
@@ -2079,7 +2080,7 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 warnings=["Audio transcription failed for upload 1"],
             )
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage"
+                "app.services.ai.pipeline.get_upload_storage"
             ) as mock_storage_cls:
                 mock_storage = MagicMock()
                 mock_storage.read_private_object.return_value = doc_bytes
@@ -2147,11 +2148,11 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 warnings=[],
             )
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage"
-            ) as mock_storage_cls:
+                "app.services.ai.pipeline.get_upload_storage"
+            ) as mock_get_storage:
                 mock_storage = MagicMock()
                 mock_storage.read_private_object.return_value = pdf_bytes
-                mock_storage_cls.return_value = mock_storage
+                mock_get_storage.return_value = mock_storage
                 result = service.process_encounter(
                     db=MagicMock(),
                     tenant_id=self.tenant_id,
@@ -2216,11 +2217,11 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 warnings=[],
             )
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage"
-            ) as mock_storage_cls:
+                "app.services.ai.pipeline.get_upload_storage"
+            ) as mock_get_storage:
                 mock_storage = MagicMock()
                 mock_storage.read_private_object.return_value = pdf_bytes
-                mock_storage_cls.return_value = mock_storage
+                mock_get_storage.return_value = mock_storage
                 result = service.process_encounter(
                     db=MagicMock(),
                     tenant_id=self.tenant_id,
@@ -2358,7 +2359,7 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 warnings=[],
             )
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage"
+                "app.services.ai.pipeline.get_upload_storage"
             ) as mock_storage_cls:
                 mock_storage = MagicMock()
                 mock_storage.read_private_object.return_value = doc_bytes
@@ -2426,11 +2427,11 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 warnings=[],
             )
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage"
-            ) as mock_storage_cls:
+                "app.services.ai.pipeline.get_upload_storage"
+            ) as mock_get_storage:
                 mock_storage = MagicMock()
                 mock_storage.read_private_object.return_value = pdf_bytes
-                mock_storage_cls.return_value = mock_storage
+                mock_get_storage.return_value = mock_storage
                 result = service.process_encounter(
                     db=MagicMock(),
                     tenant_id=self.tenant_id,
