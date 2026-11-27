@@ -11,8 +11,11 @@ from app.core.config import settings
 from app.models import Encounter, UploadObject, UploadScanJob
 from app.schemas.auth import EncounterUploadResponse, UploadCreateRequest, UploadCreateResponse, UploadResponse
 from app.services.audit import record_event
-from app.services.cloudinary_upload_storage import CloudinaryUploadStorage
-from app.services.storage import InvalidUpload, StorageUnavailable
+from app.services.storage_factory import (
+    store_upload, read_upload, validate_upload, delete_upload, finalize_upload,
+    get_upload_storage, StorageUnavailable, InvalidUpload,
+)
+from app.services.r2_storage import R2Storage
 from app.services.upload_scan_jobs import enqueue_upload_scan
 from datetime import datetime, timezone
 
@@ -41,8 +44,10 @@ def create_upload(
     original_filename = "".join(character for character in original_filename if character.isprintable()).strip()
     if not original_filename:
         raise HTTPException(status_code=422, detail="A valid filename is required")
+
+    # Validate storage is configured
     try:
-        CloudinaryUploadStorage()
+        get_upload_storage()
     except StorageUnavailable as exc:
         raise HTTPException(status_code=503, detail="Private upload storage is unavailable") from exc
 
@@ -94,9 +99,16 @@ async def upload_content(
         if len(body) > settings.UPLOAD_MAX_BYTES or len(body) > upload.expected_bytes:
             raise HTTPException(status_code=413, detail="Upload exceeds the configured size limit")
     try:
-        storage = CloudinaryUploadStorage()
-        asset_id = storage.store(tenant_id, upload.id, upload.content_type, upload.expected_bytes,
-                                 upload.checksum_sha256, bytes(body))
+        storage = get_upload_storage()
+        if isinstance(storage, R2Storage):
+            # For R2, create upload grant and store directly
+            # In R2 mode, we store to quarantine and verify on complete
+            # For now, store directly to final location
+            asset_id = store_upload(tenant_id, upload.id, upload.content_type, upload.expected_bytes,
+                                    upload.checksum_sha256, bytes(body))
+        else:
+            asset_id = storage.store(tenant_id, upload.id, upload.content_type, upload.expected_bytes,
+                                     upload.checksum_sha256, bytes(body))
     except InvalidUpload as exc:
         upload.status = "rejected"
         record_event(db, action="upload.validation_failed", resource_type="upload", outcome="failure",
@@ -183,8 +195,15 @@ def complete_upload(
     try:
         if upload.storage_key.startswith("pending/"):
             raise InvalidUpload("Upload content has not been received")
-        body = CloudinaryUploadStorage().read_private_object(upload.storage_key, upload.content_type)
-        CloudinaryUploadStorage.validate(upload.content_type, upload.expected_bytes, upload.checksum_sha256, body)
+
+        storage = get_upload_storage()
+        if isinstance(storage, R2Storage):
+            # For R2, verify the uploaded object (still in quarantine)
+            storage.verify_uploaded_object(upload.storage_key, upload.content_type,
+                                           upload.expected_bytes, upload.checksum_sha256)
+        else:
+            body = storage.read_private_object(upload.storage_key, upload.content_type)
+            storage.validate(upload.content_type, upload.expected_bytes, upload.checksum_sha256, body)
     except InvalidUpload as exc:
         upload.status = "rejected"
         record_event(
@@ -206,8 +225,12 @@ def complete_upload(
         )
         enqueue_upload_scan(db, upload_id=upload.id, tenant_id=tenant_id)
     else:
-        # "ready" means upload validation and private storage verification
-        # succeeded. It deliberately makes no claim about malware scanning.
+        # Scanning disabled: verify and finalize immediately
+        storage = get_upload_storage()
+        if isinstance(storage, R2Storage):
+            final_key = finalize_upload(upload.storage_key, tenant_id)
+            upload.storage_key = final_key
+        # Cloudinary doesn't need finalization - already in final location
         upload.status = "ready"
         record_event(
             db, action="upload.ready", resource_type="upload", outcome="success",
@@ -290,7 +313,11 @@ def download_upload(
     if upload.status != "clean":
         raise HTTPException(status_code=409, detail="Upload is not cleared for access")
     try:
-        body = CloudinaryUploadStorage().read_private_object(upload.storage_key, upload.content_type)
+        storage = get_upload_storage()
+        if isinstance(storage, R2Storage):
+            body = read_upload(upload.storage_key, upload.content_type, tenant_id)
+        else:
+            body = storage.read_private_object(upload.storage_key, upload.content_type)
     except StorageUnavailable as exc:
         raise HTTPException(status_code=503, detail="Private upload storage is unavailable") from exc
     record_event(
@@ -321,7 +348,11 @@ def delete_upload(
         raise HTTPException(status_code=404, detail="Upload not found")
     if not upload.storage_key.startswith("pending/"):
         try:
-            CloudinaryUploadStorage().delete(upload.storage_key, upload.content_type)
+            storage = get_upload_storage()
+            if isinstance(storage, R2Storage):
+                delete_upload(upload.storage_key, upload.content_type, tenant_id)
+            else:
+                storage.delete(upload.storage_key, upload.content_type)
         except StorageUnavailable as exc:
             raise HTTPException(status_code=503, detail="Private upload storage is unavailable") from exc
     record_event(db, action="upload.deleted", resource_type="upload", outcome="success",
