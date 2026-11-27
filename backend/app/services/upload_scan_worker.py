@@ -7,7 +7,8 @@ from threading import Event, Thread
 
 from app.core.config import settings
 from app.db.scan_worker_session import ScanWorkerSessionLocal
-from app.services.cloudinary_upload_storage import CloudinaryUploadStorage
+from app.services.storage_factory import get_upload_storage, read_upload
+from app.services.r2_storage import R2Storage
 from app.services.malware_scanner import MalwareDetected, ScannerUnavailable, scan_bytes
 from app.services.upload_scan_jobs import (
     claim_scan_job,
@@ -16,7 +17,7 @@ from app.services.upload_scan_jobs import (
     get_upload_for_scan,
     maintain_scan_lease,
 )
-from app.services.upload_validation import InvalidUpload, StorageUnavailable
+from app.services.storage import InvalidUpload, StorageUnavailable
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("upload_scan_worker")
@@ -55,9 +56,15 @@ def process_one() -> bool:
     try:
         if not asset_id:
             raise StorageUnavailable("Quarantined upload metadata unavailable")
-        storage = CloudinaryUploadStorage()
-        content = storage.read_private_object(asset_id, content_type)
-        storage.validate(content_type, expected_bytes, checksum, content)
+        storage = get_upload_storage()
+        if isinstance(storage, R2Storage):
+            content = read_upload(asset_id, content_type, tenant_id)
+            # Explicit validation for R2 path (matching Cloudinary path)
+            from app.services.storage_factory import validate_upload
+            validate_upload(content_type, expected_bytes, checksum, content)
+        else:
+            content = storage.read_private_object(asset_id, content_type)
+            storage.validate(content_type, expected_bytes, checksum, content)
         scan_bytes(content)
         result = "clean"
     except MalwareDetected:
