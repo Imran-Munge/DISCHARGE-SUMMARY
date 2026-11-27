@@ -36,6 +36,7 @@ from app.services.ai.pipeline import PipelineOrchestrator
 from app.services.ai.transcription_service import TranscriptionService
 from app.services.ai.validation_service import ValidationService
 from app.services.storage import StorageUnavailable
+from app.services.storage_factory import get_upload_storage
 
 
 class AiPipelineDependencyTests(unittest.TestCase):
@@ -517,9 +518,9 @@ class AiPipelineAPITests(unittest.TestCase):
             tenant, user, patient, identity = self.workspace(db)
             encounter = self._make_encounter(db, tenant, patient, identity)
 
-            # Patch CloudinaryUploadStorage to raise StorageUnavailable
+            # Patch get_upload_storage to raise StorageUnavailable
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage",
+                "app.services.ai.pipeline.get_upload_storage",
                 side_effect=StorageUnavailable("not configured"),
             ):
                 mock_orchestrator = MagicMock(spec=PipelineOrchestrator)
