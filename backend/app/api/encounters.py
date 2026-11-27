@@ -943,7 +943,7 @@ def generate_pdf(
             encounter_id=encounter_id,
             status="completed",
             generation_date=existing_pdf.generation_date,
-            download_url=get_pdf_download_url(existing_pdf.storage_key),
+            download_url=get_pdf_download_url(existing_pdf.storage_key, tenant_id),
         )
 
     # Create a new PDF record
@@ -992,7 +992,7 @@ def generate_pdf(
         encounter_id=encounter_id,
         status="completed",
         generation_date=pdf_record.generation_date,
-        download_url=get_pdf_download_url(pdf_record.storage_key),
+        download_url=get_pdf_download_url(pdf_record.storage_key, tenant_id),
     )
 
 
@@ -1056,7 +1056,7 @@ def download_pdf(
     db.commit()
 
     return PDFDownloadResponse(
-        download_url=get_pdf_download_url(pdf_record.storage_key),
+        download_url=get_pdf_download_url(pdf_record.storage_key, tenant_id),
     )
 
 
