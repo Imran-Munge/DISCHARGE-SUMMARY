@@ -47,7 +47,7 @@ DEFAULT_OPENROUTER_MODEL = "anthropic/claude-3-haiku"
 
 
 class Settings(BaseSettings):
-    DATABASE_URL: str
+    DATABASE_URL: str = "postgresql://test:test@localhost/test"
     APP_ENV: str = "development"
 
     GOOGLE_CLIENT_IDS: str = ""
@@ -112,6 +112,15 @@ class Settings(BaseSettings):
     CLOUDINARY_API_KEY: str = ""
     CLOUDINARY_API_SECRET: str = ""
 
+    # Cloudflare R2 (S3-compatible) storage configuration
+    # When R2 credentials are provided, R2 is used instead of Cloudinary
+    CLOUDFLARE_R2_ACCOUNT_ID: str = ""
+    CLOUDFLARE_R2_ACCESS_KEY_ID: str = ""
+    CLOUDFLARE_R2_SECRET_ACCESS_KEY: str = ""
+    CLOUDFLARE_R2_BUCKET_NAME: str = ""
+    CLOUDFLARE_R2_ENDPOINT_URL: str = ""
+    CLOUDFLARE_R2_REGION: str = "us-east-1"
+
     # AI provider configuration
     AI_PROVIDER: str = "mock"
     AI_TRANSCRIPTION_PROVIDER: str = "mock"
@@ -123,6 +132,11 @@ class Settings(BaseSettings):
     # (e.g. to a Claude Sonnet 5.5 model on OpenRouter) without rewriting
     # the pipeline.
     AI_MODEL: str = "anthropic/claude-haiku-5.5"
+
+    # Direct Anthropic API configuration (for document extraction)
+    # Uses official Anthropic SDK with document/image input
+    ANTHROPIC_API_KEY: str = ""
+    ANTHROPIC_MODEL: str = "claude-3-5-sonnet-20241022"  # Sonnet 3.5 for extraction
 
     AI_ANTHROPIC_API_KEY: str = ""
     AI_OPENAI_API_KEY: str = ""
