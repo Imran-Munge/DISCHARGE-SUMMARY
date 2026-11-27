@@ -311,8 +311,8 @@ def get_pipeline_status(
         stage_statuses["generate"] = "skipped"
         stage_statuses["validate"] = "skipped"
         overall_job = "running"
-    else:
-        # completed or failed: build_context must have been reached
+    elif latest_job.status == "completed":
+        # build_context was successfully reached; all prior stages are success
         stage_statuses["build_context"] = "success"
         if latest_normalization is not None:
             stage_statuses["extract_documents"] = "success"
@@ -337,9 +337,52 @@ def get_pipeline_status(
             stage_statuses["generate_provider"] = "skipped"
             stage_statuses["generate"] = "skipped"
             stage_statuses["validate"] = "skipped"
-        overall_job: Literal["queued", "running", "completed", "failed", "cancelled"] = (
-            latest_job.status  # type: ignore[assignment]
-        )
+        overall_job = "completed"
+    elif latest_job.status == "failed":
+        # Job failed: report build_context as error and all relevant stages as failed/skipped
+        stage_statuses["build_context"] = "error"
+        if latest_normalization is not None:
+            stage_statuses["extract_documents"] = "failed"
+            stage_statuses["ocr"] = "failed"
+            stage_statuses["transcribe_audio"] = "skipped"
+            stage_statuses["normalize"] = "error"
+            stage_statuses["generate_provider"] = "error"
+            stage_statuses["generate"] = "error"
+            if latest_validation is not None:
+                stage_statuses["validate"] = latest_validation.status
+            else:
+                stage_statuses["validate"] = "error"
+        else:
+            stage_statuses["extract_documents"] = "skipped"
+            stage_statuses["ocr"] = "skipped"
+            stage_statuses["transcribe_audio"] = "skipped"
+            stage_statuses["normalize"] = "skipped"
+            stage_statuses["generate_provider"] = "skipped"
+            stage_statuses["generate"] = "skipped"
+            stage_statuses["validate"] = "skipped"
+        overall_job = "failed"
+    elif latest_job.status == "cancelled":
+        # Job was cancelled: all stages are skipped
+        stage_statuses["build_context"] = "skipped"
+        stage_statuses["extract_documents"] = "skipped"
+        stage_statuses["ocr"] = "skipped"
+        stage_statuses["transcribe_audio"] = "skipped"
+        stage_statuses["normalize"] = "skipped"
+        stage_statuses["generate_provider"] = "skipped"
+        stage_statuses["generate"] = "skipped"
+        stage_statuses["validate"] = "skipped"
+        overall_job = "cancelled"
+    else:
+        # queued or running: handled above; this is a safety net
+        stage_statuses["build_context"] = "not_started"
+        stage_statuses["extract_documents"] = "not_started"
+        stage_statuses["ocr"] = "not_started"
+        stage_statuses["transcribe_audio"] = "not_started"
+        stage_statuses["normalize"] = "not_started"
+        stage_statuses["generate_provider"] = "not_started"
+        stage_statuses["generate"] = "not_started"
+        stage_statuses["validate"] = "not_started"
+        overall_job = latest_job.status  # type: ignore[assignment]
 
     # Provider modes from persisted records.
     provider_modes: dict[str, str] = {}
