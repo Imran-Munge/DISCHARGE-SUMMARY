@@ -20,11 +20,11 @@ from reportlab.platypus import (
     SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
     HRFlowable,
 )
-import cloudinary.utils
 
 from app.models.identity import GeneratedPDF, DraftVersion, Encounter, HospitalProfile
 from app.services.storage import StorageUnavailable
-from app.services.cloudinary_upload_storage import CloudinaryUploadStorage
+from app.services.storage_factory import store_pdf, create_pdf_download_url, get_pdf_storage
+from app.services.r2_storage import R2Storage
 from sqlalchemy import select
 
 
@@ -169,15 +169,20 @@ def generate_discharge_summary_pdf(
 
         # Store in private storage
         try:
-            storage = CloudinaryUploadStorage()
-            key = storage.store(
-                tenant_id=encounter.tenant_id,
-                upload_id=encounter.id,
-                content_type="application/pdf",
-                expected_size=len(pdf_bytes),
-                expected_checksum="",  # Cloudinary computes its own
-                body=pdf_bytes,
-            )
+            storage = get_pdf_storage()
+            if isinstance(storage, R2Storage):
+                key = storage.store_pdf(encounter.tenant_id, encounter.id, pdf_bytes)
+            else:
+                from app.services.cloudinary_upload_storage import CloudinaryUploadStorage
+                storage = CloudinaryUploadStorage()
+                key = storage.store(
+                    tenant_id=encounter.tenant_id,
+                    upload_id=encounter.id,
+                    content_type="application/pdf",
+                    expected_size=len(pdf_bytes),
+                    expected_checksum="",  # Cloudinary computes its own
+                    body=pdf_bytes,
+                )
         except StorageUnavailable as exc:
             generated_pdf.status = "failed"
             generated_pdf.failure_reason = f"Storage unavailable: {exc}"
@@ -229,21 +234,27 @@ def _build_styles() -> dict[str, ParagraphStyle]:
     }
 
 
-def get_pdf_download_url(storage_key: str) -> str:
+def get_pdf_download_url(storage_key: str, tenant_id: UUID) -> str:
     """Generate a signed download URL for a stored PDF.
 
-    Uses Cloudinary's signed URL mechanism so the URL is temporary and
-    requires no public exposure of the storage key.
+    Uses the configured storage backend (R2 or Cloudinary) to generate
+    a temporary signed URL.
     """
     try:
-        url, _ = cloudinary.utils.cloudinary_url(
-            storage_key,
-            resource_type="raw",
-            type="authenticated",
-            sign_url=True,
-            expires_in=300,  # 5 minutes
-        )
-        return url
+        storage = get_pdf_storage()
+        if isinstance(storage, R2Storage):
+            return storage.create_pdf_download_url(storage_key, tenant_id)
+        else:
+            # Cloudinary fallback
+            import cloudinary.utils
+            url, _ = cloudinary.utils.cloudinary_url(
+                storage_key,
+                resource_type="raw",
+                type="authenticated",
+                sign_url=True,
+                expires_in=300,  # 5 minutes (legacy)
+            )
+            return url
     except Exception:
         # Fallback: return the storage key as-is (caller should handle)
         return storage_key
