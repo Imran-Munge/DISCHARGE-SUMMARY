@@ -936,8 +936,16 @@ class TestPipelineOrchestrator(unittest.TestCase):
         self.assertEqual(result.stage_statuses["generate"], "skipped")
         self.assertEqual(result.stage_statuses["validate"], "skipped")
 
-    def test_normalization_failure(self):
-        """Normalization failure stops pipeline without generating."""
+    def test_normalization_failure_does_not_block_pipeline(self):
+        """Phase 4: Normalization failure (exception) does not block the pipeline.
+
+        When the normalization service raises an exception (e.g. real provider
+        error, network interruption), the pipeline continues with a fallback
+        NormalizedClinicalData derived from the deterministic extraction.
+        Generation proceeds with available data, and missing fields are flagged
+        for clinician review. The draft is persisted with warnings about
+        missing clinical information.
+        """
         service = PipelineOrchestrator(
             transcription_service=_make_mock_transcription_service(),
             document_extractor=_make_mock_extractor(),
@@ -967,13 +975,27 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 encounter_id=self.encounter_id,
             )
 
-        self.assertEqual(result.status, "error")
-        self.assertIsNone(result.generation_result)
-        self.assertIsNone(result.validation_result)
-        self.assertEqual(result.stage_statuses["generate_provider"], "blocked")
-        service.generation_service.generate.assert_not_called()
+        # Pipeline should continue despite normalization exception
+        self.assertNotEqual(result.status, "error")
+        # Generation should have been called with fallback data
+        self.assertTrue(service.generation_service.generate.called)
+        # Status should reflect partial success
+        self.assertIn(result.status, ("partial", "success"))
+        # Missing fields should be flagged in warnings
+        self.assertTrue(any("Missing clinical field" in w for w in result.warnings))
+        # Draft should be persisted even though normalization failed
+        self.assertIsNotNone(result.generation_result)
 
-    def test_normalization_error_result_blocks_generation(self):
+    def test_normalization_failure_does_not_block_pipeline(self):
+        """Phase 4: Normalization failure should not block the pipeline.
+
+        When the normalization service fails (e.g. real provider error,
+        network interruption), the pipeline continues with a fallback
+        NormalizedClinicalData derived from the deterministic extraction.
+        Generation proceeds with available data, and missing fields are
+        flagged for clinician review. The draft is persisted with
+        warnings about missing clinical information.
+        """
         normalization = _make_mock_normalization_service(
             _make_normalization_result(self.encounter_id, status="error")
         )
@@ -991,10 +1013,17 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 artifacts=[_make_artifact(uuid4(), kind="document")], transcripts=[], warnings=[],
             )
             result = service.process_encounter(db=MagicMock(), tenant_id=self.tenant_id, encounter_id=self.encounter_id)
-        self.assertEqual(result.status, "error")
+        # Pipeline should continue despite normalization failure
+        self.assertNotEqual(result.status, "error")
+        # Generation should have been called with fallback data
+        self.assertTrue(service.generation_service.generate.called)
+        # Status should reflect partial success (deterministic extraction
+        # available, normalization fallback used)
+        self.assertIn(result.status, ("partial", "success"))
+        # Normalize stage should be error but pipeline continues
         self.assertEqual(result.stage_statuses["normalize"], "error")
-        self.assertEqual(result.stage_statuses["generate_provider"], "blocked")
-        service.generation_service.generate.assert_not_called()
+        # Missing fields should be flagged in warnings
+        self.assertTrue(any("Missing clinical field" in w for w in result.warnings))
 
     def test_generation_failure(self):
         """Generation failure stops pipeline without validation."""
