@@ -37,6 +37,7 @@ from app.models import (
 from app.schemas.auth import UploadCreateRequest
 from app.schemas.encounters import EncounterCreate, EncounterUpdate
 from app.services.storage import InvalidUpload, StorageUnavailable
+from app.services.storage_factory import get_upload_storage
 import asyncio
 import base64
 import hashlib
@@ -135,7 +136,7 @@ class EncounterWorkflowTests(unittest.TestCase):
                 checksum_sha256="A" * 43 + "=", encounter_id=encounter.id,
                 original_filename="discharge-note.pdf",
             )
-            with patch("app.api.uploads.CloudinaryUploadStorage"):
+            with patch("app.api.uploads.get_upload_storage"):
                 created = create_upload(
                     tenant.id, payload, self.request(), Response(), None, identity, db,
                 )
@@ -157,7 +158,7 @@ class EncounterWorkflowTests(unittest.TestCase):
             checksum = base64.b64encode(hashlib.sha256(body).digest()).decode("ascii")
             payload = UploadCreateRequest(content_type="application/pdf", size_bytes=len(body), checksum_sha256=checksum,
                                           encounter_id=encounter.id, original_filename="note.pdf")
-            with patch("app.api.uploads.CloudinaryUploadStorage") as cloudinary_storage:
+            with patch("app.api.uploads.get_upload_storage") as cloudinary_storage:
                 upload = create_upload(tenant.id, payload, self.request(), Response(), None, identity, db)
                 cloudinary_storage.return_value.store.return_value = "asset-private-1"
                 request = Request({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
@@ -187,12 +188,12 @@ class EncounterWorkflowTests(unittest.TestCase):
             payload = UploadCreateRequest(content_type="application/pdf", size_bytes=7,
                 checksum_sha256=base64.b64encode(hashlib.sha256(b"%PDF-1").digest()).decode("ascii"),
                 encounter_id=encounter.id, original_filename="note.pdf")
-            with patch("app.api.uploads.CloudinaryUploadStorage", side_effect=StorageUnavailable()):
+            with patch("app.api.uploads.get_upload_storage", side_effect=StorageUnavailable()):
                 with self.assertRaises(HTTPException) as unavailable:
                     create_upload(tenant.id, payload, self.request(), Response(), None, identity, db)
             self.assertEqual(unavailable.exception.status_code, 503)
 
-            with patch("app.api.uploads.CloudinaryUploadStorage") as storage:
+            with patch("app.api.uploads.get_upload_storage") as storage:
                 created = create_upload(tenant.id, payload, self.request(), Response(), None, identity, db)
                 storage.return_value.store.side_effect = InvalidUpload("File content does not match PDF type")
                 bad = b"not pdf"
@@ -218,7 +219,7 @@ class EncounterWorkflowTests(unittest.TestCase):
                 expected_bytes=len(body), checksum_sha256=checksum, status="clean")
             db.add(upload)
             db.commit()
-            with patch("app.api.uploads.CloudinaryUploadStorage") as storage:
+            with patch("app.api.uploads.get_upload_storage") as storage:
                 storage.return_value.read_private_object.return_value = body
                 downloaded = download_upload(tenant.id, upload.id, self.request(), Response(), identity, db)
             self.assertEqual(downloaded.body, body)
@@ -239,7 +240,7 @@ class EncounterWorkflowTests(unittest.TestCase):
                 expected_bytes=8, checksum_sha256="A" * 43 + "=", status="quarantined")
             db.add(upload)
             db.commit()
-            with patch("app.api.uploads.CloudinaryUploadStorage") as storage:
+            with patch("app.api.uploads.get_upload_storage") as storage:
                 deleted = delete_upload(tenant.id, upload.id, self.request(), None, identity, db)
             self.assertEqual(deleted.status_code, 204)
             storage.return_value.delete.assert_called_once_with("asset-id-to-delete", "application/pdf")
