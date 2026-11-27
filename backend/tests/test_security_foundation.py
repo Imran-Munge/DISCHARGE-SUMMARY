@@ -97,7 +97,8 @@ class SecurityFoundationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 session.commit()
 
-    def test_quarantined_upload_is_not_available_to_ai(self):
+    def test_quarantined_upload_is_available_when_scanning_disabled(self):
+        """Quarantined uploads are available for AI when malware scanning is disabled."""
         with Session(self.engine) as session:
             user, tenant, _membership = self._user_tenant(session)
             upload = UploadObject(
@@ -111,7 +112,29 @@ class SecurityFoundationTests(unittest.TestCase):
             )
             session.add(upload)
             session.commit()
-            self.assertIsNone(_get_upload(session, tenant_id=tenant.id, upload_id=upload.id))
+            # When MALWARE_SCANNING_ENABLED=False (default in tests), quarantined is allowed
+            fetched = _get_upload(session, tenant_id=tenant.id, upload_id=upload.id)
+            self.assertIsNotNone(fetched)
+            self.assertEqual(fetched.id, upload.id)
+            self.assertEqual(fetched.status, "quarantined")
+
+    def test_quarantined_upload_is_not_available_when_scanning_enabled(self):
+        """Quarantined uploads are NOT available for AI when malware scanning is enabled."""
+        with Session(self.engine) as session:
+            user, tenant, _membership = self._user_tenant(session)
+            upload = UploadObject(
+                tenant_id=tenant.id,
+                uploaded_by_user_id=user.id,
+                storage_key=f"quarantine/{tenant.id}/{uuid4()}",
+                content_type="application/pdf",
+                expected_bytes=12,
+                checksum_sha256="a" * 44,
+                status="quarantined",
+            )
+            session.add(upload)
+            session.commit()
+            with patch.object(settings, "MALWARE_SCANNING_ENABLED", True):
+                self.assertIsNone(_get_upload(session, tenant_id=tenant.id, upload_id=upload.id))
             self.assertEqual(upload.status, "quarantined")
 
     def test_user_sessions_store_hashes_and_have_revocation_fields(self):
