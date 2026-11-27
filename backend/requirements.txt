@@ -54,7 +54,9 @@ pydantic-extra-types==2.11.1
 phonenumbers==9.0.20
 pydantic-settings==2.16.2
 pydantic_core==2.50.2
-anthropic==0.39.0
+# anthropic removed from default dependencies;
+# lazily importable via app.services.ai.anthropic_extractor when needed:
+# pip install anthropic
 Pygments==2.21.0
 PyJWT[crypto]==2.15.1
 bcrypt==5.0.0

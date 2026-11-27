@@ -2,6 +2,9 @@
 
 Uses the official Anthropic SDK with document/image input capabilities.
 Reads API key from environment, never hardcodes or logs secrets.
+
+Anthropic SDK is lazily imported so this module can be used without
+the anthropic package installed (e.g. Python-first workflow).
 """
 
 from __future__ import annotations
@@ -14,7 +17,6 @@ from typing import Any
 from uuid import UUID
 
 import httpx
-from anthropic import Anthropic, APIError, APITimeoutError, RateLimitError
 
 from app.core.config import settings
 from app.services.ai.extraction_schema import (
@@ -44,6 +46,9 @@ class AnthropicExtractor:
     - Scanned PDFs (via page images sent to Anthropic)
     - Multi-page documents
     - Structured JSON output matching extraction_schema.py
+
+    The Anthropic SDK is imported lazily to allow import without the
+    anthropic package installed.
     """
 
     def __init__(
@@ -55,20 +60,35 @@ class AnthropicExtractor:
         ocr_service: OcrServiceInterface | None = None,
     ) -> None:
         self._api_key = api_key or settings.AI_ANTHROPIC_API_KEY or os.getenv("ANTHROPIC_API_KEY")
-        if not self._api_key:
-            raise AnthropicExtractionError(
-                "Anthropic API key not configured. Set AI_ANTHROPIC_API_KEY or ANTHROPIC_API_KEY."
-            )
-
         self._model = model or "claude-3-5-sonnet-20241022"  # Sonnet 3.5
         self._timeout = timeout_seconds
         self._max_retries = max_retries
         self._ocr_service = ocr_service
+        # _client is lazily initialized on first use
+        self._client = None
+
+    def _ensure_client(self) -> Anthropic:
+        """Lazily import and create the Anthropic client."""
+        if self._client is not None:
+            return self._client
+        try:
+            from anthropic import Anthropic  # type: ignore
+        except ImportError:
+            raise AnthropicExtractionError(
+                "Anthropic SDK not installed. "
+                "Install with: pip install anthropic, or use the Python-first workflow."
+            )
+        api_key = self._api_key or settings.AI_ANTHROPIC_API_KEY or os.getenv("ANTHROPIC_API_KEY")
+        if not api_key:
+            raise AnthropicExtractionError(
+                "Anthropic API key not configured. Set AI_ANTHROPIC_API_KEY or ANTHROPIC_API_KEY."
+            )
         self._client = Anthropic(
-            api_key=self._api_key,
-            timeout=httpx.Timeout(timeout_seconds),
+            api_key=api_key,
+            timeout=httpx.Timeout(self._timeout),
             max_retries=0,  # We handle retries ourselves
         )
+        return self._client
 
     def extract_from_pdf(
         self,

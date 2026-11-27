@@ -318,6 +318,20 @@ def create_pdf_download_url(storage_key: str, tenant_id: UUID | None = None) -> 
         return storage.create_pdf_download_url(storage_key, tenant_id)
 
 
+def reset_storage_cache() -> None:
+    """Reset all cached storage instances.
+
+    Must be called after monkeypatching settings to ensure each test
+    gets a fresh initialization respecting the overridden values.
+    This is invoked from conftest.py _isolated_test_settings.
+    """
+    global _r2_storage, _cloudinary_upload_storage, _cloudinary_photo_storage, _cloudinary_pdf_storage
+    _r2_storage = None
+    _cloudinary_upload_storage = None
+    _cloudinary_photo_storage = None
+    _cloudinary_pdf_storage = None
+
+
 # Import for validation functions
 import base64
 import hashlib

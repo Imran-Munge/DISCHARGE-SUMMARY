@@ -19,12 +19,19 @@ contamination. Production security validation is not weakened: the
 overrides apply only to the test process and `.env` is never modified.
 """
 
+from __future__ import annotations
+
 from app.core.config import settings
+from app.services.storage_factory import reset_storage_cache
 
 import pytest
 
 
 TEST_OTP_HASH_SALT = "test-salt-value-for-otp-hashing-minimum-thirty-two-chars"
+
+
+# R2 placeholder indicators that is_r2_configured() checks against.
+_R2_PLACEHOLDER_INDICATORS = ("your_", "placeholder", "test-", "example", "dummy", "fake")
 
 
 @pytest.fixture(autouse=True)
@@ -58,5 +65,26 @@ def _isolated_test_settings(monkeypatch: pytest.MonkeyPatch):
 
     # Database URL for tests
     monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://test:test@localhost/test")
+
+    # --- Cloudinary / R2 test isolation ---
+
+    # Set R2 credentials to placeholder values so is_r2_configured()
+    # returns False, directing the storage factory to use Cloudinary.
+    monkeypatch.setattr(settings, "CLOUDFLARE_R2_ACCOUNT_ID", "your_account_id")
+    monkeypatch.setattr(settings, "CLOUDFLARE_R2_ACCESS_KEY_ID", "your_access_key")
+    monkeypatch.setattr(settings, "CLOUDFLARE_R2_SECRET_ACCESS_KEY", "your_secret_key")
+    monkeypatch.setattr(settings, "CLOUDFLARE_R2_BUCKET_NAME", "discharge-summary-storage")
+
+    # Set Cloudinary dummy credentials so CloudinaryPatientPhotoStorage()
+    # and CloudinaryUploadStorage() initialise successfully without real
+    # API access. Tests that need real Cloudinary behaviour patch
+    # cloudinary.config; these dummy values are harmless when patched.
+    monkeypatch.setattr(settings, "CLOUDINARY_CLOUD_NAME", "test-cloud")
+    monkeypatch.setattr(settings, "CLOUDINARY_API_KEY", "test-api-key")
+    monkeypatch.setattr(settings, "CLOUDINARY_API_SECRET", "test-api-secret")
+
+    # Reset cached storage instances so each test gets a fresh initialization
+    # respecting the monkeypatched settings above.
+    reset_storage_cache()
 
     yield

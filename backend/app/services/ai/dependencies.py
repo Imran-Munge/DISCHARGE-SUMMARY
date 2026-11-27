@@ -6,16 +6,6 @@ from app.services.ai.generation_service import GenerationService
 from app.services.ai.mock_transcription_provider import MockTranscriptionProvider
 from app.services.ai.normalization_service import MockNormalizationService
 from app.services.ai.pipeline import PipelineOrchestrator
-from app.services.ai.providers_real import (
-    AnthropicGenerationProvider,
-    AnthropicNormalizationProvider,
-    OpenAITranscriptionProvider,
-    OpenRouterGenerationProvider,
-    OpenRouterNormalizationProvider,
-    GroqTranscriptionProvider,
-    GroqNormalizationProvider,
-    GroqGenerationProvider,
-)
 from app.services.ai.transcription_service import TranscriptionService
 from app.services.ai.tesseract_ocr import TesseractOcrService
 from app.services.ai.validation_service import ValidationService
@@ -64,6 +54,13 @@ def _require_ai_credentials(provider_name: str, api_key: str | None) -> None:
         )
 
 
+def _import_providers_real():
+    """Lazily import providers_real module to avoid top-level dependency on
+    anthropic, openai, etc. SDKs. Returns the module object."""
+    import importlib
+    return importlib.import_module("app.services.ai.providers_real")
+
+
 def get_transcription_service() -> TranscriptionService:
     """Provide a TranscriptionService.
 
@@ -74,14 +71,15 @@ def get_transcription_service() -> TranscriptionService:
     """
     if _should_use_real_providers():
         provider_name = settings.AI_TRANSCRIPTION_PROVIDER or settings.AI_PROVIDER or "mock"
+        providers = _import_providers_real()
         if provider_name == "openai":
             _require_ai_credentials("openai", settings.AI_OPENAI_API_KEY)
             if settings.AI_OPENAI_API_KEY:
-                return TranscriptionService(provider=OpenAITranscriptionProvider())
+                return TranscriptionService(provider=providers.OpenAITranscriptionProvider())
         if provider_name == "groq":
             _require_ai_credentials("groq", settings.GROQ_API_KEY)
             if settings.GROQ_API_KEY:
-                return TranscriptionService(provider=GroqTranscriptionProvider())
+                return TranscriptionService(provider=providers.GroqTranscriptionProvider())
     return TranscriptionService(provider=MockTranscriptionProvider())
 
 
@@ -95,16 +93,14 @@ def get_document_extractor() -> DocumentExtractorService:
 
 
 def get_discharge_extractor_service() -> DischargeSummaryExtractorService:
-    """Provide a DischargeSummaryExtractorService for direct document-to-summary extraction.
+    """Provide a DischargeSummaryExtractorService for document-to-summary extraction.
 
-    Uses Anthropic Claude Sonnet with document/image input capabilities.
-    Falls back to mock in test environments.
+    Uses deterministic Python extraction mapper with pyMuPDF and Tesseract OCR.
+    Never requires Anthropic SDK or any external AI provider.
+    Falls back to mock-like service when OCR is unavailable.
     """
-    if _should_use_real_providers():
-        api_key = settings.ANTHROPIC_API_KEY or settings.AI_ANTHROPIC_API_KEY
-        if api_key:
-            return create_discharge_extractor_service(ocr_service=TesseractOcrService())
-    # Return a mock-like service that uses the old pipeline
+    # Always use the deterministic Python-first extraction mapper.
+    # No Anthropic SDK or API key is required.
     return create_discharge_extractor_service(ocr_service=TesseractOcrService())
 
 
@@ -120,20 +116,20 @@ def get_normalization_service():
     """
     if _should_use_real_providers():
         provider_name = settings.AI_NORMALIZATION_PROVIDER or settings.AI_PROVIDER or "mock"
+        providers = _import_providers_real()
         if provider_name == "anthropic":
             _require_ai_credentials("anthropic", settings.AI_ANTHROPIC_API_KEY)
             if settings.AI_ANTHROPIC_API_KEY:
-                return AnthropicNormalizationProvider()
+                return providers.AnthropicNormalizationProvider()
         if provider_name == "openrouter":
             _require_ai_credentials("openrouter", settings.OPENROUTER_API_KEY)
             if settings.OPENROUTER_API_KEY:
-                return OpenRouterNormalizationProvider()
+                return providers.OpenRouterNormalizationProvider()
         if provider_name == "groq":
             _require_ai_credentials("groq", settings.GROQ_API_KEY)
             if settings.GROQ_API_KEY:
-                return GroqNormalizationProvider()
+                return providers.GroqNormalizationProvider()
     return MockNormalizationService()
-
 
 
 def get_generation_service():
@@ -149,18 +145,19 @@ def get_generation_service():
     """
     if _should_use_real_providers():
         provider_name = settings.AI_GENERATION_PROVIDER or settings.AI_PROVIDER or "mock"
+        providers = _import_providers_real()
         if provider_name == "anthropic":
             _require_ai_credentials("anthropic", settings.AI_ANTHROPIC_API_KEY)
             if settings.AI_ANTHROPIC_API_KEY:
-                return AnthropicGenerationProvider()
+                return providers.AnthropicGenerationProvider()
         if provider_name == "openrouter":
             _require_ai_credentials("openrouter", settings.OPENROUTER_API_KEY)
             if settings.OPENROUTER_API_KEY:
-                return OpenRouterGenerationProvider()
+                return providers.OpenRouterGenerationProvider()
         if provider_name == "groq":
             _require_ai_credentials("groq", settings.GROQ_API_KEY)
             if settings.GROQ_API_KEY:
-                return GroqGenerationProvider()
+                return providers.GroqGenerationProvider()
     return GenerationService()
 
 
