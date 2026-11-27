@@ -7,7 +7,8 @@ from app.models import DischargeSummary, Encounter, UploadObject
 from app.services.ai.contracts import EncounterContext, SourceArtifact
 from app.services.ai.transcription_contracts import TranscriptionResult
 from app.services.ai.transcription_service import TranscriptionService
-from app.services.cloudinary_upload_storage import CloudinaryUploadStorage
+from app.services.storage_factory import get_upload_storage, read_upload
+from app.services.r2_storage import R2Storage
 from app.services.storage import StorageUnavailable
 
 DOCUMENT_PREFIXES = (
@@ -113,19 +114,12 @@ def build_encounter_context(
 
         # Transcribe clean audio uploads when a transcription service is provided.
         if kind == "audio" and transcription_service is not None and not storage_unavailable:
-            if storage is None:
-                try:
-                    storage = CloudinaryUploadStorage()
-                except StorageUnavailable:
-                    storage_unavailable = True
-                    warnings.append("Audio transcription unavailable: storage is not configured.")
-                    continue
-                except Exception:
-                    storage_unavailable = True
-                    warnings.append("Audio transcription unavailable: storage initialization failed.")
-                    continue
             try:
-                body = storage.read_private_object(upload.storage_key, upload.content_type)
+                storage = get_upload_storage()
+                if isinstance(storage, R2Storage):
+                    body = read_upload(upload.storage_key, upload.content_type, upload.tenant_id)
+                else:
+                    body = storage.read_private_object(upload.storage_key, upload.content_type)
             except StorageUnavailable:
                 warnings.append(f"Audio transcription skipped for upload {upload.id}: storage read unavailable.")
                 continue
