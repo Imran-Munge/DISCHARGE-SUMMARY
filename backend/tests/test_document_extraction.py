@@ -33,6 +33,7 @@ from app.services.ai.ocr_interface import OcrServiceInterface
 from app.services.ai.pipeline import PipelineOrchestrator, _read_storage_with_retry
 from app.services.ai.tesseract_ocr import TesseractOcrService
 from app.services.storage import InvalidUpload, StorageUnavailable
+from app.services.storage_factory import get_upload_storage
 from app.core.config import settings
 
 
@@ -2068,7 +2069,7 @@ class TestPipelineFailureContinuation(unittest.TestCase):
         orchestrator.validation_service = MockValidationService()
 
         with patch("app.services.ai.pipeline.build_encounter_context", return_value=context), \
-             patch("app.services.ai.pipeline.CloudinaryUploadStorage", return_value=MockStorage()), \
+             patch("app.services.ai.pipeline.get_upload_storage", return_value=MockStorage()), \
              patch("app.services.ai.pipeline.save_document_extraction"), \
              patch("app.services.ai.pipeline.save_generation_run"), \
              patch("app.services.ai.pipeline.save_draft_version"), \
@@ -3299,7 +3300,7 @@ class TestPipelineWarningPropagation(unittest.TestCase):
         mock_db = MagicMock(spec=Session)
 
         with patch("app.services.ai.pipeline.build_encounter_context", return_value=context), \
-             patch("app.services.ai.pipeline.CloudinaryUploadStorage", return_value=MockStorage()), \
+             patch("app.services.ai.pipeline.get_upload_storage", return_value=MockStorage()), \
              patch("app.services.ai.pipeline.save_document_extraction"), \
              patch("app.services.ai.pipeline.save_generation_run"), \
              patch("app.services.ai.pipeline.save_draft_version"), \
@@ -3384,7 +3385,7 @@ class TestPipelineWarningPropagation(unittest.TestCase):
         mock_db = MagicMock(spec=Session)
 
         with patch("app.services.ai.pipeline.build_encounter_context", return_value=context), \
-             patch("app.services.ai.pipeline.CloudinaryUploadStorage", return_value=MockStorage()), \
+             patch("app.services.ai.pipeline.get_upload_storage", return_value=MockStorage()), \
              patch("app.services.ai.pipeline.save_document_extraction"), \
              patch("app.services.ai.pipeline.save_generation_run"), \
              patch("app.services.ai.pipeline.save_draft_version"), \
@@ -3536,7 +3537,7 @@ class TestPartialExtractionNotComplete(unittest.TestCase):
         orchestrator.validation_service = MockValidationService()
 
         with patch("app.services.ai.pipeline.build_encounter_context", return_value=context), \
-             patch("app.services.ai.pipeline.CloudinaryUploadStorage", return_value=MockStorage()), \
+             patch("app.services.ai.pipeline.get_upload_storage", return_value=MockStorage()), \
              patch("app.services.ai.pipeline.save_document_extraction"), \
              patch("app.services.ai.pipeline.save_generation_run"), \
              patch("app.services.ai.pipeline.save_draft_version"), \
