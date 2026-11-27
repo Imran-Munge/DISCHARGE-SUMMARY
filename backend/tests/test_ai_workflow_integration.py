@@ -70,6 +70,7 @@ from app.services.ai.transcription_contracts import (
 from app.services.ai.transcription_service import TranscriptionService
 from app.services.ai.validation_service import ValidationService
 from app.services.ai.document_extractor import DocumentExtractorService
+from app.services.storage_factory import get_upload_storage
 
 
 class AiWorkflowIntegrationTests(unittest.TestCase):
@@ -289,11 +290,11 @@ class AiWorkflowIntegrationTests(unittest.TestCase):
             )
 
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage"
-            ) as mock_storage_cls:
+                "app.services.ai.pipeline.get_upload_storage"
+            ) as mock_get_storage:
                 mock_storage = MagicMock()
                 mock_storage.read_private_object.return_value = b"%PDF-1.4 test"
-                mock_storage_cls.return_value = mock_storage
+                mock_get_storage.return_value = mock_storage
 
                 from app.services.ai.contracts import EncounterContext
                 mock_build_context = EncounterContext(
@@ -456,11 +457,11 @@ class AiWorkflowIntegrationTests(unittest.TestCase):
             )
 
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage"
-            ) as mock_storage_cls:
+                "app.services.ai.pipeline.get_upload_storage"
+            ) as mock_get_storage:
                 mock_storage = MagicMock()
                 mock_storage.read_private_object.return_value = b"%PDF-1.4 test"
-                mock_storage_cls.return_value = mock_storage
+                mock_get_storage.return_value = mock_storage
 
                 from app.services.ai.contracts import EncounterContext
                 mock_build_context = EncounterContext(
