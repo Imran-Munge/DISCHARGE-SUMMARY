@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.services.ai.discharge_extractor import DischargeSummaryExtractorService, create_discharge_extractor_service
 from app.services.ai.document_extractor import DocumentExtractorService
 from app.services.ai.generation_service import GenerationService
 from app.services.ai.mock_transcription_provider import MockTranscriptionProvider
@@ -47,6 +48,8 @@ def _reset_env() -> None:
     setattr(settings, "OPENROUTER_API_KEY", "")
     setattr(settings, "GROQ_API_KEY", "")
     setattr(settings, "CEREBRAS_API_KEY", "")
+    setattr(settings, "ANTHROPIC_API_KEY", "")
+    setattr(settings, "ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022")
 
 
 def _require_ai_credentials(provider_name: str, api_key: str | None) -> None:
@@ -89,6 +92,20 @@ def get_document_extractor() -> DocumentExtractorService:
     in the extraction result and do not bypass clinical validation.
     """
     return DocumentExtractorService(ocr_service=TesseractOcrService())
+
+
+def get_discharge_extractor_service() -> DischargeSummaryExtractorService:
+    """Provide a DischargeSummaryExtractorService for direct document-to-summary extraction.
+
+    Uses Anthropic Claude Sonnet with document/image input capabilities.
+    Falls back to mock in test environments.
+    """
+    if _should_use_real_providers():
+        api_key = settings.ANTHROPIC_API_KEY or settings.AI_ANTHROPIC_API_KEY
+        if api_key:
+            return create_discharge_extractor_service(ocr_service=TesseractOcrService())
+    # Return a mock-like service that uses the old pipeline
+    return create_discharge_extractor_service(ocr_service=TesseractOcrService())
 
 
 def get_normalization_service():
