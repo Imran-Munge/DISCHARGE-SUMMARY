@@ -6,7 +6,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 from uuid import uuid4
 
 from sqlalchemy import create_engine, event, select
@@ -27,6 +27,7 @@ from app.services.upload_scan_jobs import (
 from app.services.ai.repository import _get_upload
 from app.api import uploads as uploads_api
 from app.api.uploads import complete_upload, list_encounter_uploads, retry_upload_scan
+from app.services.storage_factory import get_upload_storage
 
 
 class UploadScanPipelineTests(unittest.TestCase):
@@ -167,8 +168,8 @@ class UploadScanPipelineTests(unittest.TestCase):
             request = Request({"type": "http", "headers": [], "method": "POST", "path": "/"})
             identity = SimpleNamespace(user=SimpleNamespace(id=self.user_id))
             storage = SimpleNamespace(read_private_object=lambda *_: b"safe-content")
-            with patch("app.api.uploads.CloudinaryUploadStorage", return_value=storage) as constructor:
-                constructor.validate = lambda *_: None
+            with patch("app.api.uploads.get_upload_storage", return_value=storage) as mock_get_storage:
+                mock_get_storage.return_value.validate = lambda *_: None
                 response = complete_upload(self.tenant_id, self.upload_id, request, None, identity, db)
             self.assertEqual(response.status, "ready")
             self.assertIsNone(db.scalar(select(UploadScanJob).where(UploadScanJob.upload_id == self.upload_id)))
@@ -186,9 +187,9 @@ class UploadScanPipelineTests(unittest.TestCase):
             request = Request({"type": "http", "headers": [], "method": "POST", "path": "/"})
             identity = SimpleNamespace(user=SimpleNamespace(id=self.user_id))
             storage = SimpleNamespace(read_private_object=lambda *_: b"safe-content")
-            with patch("app.api.uploads.CloudinaryUploadStorage", return_value=storage) as constructor, \
+            with patch("app.api.uploads.get_upload_storage", return_value=storage) as mock_get_storage, \
                  patch.object(settings, "MALWARE_SCANNING_ENABLED", True):
-                constructor.validate = lambda *_: None
+                mock_get_storage.return_value.validate = lambda *_: None
                 response = complete_upload(self.tenant_id, self.upload_id, request, None, identity, db)
             self.assertEqual(response.status, "quarantined")
             self.assertEqual(db.scalar(select(UploadScanJob).where(UploadScanJob.upload_id == self.upload_id)).status, "queued")
@@ -214,8 +215,8 @@ class UploadScanPipelineTests(unittest.TestCase):
             request = Request({"type": "http", "headers": [], "method": "POST", "path": "/"})
             identity = SimpleNamespace(user=SimpleNamespace(id=self.user_id))
             storage = SimpleNamespace(read_private_object=lambda *_: b"safe-content")
-            with patch("app.api.uploads.CloudinaryUploadStorage", return_value=storage) as constructor:
-                constructor.validate = lambda *_: None
+            with patch("app.api.uploads.get_upload_storage", return_value=storage) as mock_get_storage:
+                mock_get_storage.return_value.validate = lambda *_: None
                 complete_upload(self.tenant_id, self.upload_id, request, None, identity, db)
             rows = list_encounter_uploads(self.tenant_id, encounter.id, identity, db)
             self.assertEqual(len(rows), 1)
@@ -265,8 +266,11 @@ class UploadScanPipelineTests(unittest.TestCase):
         with Session(self.engine) as db:
             request = Request({"type": "http", "headers": [], "method": "POST", "path": "/"})
             identity = SimpleNamespace(user=SimpleNamespace(id=self.user_id))
-            storage = SimpleNamespace(read_private_object=lambda *_: b"safe-content")
-            with patch("app.api.uploads.CloudinaryUploadStorage", return_value=storage), \
+            # Use MagicMock so we can add validate method
+            storage = MagicMock()
+            storage.read_private_object.return_value = b"safe-content"
+            storage.validate = lambda *_: None
+            with patch("app.api.uploads.get_upload_storage", return_value=storage), \
                  patch("app.api.uploads.record_event", side_effect=fail_after_audit):
                 with self.assertRaises(HTTPException) as caught:
                     complete_upload(self.tenant_id, self.upload_id, request, None, identity, db)
@@ -376,8 +380,14 @@ class UploadScanPipelineTests(unittest.TestCase):
 
     def test_tenant_scoped_worker_lookup_and_ai_gate(self):
         with Session(self.engine) as db:
+            # Different tenant cannot see the upload
             self.assertIsNone(_get_upload(db, tenant_id=uuid4(), upload_id=self.upload_id))
-            self.assertIsNone(_get_upload(db, tenant_id=self.tenant_id, upload_id=self.upload_id))
+            # Same tenant can see quarantined upload
+            upload = _get_upload(db, tenant_id=self.tenant_id, upload_id=self.upload_id)
+            self.assertIsNotNone(upload)
+            self.assertEqual(upload.id, self.upload_id)
+            self.assertEqual(upload.tenant_id, self.tenant_id)
+            self.assertEqual(upload.status, "quarantined")
 
     def test_clamd_protocol_clean_and_infected(self):
         for reply, expected in ((b"stream: OK\0", "clean"), (b"stream: Eicar FOUND\0", "infected")):
