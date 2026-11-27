@@ -12,6 +12,7 @@ from app.services.ai.contracts import EncounterContext, SourceArtifact
 from app.services.ai.mock_transcription_provider import MockTranscriptionProvider
 from app.services.ai.transcription_service import TranscriptionService
 from app.services.storage import StorageUnavailable
+from app.services.storage_factory import get_upload_storage
 
 TENANT_ID = uuid4()
 ENCOUNTER_ID = uuid4()
@@ -86,11 +87,11 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
         service = TranscriptionService(provider=provider)
 
         with patch(
-            "app.services.ai.context.CloudinaryUploadStorage"
-        ) as mock_storage_cls:
+            "app.services.ai.context.get_upload_storage"
+        ) as mock_get_storage:
             mock_storage = MagicMock()
             mock_storage.read_private_object.return_value = b"fake-wav-bytes"
-            mock_storage_cls.return_value = mock_storage
+            mock_get_storage.return_value = mock_storage
 
             context = build_encounter_context(
                 db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
@@ -127,11 +128,11 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
             return b"fake-audio-bytes"
 
         with patch(
-            "app.services.ai.context.CloudinaryUploadStorage"
-        ) as mock_storage_cls:
+            "app.services.ai.context.get_upload_storage"
+        ) as mock_get_storage:
             mock_storage = MagicMock()
             mock_storage.read_private_object.side_effect = fake_read
-            mock_storage_cls.return_value = mock_storage
+            mock_get_storage.return_value = mock_storage
 
             context = build_encounter_context(
                 db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
@@ -181,11 +182,11 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
         service = TranscriptionService(provider=EmptyProvider())
 
         with patch(
-            "app.services.ai.context.CloudinaryUploadStorage"
-        ) as mock_storage_cls:
+            "app.services.ai.context.get_upload_storage"
+        ) as mock_get_storage:
             mock_storage = MagicMock()
             mock_storage.read_private_object.return_value = b"fake-wav-bytes"
-            mock_storage_cls.return_value = mock_storage
+            mock_get_storage.return_value = mock_storage
 
             context = build_encounter_context(
                 db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
@@ -207,11 +208,11 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
         service = TranscriptionService(provider=provider)
 
         with patch(
-            "app.services.ai.context.CloudinaryUploadStorage"
-        ) as mock_storage_cls:
+            "app.services.ai.context.get_upload_storage"
+        ) as mock_get_storage:
             mock_storage = MagicMock()
             mock_storage.read_private_object.return_value = b"fake-bytes"
-            mock_storage_cls.return_value = mock_storage
+            mock_get_storage.return_value = mock_storage
 
             context = build_encounter_context(
                 db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
@@ -238,11 +239,11 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
         service = TranscriptionService(provider=FailingProvider())
 
         with patch(
-            "app.services.ai.context.CloudinaryUploadStorage"
-        ) as mock_storage_cls:
+            "app.services.ai.context.get_upload_storage"
+        ) as mock_get_storage:
             mock_storage = MagicMock()
             mock_storage.read_private_object.return_value = b"fake-wav-bytes"
-            mock_storage_cls.return_value = mock_storage
+            mock_get_storage.return_value = mock_storage
 
             context = build_encounter_context(
                 db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
@@ -269,11 +270,11 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
         service = TranscriptionService(provider=TimeoutProvider())
 
         with patch(
-            "app.services.ai.context.CloudinaryUploadStorage"
-        ) as mock_storage_cls:
+            "app.services.ai.context.get_upload_storage"
+        ) as mock_get_storage:
             mock_storage = MagicMock()
             mock_storage.read_private_object.return_value = b"fake-wav-bytes"
-            mock_storage_cls.return_value = mock_storage
+            mock_get_storage.return_value = mock_storage
 
             context = build_encounter_context(
                 db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
@@ -374,11 +375,11 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
         service = TranscriptionService(provider=provider)
 
         with patch(
-            "app.services.ai.context.CloudinaryUploadStorage"
-        ) as mock_storage_cls:
+            "app.services.ai.context.get_upload_storage"
+        ) as mock_get_storage:
             mock_storage = MagicMock()
             mock_storage.read_private_object.return_value = b"fake-wav-bytes"
-            mock_storage_cls.return_value = mock_storage
+            mock_get_storage.return_value = mock_storage
 
             context = build_encounter_context(
                 db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
@@ -406,9 +407,9 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
         service = TranscriptionService(provider=provider)
 
         with patch(
-            "app.services.ai.context.CloudinaryUploadStorage"
-        ) as mock_storage_cls:
-            mock_storage_cls.side_effect = StorageUnavailable("Storage not configured")
+            "app.services.ai.context.get_upload_storage"
+        ) as mock_get_storage:
+            mock_get_storage.side_effect = StorageUnavailable("Storage not configured")
 
             context = build_encounter_context(
                 db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
