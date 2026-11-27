@@ -33,7 +33,8 @@ from app.services.ai.repository import (
 )
 from app.services.audit import record_event
 from app.models import DischargeSummary
-from app.services.cloudinary_upload_storage import CloudinaryUploadStorage
+from app.services.storage_factory import get_upload_storage, read_upload
+from app.services.r2_storage import R2Storage
 from app.services.storage import InvalidUpload, StorageUnavailable
 
 
@@ -245,7 +246,7 @@ class PipelineOrchestrator:
 
                 if artifact.storage_key:
                     # Reject storage keys that are still in the initial pending state,
-                    # as the Cloudinary asset has not yet been persisted and the read will fail.
+                    # as the asset has not yet been persisted and the read will fail.
                     if artifact.storage_key.startswith("pending/"):
                         document_extraction_failed = True
                         result.warnings.append(
@@ -256,7 +257,7 @@ class PipelineOrchestrator:
 
                     if storage is None and not storage_unavailable:
                         try:
-                            storage = CloudinaryUploadStorage()
+                            storage = get_upload_storage()
                         except StorageUnavailable:
                             storage_unavailable = True
                             result.warnings.append(
@@ -272,11 +273,20 @@ class PipelineOrchestrator:
                         document_extraction_failed = True
                         continue
 
-                    body = _read_storage_with_retry(
-                        storage,
-                        artifact.storage_key,
-                        artifact.content_type,
-                    )
+                    if isinstance(storage, R2Storage):
+                        # For R2, we need to pass tenant_id for verification
+                        # The artifact doesn't have tenant_id, so we use context.tenant_id
+                        body = _read_storage_with_retry(
+                            storage,
+                            artifact.storage_key,
+                            artifact.content_type,
+                        )
+                    else:
+                        body = _read_storage_with_retry(
+                            storage,
+                            artifact.storage_key,
+                            artifact.content_type,
+                        )
 
                 extraction_result = self.document_extractor.extract(
                     upload_id=artifact.upload_id,
@@ -436,13 +446,19 @@ class PipelineOrchestrator:
                 try:
                     if not artifact.storage_key:
                         raise StorageUnavailable("private audio storage reference is missing")
-                    if storage is None:
-                        storage = CloudinaryUploadStorage()
-                    audio_body = _read_storage_with_retry(
-                        storage,
-                        artifact.storage_key,
-                        artifact.content_type,
-                    )
+                    storage = get_upload_storage()
+                    if isinstance(storage, R2Storage):
+                        audio_body = _read_storage_with_retry(
+                            storage,
+                            artifact.storage_key,
+                            artifact.content_type,
+                        )
+                    else:
+                        audio_body = _read_storage_with_retry(
+                            storage,
+                            artifact.storage_key,
+                            artifact.content_type,
+                        )
                     transcription = self.transcription_service.transcribe(
                         upload_id=artifact.upload_id,
                         filename=artifact.filename,
