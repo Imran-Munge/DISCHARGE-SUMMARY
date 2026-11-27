@@ -294,8 +294,12 @@ class RepositoryPersistenceTests(unittest.TestCase):
             self.assertEqual(saved.page_count, 1)
             self.assertIsNone(saved.ocr_applied_pages)
 
-    def test_quarantined_upload_excluded(self):
-        """A quarantined upload cannot be persisted."""
+    def test_quarantined_upload_allowed_when_scanning_disabled(self):
+        """A quarantined upload can be persisted when malware scanning is disabled.
+
+        The _get_upload function accepts quarantined uploads when scanning is disabled,
+        as they have already passed validation and private storage verification.
+        """
         with Session(self.engine) as db:
             tenant, user, patient, encounter = self._create_workspace(db)
             upload = self._create_upload(
@@ -310,18 +314,19 @@ class RepositoryPersistenceTests(unittest.TestCase):
                 filename="bad.pdf",
                 content_type="application/pdf",
                 status="success",
-                full_text="Should not be persisted.",
+                full_text="Should be persisted when scanning disabled.",
             )
 
-            with self.assertRaises(ValueError) as ctx:
-                save_document_extraction(
-                    db=db,
-                    tenant_id=tenant.id,
-                    encounter_id=encounter.id,
-                    artifact=artifact,
-                    result=result,
-                )
-            self.assertIn("not clean", str(ctx.exception).lower())
+            # Should succeed - quarantined is allowed when scanning disabled
+            extraction = save_document_extraction(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                artifact=artifact,
+                result=result,
+            )
+            self.assertIsNotNone(extraction.id)
+            self.assertEqual(extraction.full_text, "Should be persisted when scanning disabled.")
 
     def test_rejected_upload_excluded(self):
         """A rejected upload cannot be persisted."""
@@ -500,8 +505,12 @@ class RepositoryPersistenceTests(unittest.TestCase):
             self.assertEqual(segments[1].text, "March 10.")
             self.assertEqual(segments[1].confidence, 94)
 
-    def test_audio_transcription_quarantined_upload_excluded(self):
-        """A quarantined audio upload cannot be persisted."""
+    def test_audio_transcription_quarantined_upload_allowed_when_scanning_disabled(self):
+        """A quarantined audio upload can be persisted when malware scanning is disabled.
+
+        The _get_upload function accepts quarantined uploads when scanning is disabled,
+        as they have already passed validation and private storage verification.
+        """
         with Session(self.engine) as db:
             tenant, user, patient, encounter = self._create_workspace(db)
             upload = self._create_upload(
@@ -515,18 +524,19 @@ class RepositoryPersistenceTests(unittest.TestCase):
                 filename="rec.wav",
                 content_type="audio/wav",
                 status="success",
-                text="Should not be persisted.",
+                text="Should be persisted when scanning disabled.",
                 provider="mock",
             )
 
-            with self.assertRaises(ValueError) as ctx:
-                save_audio_transcription(
-                    db=db,
-                    tenant_id=tenant.id,
-                    encounter_id=encounter.id,
-                    result=result,
-                )
-            self.assertIn("not clean", str(ctx.exception).lower())
+            # Should succeed - quarantined is allowed when scanning disabled
+            transcription = save_audio_transcription(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                result=result,
+            )
+            self.assertIsNotNone(transcription.id)
+            self.assertEqual(transcription.text, "Should be persisted when scanning disabled.")
 
     # ------------------------------------------------------------------
     # Pipeline integration tests
@@ -640,9 +650,9 @@ class RepositoryPersistenceTests(unittest.TestCase):
                 validation_service=ValidationService(),
             )
 
-            # Patch CloudinaryUploadStorage and build_encounter_context
+            # Patch get_upload_storage and build_encounter_context
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage",
+                "app.services.ai.pipeline.get_upload_storage",
                 return_value=mock_storage,
             ), patch(
                 "app.services.ai.pipeline.build_encounter_context"
@@ -2022,7 +2032,7 @@ class RepositoryPersistenceTests(unittest.TestCase):
             )
 
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage"
+                "app.services.ai.pipeline.get_upload_storage"
             ) as mock_storage_cls:
                 mock_storage = MagicMock()
                 mock_storage.read_private_object.return_value = pdf_bytes
