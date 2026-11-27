@@ -18,7 +18,11 @@ from app.models import Encounter, Patient, ProcessingJob
 from app.schemas.auth import PatientCreateRequest, PatientResponse
 from app.services.otp import InvalidPhoneNumber, normalize_phone
 from app.services.patient_photo_storage import CloudinaryPatientPhotoStorage, PATIENT_PHOTO_MAX_BYTES
-from app.services.storage import InvalidUpload, StorageUnavailable
+from app.services.storage_factory import (
+    store_patient_photo, read_patient_photo, validate_patient_photo, delete_patient_photo,
+    get_patient_photo_storage, StorageUnavailable, InvalidUpload,
+)
+from app.services.r2_storage import R2Storage
 from app.services.audit import record_event
 
 router = APIRouter(prefix="/v1/patients", tags=["patients"])
@@ -203,9 +207,12 @@ async def upload_patient_photo(
     if len(body) > PATIENT_PHOTO_MAX_BYTES:
         raise HTTPException(status_code=413, detail="Photo exceeds the 5 MB size limit")
     try:
-        CloudinaryPatientPhotoStorage.validate_patient_photo(content_type, body)
-        storage = CloudinaryPatientPhotoStorage()
-        asset_id = storage.store_patient_photo(patient.tenant_id, patient.id, content_type, body)
+        validate_patient_photo(content_type, body)
+        storage = get_patient_photo_storage()
+        if isinstance(storage, R2Storage):
+            asset_id = storage.store_patient_photo(patient.tenant_id, patient.id, content_type, body)
+        else:
+            asset_id = storage.store_patient_photo(patient.tenant_id, patient.id, content_type, body)
     except InvalidUpload as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except StorageUnavailable as exc:
@@ -216,7 +223,11 @@ async def upload_patient_photo(
     db.refresh(patient)
     if old_asset_id:
         try:
-            storage.delete_private_object(old_asset_id)
+            storage = get_patient_photo_storage()
+            if isinstance(storage, R2Storage):
+                storage.delete_private_object_photo(old_asset_id, patient.tenant_id)
+            else:
+                storage.delete_private_object(old_asset_id)
         except StorageUnavailable:
             pass
     return _response(patient)
@@ -251,7 +262,11 @@ def get_patient_photo(
             return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
 
     try:
-        body, content_type = CloudinaryPatientPhotoStorage().read_private_object(patient.photo_asset_id)
+        storage = get_patient_photo_storage()
+        if isinstance(storage, R2Storage):
+            body, content_type = storage.read_private_object_photo(patient.photo_asset_id, patient.tenant_id)
+        else:
+            body, content_type = storage.read_private_object(patient.photo_asset_id)
     except InvalidUpload as exc:
         raise HTTPException(status_code=422, detail="Stored patient photo is invalid") from exc
     except StorageUnavailable as exc:
@@ -270,7 +285,11 @@ def delete_patient_photo(
     if not patient.photo_asset_id:
         return Response(status_code=status.HTTP_204_NO_CONTENT)
     try:
-        CloudinaryPatientPhotoStorage().delete_private_object(patient.photo_asset_id)
+        storage = get_patient_photo_storage()
+        if isinstance(storage, R2Storage):
+            storage.delete_private_object_photo(patient.photo_asset_id, patient.tenant_id)
+        else:
+            storage.delete_private_object(patient.photo_asset_id)
     except StorageUnavailable as exc:
         raise HTTPException(status_code=503, detail="Private photo storage is unavailable") from exc
     patient.photo_asset_id = None
