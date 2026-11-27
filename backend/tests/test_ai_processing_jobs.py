@@ -58,6 +58,7 @@ from app.services.ai.normalization_contracts import (
 )
 from app.services.ai.pipeline import PipelineOrchestrator
 from app.services.ai.normalization_service import MockNormalizationService
+from app.services.storage_factory import get_upload_storage
 from app.services.ai.repository import (
     save_audio_transcription,
     save_draft_version,
@@ -640,11 +641,11 @@ class ProcessingJobLifecycleTests(unittest.TestCase):
             )
 
             with patch(
-                "app.services.ai.pipeline.CloudinaryUploadStorage"
-            ) as mock_storage_cls:
+                "app.services.ai.pipeline.get_upload_storage"
+            ) as mock_get_storage:
                 mock_storage = MagicMock()
                 mock_storage.read_private_object.return_value = pdf_bytes
-                mock_storage_cls.return_value = mock_storage
+                mock_get_storage.return_value = mock_storage
 
                 from app.services.ai.contracts import EncounterContext
                 mock_build_context = EncounterContext(
