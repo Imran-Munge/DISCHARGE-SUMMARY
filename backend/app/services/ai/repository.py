@@ -49,6 +49,7 @@ from app.services.ai.transcription_contracts import (
 )
 from app.services.ai.validation_contracts import ValidationResult as ValidationResultContract
 from app.services.audit import record_event
+from app.core.config import settings
 
 
 def _get_upload(
@@ -57,15 +58,18 @@ def _get_upload(
     """Fetch an upload, verifying tenant scope and that it is ready for extraction.
 
     Accepts uploads with status "clean" (fully processed), "ready" (validation
-    passed, malware scanning disabled), and "quarantined" (scan pending or
-    scanning disabled). All such uploads have validated Cloudinary storage and
-    are safe to extract text from.
+    passed, malware scanning disabled), and "quarantined" ONLY when malware
+    scanning is disabled. When scanning is enabled, quarantined uploads are
+    not yet safe for AI extraction.
     """
+    statuses = ["clean", "ready"]
+    if not settings.MALWARE_SCANNING_ENABLED:
+        statuses.append("quarantined")
     return db.scalar(
         select(UploadObject).where(
             UploadObject.id == upload_id,
             UploadObject.tenant_id == tenant_id,
-            UploadObject.status.in_(("clean", "ready", "quarantined")),
+            UploadObject.status.in_(tuple(statuses)),
         )
     )
 
