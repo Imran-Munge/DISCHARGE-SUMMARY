@@ -53,4 +53,10 @@ def _isolated_test_settings(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(settings, "AI_ANTHROPIC_API_KEY", "")
     monkeypatch.setattr(settings, "AI_OPENAI_API_KEY", "")
     monkeypatch.setattr(settings, "OPENROUTER_API_KEY", "")
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", "")
+    monkeypatch.setattr(settings, "ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022")
+
+    # Database URL for tests
+    monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://test:test@localhost/test")
+
     yield
