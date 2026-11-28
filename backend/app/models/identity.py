@@ -348,7 +348,7 @@ class Patient(UUIDPrimaryKey, Timestamped, Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     phone: Mapped[str] = mapped_column(String(32), nullable=False)
     email: Mapped[str | None] = mapped_column(String(320))
-    # Keep the existing nullable database column while storing a Cloudinary asset ID.
+    # Keep the existing nullable database column while storing the private object key.
     photo_asset_id: Mapped[str | None] = mapped_column("photo_storage_key", String(1024))
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
