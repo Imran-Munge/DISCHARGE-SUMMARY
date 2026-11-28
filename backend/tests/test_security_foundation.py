@@ -179,8 +179,10 @@ class SecurityFoundationTests(unittest.TestCase):
             email_verified=True,
             claims={},
         )
-        with patch("app.api.auth.settings") as configured:
+        with patch("app.api.auth.settings") as configured, patch("app.core.authz.settings") as authz_configured:
             configured.PLATFORM_ADMIN_EMAIL = "owner@example.invalid"
+            authz_configured.PLATFORM_ADMIN_EMAIL = "owner@example.invalid"
+            authz_configured.AUTH_COOKIE_NAME = settings.AUTH_COOKIE_NAME
             with Session(self.engine) as session:
                 user = _resolve_user(session, identity)
                 # The admin row must be queryable immediately, before the login flow
@@ -188,6 +190,35 @@ class SecurityFoundationTests(unittest.TestCase):
                 self.assertIsNotNone(session.get(PlatformAdmin, user.id))
                 session.commit()
                 self.assertEqual(user.email, "owner@example.invalid")
+                token = "configured-owner-admin-session"
+                session.add(AuthSession(
+                    user_id=user.id,
+                    token_hash=token_digest(token),
+                    expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+                ))
+                session.commit()
+                scope = {
+                    "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                    "method": "GET", "scheme": "http", "path": "/", "raw_path": b"/",
+                    "query_string": b"", "root_path": "", "headers": [
+                        (b"cookie", f"{settings.AUTH_COOKIE_NAME}={token}".encode())
+                    ], "client": ("testclient", 50000), "server": ("testserver", 80),
+                }
+                self.assertTrue(get_authenticated_user(Request(scope), session).is_platform_admin)
+
+    def test_active_extra_platform_admin_row_does_not_override_configured_email(self):
+        identity = VerifiedIdentity("google", "added-admin-subject", "siketechnologies@gmail.com", True, {})
+        with patch("app.api.auth.settings") as configured:
+            configured.PLATFORM_ADMIN_EMAIL = "owner@example.invalid"
+            with Session(self.engine) as session:
+                added_user = User(email="siketechnologies@gmail.com", status="active", email_verified=True)
+                session.add(added_user)
+                session.flush()
+                session.add(PlatformAdmin(user_id=added_user.id))
+                session.commit()
+                with self.assertRaises(HTTPException) as denied:
+                    _resolve_user(session, identity)
+                self.assertEqual(denied.exception.status_code, 403)
 
     def test_unverified_or_non_owner_google_identity_is_rejected(self):
         identities = [
