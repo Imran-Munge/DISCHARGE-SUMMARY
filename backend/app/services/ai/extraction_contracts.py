@@ -1,11 +1,21 @@
 from __future__ import annotations
+from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from app.services.ai.ocr_contracts import OcrWord
 
 ExtractionStatus = Literal["success", "empty", "corrupted", "unsupported", "error", "timeout"]
+
+
+@dataclass(frozen=True, slots=True)
+class NativeTextSpan:
+    """Positioned native PDF text retained only for in-process layout parsing."""
+
+    text: str
+    x: float
+    y: float
 
 
 class PageExtraction(BaseModel):
@@ -34,6 +44,7 @@ class PageExtraction(BaseModel):
     is_ocr_failed: bool = Field(
         default=False, description="Whether OCR was attempted but failed on this page"
     )
+    _native_text_spans: list[NativeTextSpan] = PrivateAttr(default_factory=list)
 
 
 class DocumentExtractionResult(BaseModel):
