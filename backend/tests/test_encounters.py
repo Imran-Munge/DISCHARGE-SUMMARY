@@ -150,7 +150,7 @@ class EncounterWorkflowTests(unittest.TestCase):
                 self.assertEqual(rows[0].original_filename, "discharge-note.pdf")
                 self.assertEqual(rows[0].status, "pending_upload")
 
-    def test_cloudinary_upload_is_tenant_scoped_and_content_is_validated_before_quarantine(self) -> None:
+    def test_upload_is_tenant_scoped_and_persisted_to_private_quarantine(self) -> None:
         with Session(self.engine) as db:
             tenant, _user, patient, identity = self.workspace(db)
             encounter = create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
@@ -158,9 +158,10 @@ class EncounterWorkflowTests(unittest.TestCase):
             checksum = base64.b64encode(hashlib.sha256(body).digest()).decode("ascii")
             payload = UploadCreateRequest(content_type="application/pdf", size_bytes=len(body), checksum_sha256=checksum,
                                           encounter_id=encounter.id, original_filename="note.pdf")
-            with patch("app.api.uploads.get_upload_storage") as cloudinary_storage:
+            with patch("app.api.uploads.get_upload_storage"):
                 upload = create_upload(tenant.id, payload, self.request(), Response(), None, identity, db)
-                cloudinary_storage.return_value.store.return_value = "asset-private-1"
+            storage_key = f"discharge-uploads/{tenant.id}/quarantine/{upload.upload_id}"
+            with patch("app.api.uploads.store_upload", return_value=storage_key) as store:
                 request = Request({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
                     "method": "PUT", "scheme": "http", "path": "/content", "raw_path": b"/content",
                     "query_string": b"", "root_path": "", "headers": [(b"content-length", str(len(body)).encode())],
@@ -171,7 +172,8 @@ class EncounterWorkflowTests(unittest.TestCase):
                 result = asyncio.run(upload_content(tenant.id, upload.upload_id, request, None, identity, db))
                 self.assertEqual(result.status, "pending_upload")
                 persisted = db.get(UploadObject, upload.upload_id)
-                self.assertEqual(persisted.storage_key, "asset-private-1")
+                self.assertEqual(persisted.storage_key, storage_key)
+                store.assert_called_once_with(tenant.id, upload.upload_id, "application/pdf", len(body), checksum, body)
 
             other_tenant, _other_user, _other_patient, other_identity = self.workspace(db, "Other Tenant")
             request = Request({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
@@ -181,7 +183,7 @@ class EncounterWorkflowTests(unittest.TestCase):
                 asyncio.run(upload_content(other_tenant.id, upload.upload_id, request, None, other_identity, db))
             self.assertEqual(denied.exception.status_code, 404)
 
-    def test_cloudinary_unavailable_is_reported_and_invalid_content_is_rejected(self) -> None:
+    def test_storage_unavailable_is_reported_and_invalid_content_is_rejected(self) -> None:
         with Session(self.engine) as db:
             tenant, _user, patient, identity = self.workspace(db)
             encounter = create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
@@ -193,9 +195,9 @@ class EncounterWorkflowTests(unittest.TestCase):
                     create_upload(tenant.id, payload, self.request(), Response(), None, identity, db)
             self.assertEqual(unavailable.exception.status_code, 503)
 
-            with patch("app.api.uploads.get_upload_storage") as storage:
+            with patch("app.api.uploads.get_upload_storage"):
                 created = create_upload(tenant.id, payload, self.request(), Response(), None, identity, db)
-                storage.return_value.store.side_effect = InvalidUpload("File content does not match PDF type")
+            with patch("app.api.uploads.store_upload", side_effect=InvalidUpload("File content does not match PDF type")):
                 bad = b"not pdf"
                 request = Request({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
                     "method": "PUT", "scheme": "http", "path": "/content", "raw_path": b"/content",
@@ -215,16 +217,16 @@ class EncounterWorkflowTests(unittest.TestCase):
             body = b"%PDF-1.7 synthetic"
             checksum = base64.b64encode(hashlib.sha256(body).digest()).decode("ascii")
             upload = UploadObject(tenant_id=tenant.id, encounter_id=encounter.id, uploaded_by_user_id=identity.user.id,
-                original_filename="private.pdf", storage_key="cloudinary-asset-id", content_type="application/pdf",
+                original_filename="private.pdf", storage_key=f"discharge-uploads/{tenant.id}/patient/upload",
+                content_type="application/pdf",
                 expected_bytes=len(body), checksum_sha256=checksum, status="clean")
             db.add(upload)
             db.commit()
-            with patch("app.api.uploads.get_upload_storage") as storage:
-                storage.return_value.read_private_object.return_value = body
+            with patch("app.api.uploads.read_upload", return_value=body):
                 downloaded = download_upload(tenant.id, upload.id, self.request(), Response(), identity, db)
             self.assertEqual(downloaded.body, body)
             self.assertEqual(downloaded.headers["cache-control"], "no-store")
-            self.assertNotIn("cloudinary", downloaded.headers.get("content-disposition", "").lower())
+            self.assertEqual(downloaded.headers["content-disposition"], 'attachment; filename="private.pdf"')
 
             other_tenant, _other_user, _other_patient, other_identity = self.workspace(db, "Different Tenant")
             with self.assertRaises(HTTPException) as denied:
@@ -240,10 +242,10 @@ class EncounterWorkflowTests(unittest.TestCase):
                 expected_bytes=8, checksum_sha256="A" * 43 + "=", status="quarantined")
             db.add(upload)
             db.commit()
-            with patch("app.api.uploads.get_upload_storage") as storage:
+            with patch("app.api.uploads.delete_upload_from_storage") as storage_delete:
                 deleted = delete_upload(tenant.id, upload.id, self.request(), None, identity, db)
             self.assertEqual(deleted.status_code, 204)
-            storage.return_value.delete.assert_called_once_with("asset-id-to-delete", "application/pdf")
+            storage_delete.assert_called_once_with("asset-id-to-delete", "application/pdf", tenant.id)
             self.assertIsNone(db.get(UploadObject, upload.id))
 
             outsider_tenant, _outsider, _patient, outsider_identity = self.workspace(db, "Other Hospital")
@@ -529,17 +531,26 @@ class DoctorReviewContractTests(unittest.TestCase):
         self.db.flush()
         self.generation = GenerationRun(
             tenant_id=self.tenant.id, encounter_id=self.encounter.id,
-            status="success", provider="mock", model="mock-v1",
+            status="success", provider="mock", model="mock-v1", execution_id=uuid4(),
         )
         self.db.add(self.generation)
         self.db.flush()
         self.draft_version = DraftVersion(
             tenant_id=self.tenant.id, encounter_id=self.encounter.id,
             generation_id=self.generation.id, version_number=1,
-            status="draft",
+            status="draft", content={
+                "status": "draft", "requires_clinician_review": True,
+                "sections": {"diagnosis": {"text": "Synthetic diagnosis for test"}},
+            },
         )
         self.db.add(self.draft_version)
         self.db.flush()
+        self.validation = ValidationResult(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            generation_run_id=self.generation.id, status="valid",
+            can_proceed_to_review=True, summary="Valid test draft", issues=[],
+        )
+        self.db.add(self.validation)
         self.review = DoctorReview(
             tenant_id=self.tenant.id, encounter_id=self.encounter.id,
             draft_version_id=self.draft_version.id, reviewer_user_id=self.doctor.id,
@@ -584,8 +595,17 @@ class DoctorReviewContractTests(unittest.TestCase):
                 body["comments"] = comments
             json_body = body
         return self.client.patch(
-            self._url(encounter_id),
+            self._url(encounter_id) + self._review_query(),
             json=json_body,
+            headers={"Origin": "http://localhost:3000"},
+        )
+
+    def _review_query(self):
+        return f"?execution_id={self.generation.execution_id}&draft_version_id={self.draft_version.id}"
+
+    def _post(self, encounter_id=None, query=None):
+        return self.client.post(
+            self._url(encounter_id) + (query if query is not None else self._review_query()),
             headers={"Origin": "http://localhost:3000"},
         )
 
@@ -602,7 +622,7 @@ class DoctorReviewContractTests(unittest.TestCase):
         )
 
     def test_approve_via_json_body(self):
-        response = self._patch("approved")
+        response = self._patch("approved", json_body={"decision": "approved"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["summary"]["status"], "approved")
         summary = self._refresh_summary()
@@ -610,6 +630,7 @@ class DoctorReviewContractTests(unittest.TestCase):
         review = self._latest_review()
         self.assertEqual(review.decision, "approved")
         self.assertIsNone(review.comments)
+        self.assertEqual(self.db.get(DraftVersion, self.draft_version.id).status, "approved")
 
     def test_reject_via_json_body(self):
         response = self._patch("rejected")
@@ -655,6 +676,69 @@ class DoctorReviewContractTests(unittest.TestCase):
         self.db.commit()
         response = self._patch("approved")
         self.assertEqual(response.status_code, 409, response.text)
+
+    def test_doctor_can_initiate_review_for_valid_persisted_draft_and_retry_is_idempotent(self):
+        self.summary.status = "draft"
+        self.db.delete(self.review)
+        self.db.commit()
+        first = self._post()
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.json()["summary"]["status"], "in_review")
+        self.assertEqual(self.db.query(DoctorReview).filter_by(draft_version_id=self.draft_version.id).count(), 1)
+        self.assertEqual(self.db.get(DraftVersion, self.draft_version.id).status, "in_review")
+        second = self._post()
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(self.db.query(DoctorReview).filter_by(draft_version_id=self.draft_version.id).count(), 1)
+
+    def test_approval_before_initiation_is_rejected(self):
+        self.summary.status = "draft"
+        self.db.delete(self.review)
+        self.db.commit()
+        response = self._patch("approved", json_body={"decision": "approved"})
+        self.assertEqual(response.status_code, 409, response.text)
+
+    def test_staff_cannot_initiate_or_decide_review(self):
+        membership = self.db.scalar(select(TenantMembership).where(
+            TenantMembership.tenant_id == self.tenant.id,
+            TenantMembership.user_id == self.doctor.id,
+        ))
+        membership.role = "medical_staff"
+        self.summary.status = "draft"
+        self.db.delete(self.review)
+        self.db.commit()
+        self.assertEqual(self._post().status_code, 403)
+        self.assertEqual(self._patch("approved", json_body={"decision": "approved"}).status_code, 403)
+
+    def test_invalid_draft_cannot_be_initiated_or_approved(self):
+        self.summary.status = "draft"
+        self.db.delete(self.review)
+        self.validation.can_proceed_to_review = False
+        self.db.commit()
+        self.assertEqual(self._post().status_code, 409)
+        self.summary.status = "in_review"
+        self.db.add(DoctorReview(
+            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
+            draft_version_id=self.draft_version.id, reviewer_user_id=self.doctor.id,
+            decision="requested_changes",
+        ))
+        self.db.commit()
+        self.assertEqual(self._patch("approved", json_body={"decision": "approved"}).status_code, 409)
+
+    def test_mismatched_draft_or_execution_is_rejected(self):
+        self.summary.status = "draft"
+        self.db.delete(self.review)
+        self.db.commit()
+        self.assertEqual(self._post(query=f"?execution_id={uuid4()}&draft_version_id={self.draft_version.id}").status_code, 404)
+        self.assertEqual(self._post(query=f"?execution_id={self.generation.execution_id}&draft_version_id={uuid4()}").status_code, 404)
+
+    def test_rejection_preserves_decision_and_returns_draft_to_rework(self):
+        response = self._patch("rejected", json_body={"decision": "rejected", "comments": "Please correct the diagnosis."})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self._refresh_summary().status, "draft")
+        review = self._latest_review()
+        self.assertEqual(review.decision, "rejected")
+        self.assertEqual(review.comments, "Please correct the diagnosis.")
+        self.assertEqual(self.db.get(DraftVersion, self.draft_version.id).status, "draft")
 
     def test_audit_event_recorded_on_approve(self):
         self._patch("approved")
