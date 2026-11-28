@@ -20,6 +20,10 @@ from app.services.pdf_template import create_pdf_template
 from app.services.storage import StorageUnavailable
 from app.services.storage_factory import get_pdf_storage
 from app.services.r2_storage import R2Storage
+from app.services.validation_acknowledgment import (
+    acknowledged_findings,
+    validation_findings,
+)
 from sqlalchemy import select
 
 
@@ -65,7 +69,6 @@ def generate_discharge_summary_pdf(
             ValidationResult.tenant_id == encounter.tenant_id,
             ValidationResult.encounter_id == encounter.id,
             ValidationResult.generation_run_id == draft_version.generation_id,
-            ValidationResult.can_proceed_to_review.is_(True),
         ))
         approval_review = db_session.scalar(select(DoctorReview).where(
             DoctorReview.tenant_id == encounter.tenant_id,
@@ -74,8 +77,13 @@ def generate_discharge_summary_pdf(
             DoctorReview.reviewer_user_id == draft_version.approved_by_user_id,
             DoctorReview.decision == "approved",
         ))
-        if validation is None or approval_review is None:
-            raise PDFGenerationError("Draft approval or validation could not be verified")
+        findings = validation_findings(db_session, validation) if validation is not None else []
+        if (
+            validation is None
+            or approval_review is None
+            or (findings and not acknowledged_findings(approval_review))
+        ):
+            raise PDFGenerationError("Draft approval or clinical acknowledgment could not be verified")
 
         patient = db_session.scalar(select(Patient).where(
             Patient.id == encounter.patient_id,
