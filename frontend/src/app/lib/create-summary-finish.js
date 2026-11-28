@@ -22,7 +22,7 @@ function isReviewablePersistedDraft(status, draft, encounterId) {
   return Boolean(
     status && status.job_status === "completed" && ["success", "partial"].includes(status.overall_status) &&
     status.draft_exists && status.draft_version_id && status.can_proceed_to_doctor_review &&
-    status.validation_can_proceed_to_review && draft && draft.encounter_id === encounterId &&
+    draft && draft.encounter_id === encounterId &&
     draft.draft_version_id === status.draft_version_id &&
     (!status.execution_id || draft.execution_id === status.execution_id) &&
     draft.summary_status === "draft" && draft.requires_clinician_review === true && draft.sections &&
