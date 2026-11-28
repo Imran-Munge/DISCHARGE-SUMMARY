@@ -2473,6 +2473,154 @@ class TestPipelineOrchestrator(unittest.TestCase):
             result.normalization_result.data.source_references,
         )
 
+    def test_partial_extraction_gen_exception(self):
+        """Partial extraction + genuine generation exception yields error status.
+
+        One document fails extraction, another succeeds, and the generation
+        service raises an exception. The pipeline should return "error" and
+        no reviewable draft should be persisted.
+        """
+        upload_id_1 = uuid4()
+        upload_id_2 = uuid4()
+        artifact_1 = _make_artifact(
+            upload_id_1, kind="document", filename="fail.pdf",
+            content_type="application/pdf",
+            storage_key=f"authenticated/{TENANT_ID}/{upload_id_1}",
+        )
+        artifact_2 = _make_artifact(
+            upload_id_2, kind="document", filename="success.pdf",
+            content_type="application/pdf",
+            storage_key=f"authenticated/{TENANT_ID}/{upload_id_2}",
+        )
+
+        extraction_result_1 = _make_extraction_result(
+            upload_id_1, filename="fail.pdf", content_type="application/pdf",
+            status="error", errors=["Permanent extraction failure"],
+        )
+        extraction_result_2 = _make_extraction_result(
+            upload_id_2, filename="success.pdf", content_type="application/pdf",
+            status="success",
+            full_text="Patient DOB: 01/15/1980.",
+        )
+
+        extractor = _make_mock_extractor({
+            upload_id_1: extraction_result_1,
+            upload_id_2: extraction_result_2,
+        })
+
+        service = PipelineOrchestrator(
+            transcription_service=_make_mock_transcription_service(),
+            document_extractor=extractor,
+            normalization_service=_make_mock_normalization_service(),
+            generation_service=_make_mock_generation_service(should_raise=True),
+            validation_service=_make_mock_validation_service(),
+        )
+
+        with patch(
+            "app.services.ai.pipeline.build_encounter_context"
+        ) as mock_build:
+            mock_build.return_value = EncounterContext(
+                tenant_id=TENANT_ID,
+                encounter_id=self.encounter_id,
+                patient_id=uuid4(),
+                encounter_number="ENC-2026-TEST",
+                template_type="standard",
+                artifacts=[artifact_1, artifact_2],
+                transcripts=[],
+                warnings=[],
+            )
+            result = service.process_encounter(
+                db=MagicMock(),
+                tenant_id=TENANT_ID,
+                encounter_id=self.encounter_id,
+            )
+
+        self.assertEqual(result.status, "error")
+        self.assertIsNone(result.validation_result)
+        self.assertIsNone(result.generation_result)
+
+    def test_partial_extraction_empty_generation(self):
+        """Partial extraction + empty generation does not persist an empty draft.
+
+        One document fails extraction, another succeeds, and the generation
+        service returns a draft with no usable clinical sections. The pipeline
+        should not persist an empty draft and the final status must not be "success".
+        """
+        upload_id_1 = uuid4()
+        upload_id_2 = uuid4()
+        artifact_1 = _make_artifact(
+            upload_id_1, kind="document", filename="fail.pdf",
+            content_type="application/pdf",
+            storage_key=f"authenticated/{TENANT_ID}/{upload_id_1}",
+        )
+        artifact_2 = _make_artifact(
+            upload_id_2, kind="document", filename="success.pdf",
+            content_type="application/pdf",
+            storage_key=f"authenticated/{TENANT_ID}/{upload_id_2}",
+        )
+
+        extraction_result_1 = _make_extraction_result(
+            upload_id_1, filename="fail.pdf", content_type="application/pdf",
+            status="error", errors=["Permanent extraction failure"],
+        )
+        extraction_result_2 = _make_extraction_result(
+            upload_id_2, filename="success.pdf", content_type="application/pdf",
+            status="success",
+            full_text="Patient DOB: 01/15/1980.",
+        )
+
+        extractor = _make_mock_extractor({
+            upload_id_1: extraction_result_1,
+            upload_id_2: extraction_result_2,
+        })
+
+        # Generation service returns a draft with empty sections
+        empty_draft = StructuredDischargeDraft(
+            status="draft",
+            sections={},
+            global_warnings=[],
+            requires_clinician_review=True,
+        )
+        generation_result = GenerationResult(
+            provider="mock",
+            model="mock-v1",
+            draft=empty_draft,
+            input_artifact_ids=[upload_id_2],
+        )
+        gen_service = _make_mock_generation_service(result=generation_result)
+
+        service = PipelineOrchestrator(
+            transcription_service=_make_mock_transcription_service(),
+            document_extractor=extractor,
+            normalization_service=_make_mock_normalization_service(),
+            generation_service=gen_service,
+            validation_service=_make_mock_validation_service(
+                result=_make_validation_result(self.encounter_id, status="valid", can_proceed_to_review=True)
+            ),
+        )
+
+        with patch(
+            "app.services.ai.pipeline.build_encounter_context"
+        ) as mock_build:
+            mock_build.return_value = EncounterContext(
+                tenant_id=TENANT_ID,
+                encounter_id=self.encounter_id,
+                patient_id=uuid4(),
+                encounter_number="ENC-2026-TEST",
+                template_type="standard",
+                artifacts=[artifact_1, artifact_2],
+                transcripts=[],
+                warnings=[],
+            )
+            result = service.process_encounter(
+                db=MagicMock(),
+                tenant_id=TENANT_ID,
+                encounter_id=self.encounter_id,
+            )
+
+        # No empty draft should be persisted; status should not be "success"
+        self.assertNotEqual(result.status, "success")
+        self.assertIsNone(result.generation_result)
 
 if __name__ == "__main__":
     unittest.main()
