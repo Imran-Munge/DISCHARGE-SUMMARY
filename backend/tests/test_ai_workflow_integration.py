@@ -20,12 +20,16 @@ import unittest
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
+from fastapi import HTTPException
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
 from app.db.base import Base
+from app.api.encounters import get_draft_details
+from app.core.authz import AuthenticatedUser
 from app.models import (
     AuditEvent,
+    AuthSession,
     DoctorReview,
     DischargeSummary,
     DocumentExtraction,
@@ -164,6 +168,12 @@ class AiWorkflowIntegrationTests(unittest.TestCase):
         """Complete workflow: create encounter → process → review → approve."""
         with Session(self.engine) as db:
             tenant, user, patient, encounter = self._create_workspace(db)
+            db.add(DischargeSummary(
+                tenant_id=tenant.id, patient_id=patient.id, encounter_id=encounter.id,
+                template_type="standard", status="draft", created_by_user_id=user.id,
+                updated_by_user_id=user.id,
+            ))
+            db.flush()
 
             # Step 1: Upload a clean document
             upload = self._create_upload(
@@ -247,17 +257,23 @@ class AiWorkflowIntegrationTests(unittest.TestCase):
                 DraftSection as ContractDraftSection,
                 StructuredDischargeDraft,
             )
+            from app.services.ai.normalization_contracts import EvidenceReference
             draft = StructuredDischargeDraft(
                 status="draft",
                 sections={
                     "patient_and_encounter_details": ContractDraftSection(
                         text="Patient DOB: 01/15/1980.",
                         source_references=[f"upload:{upload.id}#page:1"],
+                        evidence_references=[EvidenceReference(
+                            evidence_source="native", upload_id=upload.id, page_number=1,
+                            source_reference=f"upload:{upload.id}#page:1",
+                            supporting_text="Patient DOB: 01/15/1980.", extraction_method="pypdf",
+                        )],
                         missing_information=["patient name"],
                         conflicts=[],
                     ),
                 },
-                global_warnings=[],
+                global_warnings=["Verify this source detail during review."],
                 requires_clinician_review=True,
             )
             gen_result = GenerationResult(
@@ -274,9 +290,12 @@ class AiWorkflowIntegrationTests(unittest.TestCase):
             )
             val_result = ValidationResultContract(
                 encounter_id=encounter.id,
-                status="valid",
-                issues=[],
-                summary="All valid",
+                status="warnings",
+                issues=[ContractValidationIssue(
+                    severity="warning", field="diagnosis", description="Confirm diagnosis against source.",
+                    source_references=[f"upload:{upload.id}#page:1"], section="final_diagnosis",
+                )],
+                summary="Review with one warning",
                 can_proceed_to_review=True,
             )
             val_service.validate.return_value = val_result
@@ -336,7 +355,7 @@ class AiWorkflowIntegrationTests(unittest.TestCase):
                 .all()
             )
             self.assertEqual(len(jobs), 1)
-            self.assertEqual(jobs[0].status, "completed")
+            self.assertEqual(jobs[0].status, "completed", {"errors": result.errors, "warnings": result.warnings})
 
             # Step 4: Verify extraction persisted
             extractions = (
@@ -379,6 +398,68 @@ class AiWorkflowIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(len(versions), 1)
             self.assertEqual(versions[0].status, "draft")
+            self.assertEqual(
+                versions[0].content["sections"]["patient_and_encounter_details"]["text"],
+                "Patient DOB: 01/15/1980.",
+            )
+            self.assertEqual(
+                versions[0].content["sections"]["patient_and_encounter_details"]["evidence_references"][0]["page_number"],
+                1,
+            )
+            self.assertEqual(versions[0].content["sections"]["patient_and_encounter_details"]["missing_information"], ["patient name"])
+            self.assertIn("patient name", versions[0].content["missing_information"])
+            self.assertIn("Verify this source detail during review.", versions[0].content["global_warnings"])
+
+            identity = AuthenticatedUser(
+                user, AuthSession(user_id=user.id, token_hash="i" * 64), False
+            )
+            retrieved = get_draft_details(
+                encounter.id, identity=identity, db=db, execution_id=result.execution_id
+            )
+            self.assertEqual(retrieved.draft_version_id, versions[0].id)
+            self.assertEqual(retrieved.execution_id, result.execution_id)
+            self.assertEqual(retrieved.sections["patient_and_encounter_details"].text, "Patient DOB: 01/15/1980.")
+            self.assertEqual(retrieved.sections["patient_and_encounter_details"].evidence_references[0].page_number, 1)
+            self.assertEqual(retrieved.validation_issues[0]["description"], "Confirm diagnosis against source.")
+            self.assertIn("Verify this source detail during review.", retrieved.warnings)
+            self.assertIn("Review with one warning", retrieved.warnings)
+
+            # A newer generation must not change what an explicit execution
+            # lookup returns.
+            newer_execution = uuid4()
+            newer_draft = StructuredDischargeDraft(
+                status="draft",
+                sections={"diagnosis": ContractDraftSection(text="Newer execution draft")},
+                global_warnings=[], requires_clinician_review=True,
+            )
+            newer_generation = save_generation_run(
+                db=db, tenant_id=tenant.id, encounter_id=encounter.id,
+                result=GenerationResult(provider="mock", model="mock-v1", draft=newer_draft),
+                execution_id=newer_execution,
+            )
+            newer_content = newer_draft.model_dump(mode="json")
+            save_draft_version(
+                db=db, tenant_id=tenant.id, encounter_id=encounter.id,
+                generation_run_id=newer_generation.id, source_references=[], content=newer_content,
+            )
+            db.commit()
+            retrieved_original = get_draft_details(
+                encounter.id, identity=identity, db=db, execution_id=result.execution_id
+            )
+            self.assertEqual(retrieved_original.draft_version_id, versions[0].id)
+            self.assertEqual(retrieved_original.sections["patient_and_encounter_details"].text, "Patient DOB: 01/15/1980.")
+            latest_draft = get_draft_details(
+                encounter.id, identity=identity, db=db, execution_id=None
+            )
+            self.assertEqual(latest_draft.sections["diagnosis"].text, "Newer execution draft")
+            with self.assertRaises(HTTPException) as mismatched_execution:
+                get_draft_details(encounter.id, identity=identity, db=db, execution_id=uuid4())
+            self.assertEqual(mismatched_execution.exception.status_code, 404)
+
+            other_tenant, _other_user, _other_patient, other_encounter = self._create_workspace(db, "Other Integration Hospital")
+            with self.assertRaises(HTTPException) as cross_tenant:
+                get_draft_details(other_encounter.id, identity=identity, db=db, execution_id=None)
+            self.assertEqual(cross_tenant.exception.status_code, 404)
 
             # Step 9: Verify audit events
             audit_events = (
@@ -391,6 +472,76 @@ class AiWorkflowIntegrationTests(unittest.TestCase):
             event_actions = [e.action for e in audit_events]
             self.assertIn("encounter.ai_summary.job.completed", event_actions)
             self.assertIn("encounter.ai_summary.draft.created", event_actions)
+
+    def test_validation_failure_does_not_persist_a_reviewable_draft(self):
+        from app.services.ai.contracts import EncounterContext
+        from app.services.ai.extraction_contracts import DocumentExtractionResult, PageExtraction
+        from app.services.ai.generation_service import GenerationService
+        from app.services.ai.validation_contracts import (
+            ValidationIssue as ContractValidationIssue,
+            ValidationResult as ValidationResultContract,
+        )
+
+        with Session(self.engine) as db:
+            tenant, user, _patient, encounter = self._create_workspace(db)
+            upload = self._create_upload(
+                db, tenant.id, encounter.id, user.id, "invalid-review.pdf",
+                "application/pdf", f"discharge-uploads/{tenant.id}/{uuid4()}", status="clean",
+            )
+            artifact = SourceArtifact(
+                upload_id=upload.id, kind="document", filename=upload.original_filename,
+                content_type=upload.content_type, status="clean",
+                source_reference=f"upload:{upload.id}", storage_key=upload.storage_key,
+            )
+            context = EncounterContext(
+                tenant_id=tenant.id, encounter_id=encounter.id, patient_id=encounter.patient_id,
+                encounter_number=encounter.encounter_number, template_type="standard",
+                artifacts=[artifact], transcripts=[], document_page_sources={}, warnings=[],
+            )
+            extraction = DocumentExtractionResult(
+                upload_id=upload.id, filename=upload.original_filename,
+                content_type=upload.content_type, status="success",
+                pages=[PageExtraction(
+                    page_number=1, text="Diagnosis: synthetic condition",
+                    source_reference=f"upload:{upload.id}#page:1", ocr_applied=False,
+                )], full_text="Diagnosis: synthetic condition", page_count=1,
+            )
+            normalizer = MagicMock()
+            normalizer.normalize.return_value = NormalizationResult(
+                encounter_id=encounter.id, status="success",
+                data=NormalizedClinicalData(encounter_id=encounter.id), provider="mock", model="mock-v1",
+            )
+            validator = MagicMock()
+            validator.validate.return_value = ValidationResultContract(
+                encounter_id=encounter.id, status="critical",
+                issues=[ContractValidationIssue(
+                    severity="critical", field="patient_demographics.name",
+                    description="Required patient name is missing.",
+                )], summary="Required clinical data is missing.", can_proceed_to_review=False,
+            )
+            orchestrator = PipelineOrchestrator(
+                transcription_service=MagicMock(spec=TranscriptionService),
+                document_extractor=MagicMock(spec=DocumentExtractorService, extract=MagicMock(return_value=extraction)),
+                normalization_service=normalizer,
+                generation_service=GenerationService(),
+                validation_service=validator,
+            )
+
+            with patch("app.services.ai.pipeline.build_encounter_context", return_value=context), \
+                 patch("app.services.ai.pipeline._read_storage_with_retry", return_value=b"%PDF synthetic"):
+                result = orchestrator.process_encounter_with_job(
+                    db=db, tenant_id=tenant.id, encounter_id=encounter.id,
+                )
+
+            self.assertEqual(result.status, "error")
+            self.assertFalse(result.stage_statuses.get("persist_draft") == "success")
+            self.assertEqual(db.query(DraftVersion).filter(DraftVersion.encounter_id == encounter.id).count(), 0)
+            identity = AuthenticatedUser(
+                user, AuthSession(user_id=user.id, token_hash="v" * 64), False
+            )
+            with self.assertRaises(HTTPException) as missing_draft:
+                get_draft_details(encounter.id, identity=identity, db=db)
+            self.assertEqual(missing_draft.exception.status_code, 404)
 
     def test_doctor_review_approved_summary_immutable(self):
         """Approved summary cannot be regenerated or edited."""
