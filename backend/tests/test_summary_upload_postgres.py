@@ -1,6 +1,6 @@
 """Opt-in API/database test for encounter-linked uploads on local PostgreSQL.
 
-Run with RUN_LOCAL_POSTGRES_E2E=1. Cloudinary initialization is mocked because
+Run with RUN_LOCAL_POSTGRES_E2E=1. R2 storage initialization is mocked because
 the local environment has no upload bucket configured; no object is uploaded.
 Only uniquely named synthetic test rows are cleaned up. Audit rows remain append-only.
 """
@@ -133,7 +133,7 @@ class SummaryUploadPostgresTests(unittest.TestCase):
         self.assertNotEqual(encounter_id, second_encounter_id)
 
         checksum = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-        with patch("app.api.uploads.CloudinaryUploadStorage"):
+        with patch("app.api.uploads.get_upload_storage"):
             upload_response = self.hospital_client.post(
                 f"/v1/tenants/{self.tenant_id}/uploads",
                 json={
