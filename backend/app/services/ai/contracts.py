@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.services.ai.transcription_contracts import TranscriptionResult
 from app.services.ai.normalization_contracts import EvidenceReference
+from app.services.ai.extraction_schema import DischargeSummaryExtraction
 
 ArtifactKind = Literal["document", "audio", "transcript"]
 
@@ -63,6 +64,10 @@ class EncounterContext(BaseModel):
     document_evidence_sources: dict[UUID, list[EvidenceSourceInfo]] = Field(
         default_factory=dict,
         description="Enriched evidence source info for document pages (native/ocr classification)",
+    )
+    mapped_document_extractions: dict[UUID, DischargeSummaryExtraction] = Field(
+        default_factory=dict,
+        description="Deterministic structured extraction results keyed by source upload",
     )
     warnings: list[str] = Field(default_factory=list)
 
