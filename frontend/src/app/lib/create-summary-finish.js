@@ -18,6 +18,18 @@ function assertPersistedDraft(result, encounterId) {
   }
 }
 
+function isReviewablePersistedDraft(status, draft, encounterId) {
+  return Boolean(
+    status && status.job_status === "completed" && ["success", "partial"].includes(status.overall_status) &&
+    status.draft_exists && status.draft_version_id && status.can_proceed_to_doctor_review &&
+    status.validation_can_proceed_to_review && draft && draft.encounter_id === encounterId &&
+    draft.draft_version_id === status.draft_version_id &&
+    (!status.execution_id || draft.execution_id === status.execution_id) &&
+    draft.summary_status === "draft" && draft.requires_clinician_review === true && draft.sections &&
+    Object.values(draft.sections).some((section) => typeof section?.text === "string" && section.text.trim()),
+  );
+}
+
 async function finishSummary({ encounterId, save, uploadsReady, process, onState }) {
   if (!isValidEncounterId(encounterId)) throw new Error("A valid encounter ID is required before AI processing can start.");
   onState("saving");
@@ -82,7 +94,6 @@ function processingTimeline(uploads, finishState, response, pdfStatus, doctorRev
     { name: "Document eligibility", state: failedUpload ? "Failed" : uploads.length ? "Completed" : "Waiting", detail: failedUpload ? "Upload validation rejected this file." : "Private upload validation succeeded; malware scanning is disabled." },
     { name: "Document Extraction", state: toStage("extract_documents"), detail: extractionDetail },
     { name: "OCR Fallback", state: toStage("ocr"), detail: statuses.ocr === "skipped" ? "Not needed for selectable-text documents" : undefined },
-    { name: "Audio Transcription", state: toStage("transcribe_audio"), detail: statuses.transcribe_audio === "skipped" ? "No audio supplied" : undefined },
     { name: "Clinical Normalization", state: toStage("normalize"), detail: statuses.normalize === "error" ? errorDetail : undefined },
     { name: "AI Provider", state: providerState, detail: mode === "mock" ? "Mock provider; this is not real AI output" : mode ? `Provider: ${mode}` : providerState === "Failed" ? errorDetail : undefined },
     { name: "Summary Generation", state: generationState, detail: generationState === "Failed" ? errorDetail : undefined },
@@ -92,4 +103,4 @@ function processingTimeline(uploads, finishState, response, pdfStatus, doctorRev
   ];
 }
 
-module.exports = { isValidEncounterId, assertPersistedDraft, finishSummary, createFinishRunner, processingTimeline };
+module.exports = { isValidEncounterId, assertPersistedDraft, isReviewablePersistedDraft, finishSummary, createFinishRunner, processingTimeline };
