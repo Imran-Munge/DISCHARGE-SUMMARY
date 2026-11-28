@@ -7,8 +7,7 @@ from threading import Event, Thread
 
 from app.core.config import settings
 from app.db.scan_worker_session import ScanWorkerSessionLocal
-from app.services.storage_factory import get_upload_storage, read_upload
-from app.services.r2_storage import R2Storage
+from app.services.storage_factory import read_upload, validate_upload
 from app.services.malware_scanner import MalwareDetected, ScannerUnavailable, scan_bytes
 from app.services.upload_scan_jobs import (
     claim_scan_job,
@@ -56,15 +55,8 @@ def process_one() -> bool:
     try:
         if not asset_id:
             raise StorageUnavailable("Quarantined upload metadata unavailable")
-        storage = get_upload_storage()
-        if isinstance(storage, R2Storage):
-            content = read_upload(asset_id, content_type, tenant_id)
-            # Explicit validation for R2 path (matching Cloudinary path)
-            from app.services.storage_factory import validate_upload
-            validate_upload(content_type, expected_bytes, checksum, content)
-        else:
-            content = storage.read_private_object(asset_id, content_type)
-            storage.validate(content_type, expected_bytes, checksum, content)
+        content = read_upload(asset_id, content_type, tenant_id)
+        validate_upload(content_type, expected_bytes, checksum, content)
         scan_bytes(content)
         result = "clean"
     except MalwareDetected:
