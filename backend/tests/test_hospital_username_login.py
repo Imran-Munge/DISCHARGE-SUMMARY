@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from fastapi import HTTPException, Response
@@ -6,13 +7,15 @@ from starlette.requests import Request
 from sqlalchemy import create_engine, event
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
+from pydantic import ValidationError
 
 from app.api.auth import password_login
-from app.api.tenants import create_tenant, update_tenant_status
+from app.api.tenants import create_tenant, update_tenant_status, update_workspace_admin_password
 from app.core.authz import AuthenticatedUser, require_tenant_membership
 from app.db.base import Base
 from app.models import AuditEvent, AuthSession, PlatformAdmin, Tenant, TenantMembership, User
 from app.schemas.auth import PasswordLoginRequest, TenantCreateRequest, TenantStatusUpdateRequest
+from app.api.tenants import WorkspaceAdminPasswordUpdate
 from app.services.passwords import verify_password
 
 
@@ -178,6 +181,69 @@ class HospitalUsernameLoginTests(unittest.TestCase):
                 self.assertEqual(restored_event.previous_status, "suspended")
                 self.assertEqual(restored_event.new_status, "active")
             require_tenant_membership(db, hospital_identity, tenant.id)
+
+    def test_platform_admin_changes_only_selected_workspace_admin_password(self) -> None:
+        with Session(self.engine) as db:
+            owner = User(email="platform-owner@example.invalid", status="active", email_verified=True)
+            target = User(username="target.hospital", password_hash="old-hash", status="active", email_verified=True)
+            other = User(username="other.hospital", password_hash="other-hash", status="active", email_verified=True)
+            tenant = Tenant(name="Target Hospital", status="active")
+            other_tenant = Tenant(name="Other Hospital", status="active")
+            db.add_all([owner, target, other, tenant, other_tenant])
+            db.flush()
+            db.add_all([
+                PlatformAdmin(user_id=owner.id),
+                TenantMembership(tenant_id=tenant.id, user_id=target.id, role="hospital_admin", status="active"),
+                TenantMembership(tenant_id=other_tenant.id, user_id=other.id, role="hospital_admin", status="active"),
+                AuthSession(user_id=target.id, token_hash="t" * 64, expires_at=datetime.now(timezone.utc) + timedelta(days=1)),
+            ])
+            db.commit()
+            owner_identity = AuthenticatedUser(owner, AuthSession(user_id=owner.id, token_hash="o" * 64), True)
+            target_session = db.query(AuthSession).filter_by(user_id=target.id).one()
+            other_hash_before = other.password_hash
+            result = update_workspace_admin_password(
+                tenant.id, target.id, WorkspaceAdminPasswordUpdate(password="New-Workspace-Pass-2026"),
+                make_request("/v1/tenants/password"), None, owner_identity, db,
+            )
+            self.assertEqual(result.status_code, 204)
+            self.assertTrue(verify_password("New-Workspace-Pass-2026", target.password_hash))
+            self.assertIsNotNone(target_session.revoked_at)
+            self.assertEqual(other.password_hash, other_hash_before)
+            event = db.query(AuditEvent).filter_by(action="tenant.admin_password.changed", resource_id=target.id).one()
+            self.assertEqual(event.tenant_id, tenant.id)
+
+            login_response = Response()
+            logged_in = password_login(
+                PasswordLoginRequest(username="target.hospital", password="New-Workspace-Pass-2026"),
+                make_request("/v1/auth/password/login"), login_response, None, db,
+            )
+            self.assertEqual(logged_in.status, "authenticated")
+            with self.assertRaises(HTTPException) as old_password:
+                password_login(
+                    PasswordLoginRequest(username="target.hospital", password="Old-Workspace-Pass-2026"),
+                    make_request("/v1/auth/password/login"), Response(), None, db,
+                )
+            self.assertEqual(old_password.exception.status_code, 401)
+            with self.assertRaises(HTTPException) as wrong_workspace:
+                update_workspace_admin_password(
+                    other_tenant.id, target.id, WorkspaceAdminPasswordUpdate(password="Another-New-Pass-2026"),
+                    make_request("/v1/tenants/password"), None, owner_identity, db,
+                )
+            self.assertEqual(wrong_workspace.exception.status_code, 404)
+
+            non_admin = AuthenticatedUser(target, AuthSession(user_id=target.id, token_hash="n" * 64), False)
+            with self.assertRaises(HTTPException) as denied:
+                update_workspace_admin_password(
+                    tenant.id, target.id, WorkspaceAdminPasswordUpdate(password="Denied-New-Pass-2026"),
+                    make_request("/v1/tenants/password"), None, non_admin, db,
+                )
+            self.assertEqual(denied.exception.status_code, 403)
+
+    def test_workspace_admin_password_rejects_invalid_length(self) -> None:
+        with self.assertRaises(ValidationError):
+            WorkspaceAdminPasswordUpdate(password="short")
+        with self.assertRaises(ValidationError):
+            WorkspaceAdminPasswordUpdate(password="x" * 73)
 
     def test_repeated_status_updates_are_idempotent(self) -> None:
         with Session(self.engine) as db:
