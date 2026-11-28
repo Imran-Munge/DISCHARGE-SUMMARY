@@ -76,7 +76,7 @@ The extraction mapper integrates with the existing architecture:
 7. ValidationService validates draft with deterministic checks
 8. Doctor reviews and corrects draft via frontend
 9. After approval: ReportLab renderer generates 3-page PDF template
-10. PDF stored in R2/Cloudinary, download URL generated
+10. PDF stored in private R2 storage, with a short-lived download URL generated
 ```
 
 ### Existing Services Reused
