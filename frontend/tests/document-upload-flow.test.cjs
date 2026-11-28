@@ -34,11 +34,10 @@ test("supported raster images receive a local preview and unsupported formats do
 
 test("a second supported document replaces the current selection; remove leaves other queue items alone", () => {
   const first = { id: "first", kind: "document", file: { name: "first.pdf" } };
-  const audio = { id: "audio", kind: "audio", file: { name: "note.mp3" } };
   const second = { id: "second", kind: "document", file: { name: "second.docx" } };
-  const selection = replaceDocumentSelection([first, audio], second);
-  assert.deepEqual(selection.map((item) => item.id), ["audio", "second"]);
-  assert.deepEqual(removeDocumentSelection(selection, "second").map((item) => item.id), ["audio"]);
+  const selection = replaceDocumentSelection([first], second);
+  assert.deepEqual(selection.map((item) => item.id), ["second"]);
+  assert.deepEqual(removeDocumentSelection(selection, "second"), []);
   assert.deepEqual(removeDocumentSelection([second], "second"), []);
 });
 
@@ -116,98 +115,40 @@ test("failed upload keeps the reservation so retry does not create a duplicate",
   assert.equal(reservationCount, 1);
 });
 
-test("queued audio files have preview URLs for local playback", () => {
+test("Create Summary keeps the three-step top navigation and removes Additional Notes", () => {
   const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
-  // Check that addFiles creates previewUrl for audio
-  assert.match(page, /const previewUrl = createAudioPreview\(file\);/);
-  // ES6 shorthand property syntax
-  assert.match(page, /previewUrl\s*[,:]/);
-  assert.match(page, /function createAudioPreview\(file: File\): string/);
+  assert.match(page, /const steps = \["Patient & Encounter", "Documents", "Doctor Review"\]/);
+  assert.match(page, /steps\.map\(\(label, index\) =>/);
+  assert.match(page, /Continue to Doctor Review/);
+  assert.doesNotMatch(page, /Additional notes|setNotes|clinical_notes|summary-notes-field/);
+  assert.doesNotMatch(page, /Audio & Notes|audioInputRef|MediaRecorder|audioQueue|audioUploads|<audio/i);
 });
 
-test("audio playback uses per-file audio elements with cleanup", () => {
+test("Progress panel lists four steps and tracks Summary Generation state", () => {
   const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
-  // Check audio element management
-  assert.match(page, /audioElementsRef\.current\.forEach/);
-  assert.match(page, /function getAudioElement/);
-  assert.match(page, /function handleAudioPlay/);
-  assert.match(page, /function handleAudioEnded/);
-  assert.match(page, /function handleAudioError/);
-  // Check cleanup on unmount
-  assert.match(page, /audioElementsRef\.current\.forEach\(\(audioEl\) => \{/);
-  assert.match(page, /audioEl\.pause\(\);/);
-  assert.match(page, /audioEl\.src = "";/);
-  assert.match(page, /audioElementsRef\.current\.clear\(\);/);
-});
-
-test("uploaded audio uses authenticated download endpoint", () => {
-  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
-  // Check that uploaded audio uses the private download endpoint
-  assert.match(page, /\/v1\/tenants\/\$\{encounter\.tenant_id\}\/uploads\/\$\{upload\.upload_id\}\/download/);
-});
-
-test("audio player UI has accessible controls and red remove action", () => {
-  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
-  // Check for accessible play button
-  assert.match(page, /className="audio-play-button"/);
-  assert.match(page, /aria-label=\{isPlaying \? `Pause/);
-  assert.match(page, /aria-pressed=\{isPlaying\}/);
-  assert.match(page, /name=\{isPlaying \? "pause" : "play"\}/);
-  // Check for status badge for unavailable audio
-  assert.match(page, /audio-playback-unavailable/);
-  assert.match(page, /shield-alert/);
-  // Check for accessible red remove button
-  assert.match(page, /className="summary-remove-audio"/);
-  assert.match(page, /aria-label=\{`Remove audio: \$\{/);
-});
-
-test("recorded audio creates a local preview URL for immediate playback", () => {
-  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
-  // Check that browser recorded audio creates a local previewUrl
-  assert.match(page, /recorder\.onstop = \(\) => \{[\s\S]*?const previewUrl = createAudioPreview\(file\);/);
-});
-
-test("audio removal presents confirmation dialog before deleting and handles failure safely", () => {
-  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
-  // Check confirmation dialog state & triggers
-  assert.match(page, /openConfirmRemoveAudio/);
-  assert.match(page, /closeConfirmRemoveAudio/);
-  assert.match(page, /confirmRemoveAudio/);
-  // Dialog content assertions
-  assert.match(page, /Remove this audio recording\?/);
-  assert.match(page, /This audio file will be removed from this encounter/);
-  assert.match(page, /Remove audio/);
-  // Error handling assertion
-  assert.match(page, /showErrorToast\(error instanceof Error \? error\.message : "Audio could not be removed\."\)/);
-  // Clean up playback state on confirm deletion
-  assert.match(page, /if \(playingAudioId === confirmAudioId\) setPlayingAudioId\(null\);/);
-});
-
-test("trash button opens confirmation dialog and confirm removes item for both queued and uploaded audio", () => {
-  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
-  // Check trash button wired to openConfirmRemoveAudio for uploaded audio
-  assert.match(page, /audioUploads\.map\(\(upload\) => \{[\s\S]*?onClick=\{\(\) => openConfirmRemoveAudio\(upload\.upload_id, "uploaded"\)\}/);
-  // Check trash button wired for queued audio
-  assert.match(page, /audioQueue\.map\(\(item\) => \{[\s\S]*?onClick=\{\(\) => openConfirmRemoveAudio\(item\.id, "queued"\)\}/);
-  // Dialog shows filename for both types (ternary: queued ? queuedFiles.find : audioUploads.find)
-  assert.match(page, /confirmAudioType === "queued"[\s\S]*?queuedFiles\.find\(\(q\) => q\.id === confirmAudioId\)\?\.file\.name/);
-  assert.match(page, /audioUploads\.find\(\(u\) => u\.upload_id === confirmAudioId\)\?\.original_filename/);
-  // Confirmation removes queued via deleteQueuedReservation + discardQueuedLocally
-  assert.match(page, /confirmAudioType === "queued"[\s\S]*?await deleteQueuedReservation\(item\)[\s\S]*?discardQueuedLocally\(confirmAudioId\)/);
-  // Confirmation removes uploaded via requestNoContent + storedUploads filter + audioElements cleanup
-  assert.match(page, /requestNoContent\(`\/v1\/tenants\/\$\{encounter\.tenant_id\}\/uploads\/\$\{confirmAudioId\}`/);
-  assert.match(page, /audioElementsRef\.current\.delete\(confirmAudioId\)/);
-  assert.match(page, /setStoredUploads\(\(current\) => current\.filter\(\(upload\) => upload\.upload_id !== confirmAudioId\)\)/);
-});
-
-test("audio row CSS defines readable typography, increased padding, and 44px touch targets", () => {
   const css = fs.readFileSync(path.join(__dirname, "../src/app/globals.css"), "utf8");
-  assert.match(css, /\.summary-audio-row\s*\{[^}]*padding:\s*16px 18px;/);
-  assert.match(css, /\.audio-play-button\s*\{[^}]*width:\s*44px;\s*height:\s*44px;/);
-  assert.match(css, /\.summary-remove-audio\s*\{[^}]*width:\s*44px;\s*height:\s*44px;/);
-  assert.match(css, /\.summary-remove-audio\s*\{[^}]*background:\s*#fff5f3;/);
-  assert.match(css, /\.summary-remove-audio\s*\{[^}]*color:\s*#b53a2e;/);
-  assert.match(css, /\.audio-player-info strong\s*\{[^}]*font-size:\s*15px;/);
-  assert.match(css, /\.audio-player-meta small\s*\{[^}]*font-size:\s*13px;/);
-  assert.match(css, /\.summary-file-status\s*\{[^}]*font-size:\s*13px;/);
+  assert.match(page, /const progressSteps = \[\.\.\.steps, "Summary Generation"\]/);
+  assert.match(page, /Step \{progressStep\} of \{progressSteps\.length\}/);
+  assert.match(page, /summaryGenerationState === "in_progress" \? "In progress/);
+  assert.match(page, /summaryGenerationState === "completed" \? "Completed · persisted draft is ready"/);
+  assert.match(page, /summaryFailed \? finishError/);
+  assert.match(css, /\.summary-details-checklist li\.failed \.check-icon/);
+});
+
+test("Doctor Review navigation requires a completed pipeline and a valid persisted draft", () => {
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+  assert.match(page, /status\.job_status !== "completed"/);
+  assert.match(page, /!status\.draft_exists \|\| !status\.draft_version_id/);
+  assert.match(page, /isReviewablePersistedDraft\(status, draft, encounter\.id\)/);
+  assert.match(page, /router\.push\(`\/review\/\$\{encounter\.id\}\$\{executionQuery\}`\)/);
+  assert.match(page, /const executionId = forExecutionId \|\| status\.execution_id/);
+});
+
+test("Progress checklist wraps labels and descriptions without stale fourth-step text", () => {
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+  const css = fs.readFileSync(path.join(__dirname, "../src/app/globals.css"), "utf8");
+  assert.match(page, /steps\.map\(\(label, index\) =>/);
+  assert.doesNotMatch(page, /Step 4 of 4|Audio & notes|Review and save draft/);
+  assert.match(css, /\.summary-details-checklist li \.step-text\s*\{[^}]*flex-direction:\s*column;[\s\S]*?overflow-wrap:\s*anywhere;/);
+  assert.match(css, /\.summary-details-checklist li \.step-text em\s*\{[^}]*line-height:\s*1\.45;/);
 });
