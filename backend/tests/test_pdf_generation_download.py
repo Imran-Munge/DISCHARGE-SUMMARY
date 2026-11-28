@@ -29,6 +29,7 @@ from app.models import (
     Tenant,
     TenantMembership,
     User,
+    ValidationIssue,
     ValidationResult,
 )
 from app.schemas.encounters import PDFGenerationResponse, PDFDownloadResponse
@@ -302,8 +303,34 @@ class TestPDFGenerationSecurity(unittest.TestCase):
         from app.services.r2_storage import R2Storage
 
         with Session(self.engine) as db:
-            tenant, user, _patient, _encounter, _summary, draft, _review, encounter_id = self._create_workspace(db)
+            tenant, user, _patient, _encounter, _summary, draft, review, encounter_id = self._create_workspace(db)
             identity = self._make_identity(user, tenant.id)
+            validation = db.query(ValidationResult).filter_by(encounter_id=encounter_id).one()
+            issue = {
+                "severity": "critical",
+                "field": "final_diagnosis",
+                "description": "No confirmed final diagnosis is documented.",
+                "source_references": ["upload:source#page:1"],
+                "section": "final_diagnosis",
+            }
+            validation.status = "critical"
+            validation.can_proceed_to_review = False
+            validation.issues = [issue]
+            db.add(ValidationIssue(
+                validation_result_id=validation.id,
+                severity=issue["severity"],
+                field=issue["field"],
+                description=issue["description"],
+                source_references=issue["source_references"],
+                section=issue["section"],
+            ))
+            db.commit()
+            with self.assertRaises(HTTPException) as missing_acknowledgment:
+                generate_pdf(encounter_id, identity, db, draft_version_id=draft.id)
+            self.assertEqual(missing_acknowledgment.exception.status_code, 409)
+            from app.services.validation_acknowledgment import approval_comments
+            review.comments = approval_comments([issue], "Reviewed against source.")
+            db.commit()
             storage = R2Storage.__new__(R2Storage)
             storage.bucket = "private-test-bucket"
             storage.client = MagicMock()
