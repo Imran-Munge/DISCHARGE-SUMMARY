@@ -1,5 +1,6 @@
 export function isValidEncounterId(value: unknown): value is string;
 export function assertPersistedDraft(result: unknown, encounterId: string): void;
+export function isReviewablePersistedDraft(status: unknown, draft: unknown, encounterId: string): boolean;
 export function createFinishRunner(): (options: {
   encounterId: string;
   save: () => Promise<{ id: string }>;
