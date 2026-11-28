@@ -108,12 +108,7 @@ class Settings(BaseSettings):
     UPLOAD_SCAN_DATABASE_URL: str = ""
     SUPABASE_PROJECT_ID: str = ""
 
-    CLOUDINARY_CLOUD_NAME: str = ""
-    CLOUDINARY_API_KEY: str = ""
-    CLOUDINARY_API_SECRET: str = ""
-
     # Cloudflare R2 (S3-compatible) storage configuration
-    # When R2 credentials are provided, R2 is used instead of Cloudinary
     CLOUDFLARE_R2_ACCOUNT_ID: str = ""
     CLOUDFLARE_R2_ACCESS_KEY_ID: str = ""
     CLOUDFLARE_R2_SECRET_ACCESS_KEY: str = ""
