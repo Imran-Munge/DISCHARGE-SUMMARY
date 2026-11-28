@@ -4,14 +4,14 @@ import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.core.authz import AuthenticatedUser, get_authenticated_user, get_tenant_db_for_path, require_trusted_origin
 from app.db.dependencies import get_db
-from app.models import AuditEvent, HospitalProfile, PlatformAdmin, Tenant, TenantInvitation, TenantMembership, User
+from app.models import AuditEvent, AuthSession, HospitalProfile, PlatformAdmin, Tenant, TenantInvitation, TenantMembership, User
 from app.schemas.auth import (
     AuditEventPage,
     AuditEventResponse,
@@ -38,6 +38,16 @@ class TeamMemberResponse(BaseModel):
     email: str | None
     role: str
     status: str
+
+
+class WorkspaceAdminAccountResponse(BaseModel):
+    user_id: UUID
+    username: str
+    email: str | None
+
+
+class WorkspaceAdminPasswordUpdate(BaseModel):
+    password: str = Field(min_length=10, max_length=72)
 
 
 def _send_invitation_email(email: str, tenant_name: str, pin: str, expires_at: datetime) -> bool:
@@ -99,6 +109,70 @@ def list_tenants(
         TenantResponse(id=tenant.id, name=tenant.name, status=tenant.status, timezone=tenant.timezone)
         for tenant in tenants
     ]
+
+
+@router.get("/tenants/{tenant_id}/admin-accounts", response_model=list[WorkspaceAdminAccountResponse])
+def list_workspace_admin_accounts(
+    tenant_id: UUID,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+) -> list[WorkspaceAdminAccountResponse]:
+    if not identity.is_platform_admin or db.get(PlatformAdmin, identity.user.id) is None:
+        raise HTTPException(status_code=403, detail="Platform administration access required")
+    rows = db.execute(
+        select(User.id, User.username, User.email)
+        .join(TenantMembership, TenantMembership.user_id == User.id)
+        .where(
+            TenantMembership.tenant_id == tenant_id,
+            TenantMembership.role == "hospital_admin",
+            TenantMembership.status == "active",
+            User.status == "active",
+        )
+        .order_by(User.username.asc())
+    ).all()
+    return [WorkspaceAdminAccountResponse(user_id=row.id, username=row.username or "", email=row.email) for row in rows]
+
+
+@router.put("/tenants/{tenant_id}/admin-accounts/{user_id}/password", status_code=status.HTTP_204_NO_CONTENT)
+def update_workspace_admin_password(
+    tenant_id: UUID,
+    user_id: UUID,
+    payload: WorkspaceAdminPasswordUpdate,
+    request: Request,
+    _origin: None = Depends(require_trusted_origin),
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    if not identity.is_platform_admin or db.get(PlatformAdmin, identity.user.id) is None:
+        raise HTTPException(status_code=403, detail="Platform administration access required")
+    membership = db.scalar(
+        select(TenantMembership)
+        .where(
+            TenantMembership.tenant_id == tenant_id,
+            TenantMembership.user_id == user_id,
+            TenantMembership.role == "hospital_admin",
+            TenantMembership.status == "active",
+        )
+        .with_for_update()
+    )
+    user = db.scalar(select(User).where(User.id == user_id).with_for_update())
+    if membership is None or user is None or user.status != "active" or db.get(PlatformAdmin, user_id) is not None:
+        raise HTTPException(status_code=404, detail="Active workspace administrator not found")
+
+    user.password_hash = hash_password(payload.password)
+    now = datetime.now(timezone.utc)
+    db.execute(
+        update(AuthSession)
+        .where(AuthSession.user_id == user.id, AuthSession.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+    record_event(
+        db, action="tenant.admin_password.changed", resource_type="user", outcome="success",
+        actor_user_id=identity.user.id, actor_type="platform_admin", tenant_id=tenant_id,
+        resource_id=user.id, request_id=request.headers.get("x-request-id"),
+    )
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/tenants", response_model=TenantCreateResponse, status_code=status.HTTP_201_CREATED)
