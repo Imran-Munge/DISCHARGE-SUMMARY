@@ -10,7 +10,7 @@ A multi-tenant hospital workspace for managing patients, discharge encounters, c
 - **Backend:** FastAPI and Python
 - **Database:** Supabase-hosted PostgreSQL, accessed by the backend through SQLAlchemy and psycopg; schema changes are managed by Alembic
 - **Authentication:** the application's FastAPI authentication flows (Google sign-in for platform admin and username/password for hospital users)
-- **Patient image assets:** private Cloudinary assets
+- **Private file storage:** Cloudflare R2 (S3-compatible), accessed only by the backend
 - **AI:** backend-side provider adapters; mock providers are available for local development
 - **Tests:** pytest (backend), Node test runner and ESLint (frontend)
 
@@ -168,7 +168,7 @@ npm run dev
 
 Open http://localhost:3000.
 
-Never add a database URL, Supabase service-role key, Resend key, Cloudinary secret or AI provider key to `NEXT_PUBLIC_*` variables. Those are server-side secrets.
+Never add a database URL, Supabase service-role key, Resend key, R2 credential or AI provider key to `NEXT_PUBLIC_*` variables. Those are server-side secrets.
 
 ## 5. Local sign-in and onboarding
 
@@ -230,7 +230,7 @@ Do not treat an upload as safe merely because the API accepted it. Keep quaranti
 
 ## Security and production notes
 
-- Keep Supabase database credentials, OAuth credentials, email keys, Cloudinary secrets and AI provider keys in backend environment secrets, never in source control or browser-visible variables.
+- Keep Supabase database credentials, OAuth credentials, email keys, R2 credentials and AI provider keys in backend environment secrets, never in source control or browser-visible variables.
 - Use a separate Supabase project for development, staging and production where practical. Back up production before applying schema migrations.
 - The backend connects to PostgreSQL using its database credentials; do not assume Supabase Row Level Security is automatically applied to SQLAlchemy connections. Preserve and test the application's backend tenant-scoping and authorization checks.
 - Use HTTPS, secure cookies, production OAuth origins and production email/SMS providers when deploying.
