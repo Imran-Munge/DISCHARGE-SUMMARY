@@ -7,8 +7,7 @@ from app.models import DischargeSummary, Encounter, UploadObject
 from app.services.ai.contracts import EncounterContext, SourceArtifact
 from app.services.ai.transcription_contracts import TranscriptionResult
 from app.services.ai.transcription_service import TranscriptionService
-from app.services.storage_factory import get_upload_storage, read_upload
-from app.services.r2_storage import R2Storage
+from app.services.storage_factory import read_upload
 from app.services.storage import StorageUnavailable
 
 DOCUMENT_PREFIXES = (
@@ -73,10 +72,10 @@ def build_encounter_context(
         elif not settings.MALWARE_SCANNING_ENABLED and upload.status == "quarantined":
             eligible_uploads.append(upload)
 
-    # Validate that eligible uploads have a valid Cloudinary storage key.
+    # Validate that eligible uploads have a persisted private storage key.
     # A key starting with "pending/" indicates the upload lifecycle is incomplete
     # (content not yet persisted or completion step was not reached).
-    # An empty or missing storage key similarly prevents Cloudinary retrieval.
+    # An empty or missing storage key prevents private object retrieval.
     for upload in eligible_uploads:
         if not upload.storage_key:
             raise ValueError(
@@ -94,7 +93,6 @@ def build_encounter_context(
     transcript_sources: dict[UUID, str] = {}
     transcription_results: dict[UUID, TranscriptionResult] = {}
     warnings = []
-    storage = None
     storage_unavailable = False
 
     for upload in eligible_uploads:
@@ -115,11 +113,7 @@ def build_encounter_context(
         # Transcribe clean audio uploads when a transcription service is provided.
         if kind == "audio" and transcription_service is not None and not storage_unavailable:
             try:
-                storage = get_upload_storage()
-                if isinstance(storage, R2Storage):
-                    body = read_upload(upload.storage_key, upload.content_type, upload.tenant_id)
-                else:
-                    body = storage.read_private_object(upload.storage_key, upload.content_type)
+                body = read_upload(upload.storage_key, upload.content_type, upload.tenant_id)
             except StorageUnavailable:
                 warnings.append(f"Audio transcription skipped for upload {upload.id}: storage read unavailable.")
                 continue
