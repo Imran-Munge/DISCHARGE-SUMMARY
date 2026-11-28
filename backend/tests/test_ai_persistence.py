@@ -2088,14 +2088,16 @@ class RepositoryPersistenceTests(unittest.TestCase):
             )
             self.assertEqual(len(gen_runs), 1)
 
-            # This synthetic normalization omits required clinical fields, so
-            # validation must prevent a reviewable DraftVersion from being saved.
+            # Missing clinical fields remain validation findings; they do not
+            # prevent the clinician-review draft from being saved.
             versions = (
                 db.query(DraftVersion)
                 .filter(DraftVersion.encounter_id == encounter.id)
                 .all()
             )
-            self.assertEqual(len(versions), 0)
+            self.assertEqual(len(versions), 1)
+            self.assertEqual(versions[0].status, "draft")
+            self.assertTrue(versions[0].content["requires_clinician_review"])
 
             # Verify validation result persisted
             val_results = (
