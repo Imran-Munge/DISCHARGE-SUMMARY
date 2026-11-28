@@ -333,6 +333,27 @@ class TestValidationService(unittest.TestCase):
         med_issues = [i for i in warning_issues if "dosage" in i.field]
         self.assertEqual(len(med_issues), 1)
 
+    def test_provisional_diagnosis_does_not_satisfy_final_diagnosis_requirement(self):
+        data = _make_complete_normalized_data()
+        data.diagnoses[0].name.negation = "uncertain"
+        result = NormalizationResult(
+            encounter_id=ENCOUNTER_ID,
+            status="partial",
+            data=data,
+            provider="mock",
+        )
+        gen_result = self.generation_service.generate(result)
+
+        validation_result = self.service.validate(result, gen_result)
+
+        self.assertFalse(validation_result.can_proceed_to_review)
+        self.assertTrue(
+            any(
+                issue.field == "final_diagnosis" and issue.severity == "error"
+                for issue in validation_result.issues
+            )
+        )
+
     def test_missing_allergy_information_is_info_not_error(self):
         """Missing allergy info should be info-level, NOT interpreted as 'no known allergies'."""
         data = _make_complete_normalized_data()
@@ -374,6 +395,64 @@ class TestValidationService(unittest.TestCase):
         date_issues = [i for i in error_issues if "discharge_date" in i.field or "admission_date" in i.field]
         self.assertGreaterEqual(len(date_issues), 1)
 
+    def test_written_month_date_ordering(self):
+        data = _make_complete_normalized_data()
+        data.encounter_dates.admission_date = _make_nv(
+            "present",
+            ["03 November 2026"],
+            "03 November 2026",
+        )
+        data.encounter_dates.discharge_date = _make_nv(
+            "present",
+            ["07 November 2026"],
+            "07 November 2026",
+        )
+        result = NormalizationResult(
+            encounter_id=ENCOUNTER_ID,
+            status="success",
+            data=data,
+            provider="mock",
+        )
+        gen_result = self.generation_service.generate(result)
+
+        validation_result = self.service.validate(result, gen_result)
+
+        self.assertFalse(
+            any(
+                "Date ordering is invalid" in issue.description
+                for issue in validation_result.issues
+            )
+        )
+
+        data.encounter_dates.admission_date = _make_nv(
+            "present",
+            ["07 November 2026"],
+            "07 November 2026",
+        )
+        data.encounter_dates.discharge_date = _make_nv(
+            "present",
+            ["03 November 2026"],
+            "03 November 2026",
+        )
+        reversed_result = NormalizationResult(
+            encounter_id=ENCOUNTER_ID,
+            status="success",
+            data=data,
+            provider="mock",
+        )
+        reversed_generation = self.generation_service.generate(reversed_result)
+
+        reversed_validation = self.service.validate(
+            reversed_result, reversed_generation
+        )
+
+        self.assertTrue(
+            any(
+                "Date ordering is invalid" in issue.description
+                for issue in reversed_validation.issues
+            )
+        )
+
     def test_missing_investigation_units(self):
         """Investigations missing units should produce warnings."""
         data = _make_complete_normalized_data()
@@ -391,6 +470,28 @@ class TestValidationService(unittest.TestCase):
         warning_issues = [i for i in validation_result.issues if i.severity == "warning"]
         unit_issues = [i for i in warning_issues if "unit" in i.field]
         self.assertEqual(len(unit_issues), 1)
+
+    def test_imaging_results_do_not_require_measurement_units(self):
+        """Imaging descriptions are not numeric measurements with units."""
+        data = _make_complete_normalized_data()
+        data.investigations[0].name = _make_nv(selected_value="Chest X-ray")
+        data.investigations[0].result = _make_nv(
+            selected_value="Patchy lower-zone opacity"
+        )
+        data.investigations[0].unit = _make_nv(status="unknown")
+        result = NormalizationResult(
+            encounter_id=ENCOUNTER_ID,
+            status="partial",
+            data=data,
+            provider="mock",
+        )
+        generation = self.generation_service.generate(result)
+
+        validation = self.service.validate(result, generation)
+
+        self.assertFalse(
+            any(issue.field == "investigations.unit" for issue in validation.issues)
+        )
 
     def test_draft_without_source_references(self):
         """Draft sections with content but no source references should produce warnings."""
@@ -538,6 +639,30 @@ class TestValidationService(unittest.TestCase):
         self.assertIn("info", severities)
         self.assertEqual(validation_result.status, "critical")
         self.assertFalse(validation_result.can_proceed_to_review)
+
+    def test_critical_summary_reports_severity_breakdown(self):
+        issues = [
+            ValidationIssue(
+                severity="critical",
+                field="required",
+                description="Missing required information",
+            )
+            for _ in range(5)
+        ] + [
+            ValidationIssue(
+                severity="warning",
+                field="review",
+                description="Clinician review needed",
+            )
+            for _ in range(96)
+        ]
+
+        summary = self.service._build_summary("critical", issues)
+
+        self.assertIn("101 issue(s)", summary)
+        self.assertIn("5 critical issue(s)", summary)
+        self.assertIn("96 warning(s)", summary)
+        self.assertNotIn("101 critical", summary)
 
     def test_source_reference_preservation(self):
         """Validation issues should preserve source references where available."""
