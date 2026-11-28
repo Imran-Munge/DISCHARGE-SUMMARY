@@ -28,12 +28,32 @@ test("Admin login renders only the Google sign-in option", () => {
   assert.doesNotMatch(adminBranch, /ds-user-form|autoComplete="username"|type="password"/);
 });
 
+test("Google sign-in control is centered and constrained consistently at every viewport", () => {
+  const sharedGoogleRule = styles.match(/\.auth-google\{([^}]*)\}/)?.[1];
+  const ruleStart = styles.lastIndexOf(".ds-google-button {");
+  const ruleEnd = styles.indexOf("}", ruleStart);
+  const googleButtonRule = styles.slice(ruleStart, ruleEnd);
+  assert.match(sharedGoogleRule, /display:flex/);
+  assert.match(sharedGoogleRule, /align-items:center/);
+  assert.match(sharedGoogleRule, /justify-content:center/);
+  assert.match(googleButtonRule, /max-width:\s*400px/);
+  assert.match(googleButtonRule, /margin-inline:\s*auto/);
+});
+
 test("User login renders username and password credentials", () => {
   assert.ok(userBranch, "User form should exist");
   assert.match(userBranch, /className="auth-form ds-user-form"/);
   assert.match(userBranch, /autoComplete="username"/);
   assert.match(userBranch, /autoComplete="current-password"/);
   assert.match(userBranch, /type=\{showPassword \? "text" : "password"\}/);
+});
+
+test("User Login is first in the role tabs and selected by default", () => {
+  const userTab = loginPage.indexOf('aria-selected={choice === "user"}');
+  const adminTab = loginPage.indexOf('aria-selected={choice === "admin"}');
+  assert.ok(userTab >= 0 && adminTab > userTab, "User tab should precede Admin tab in document order");
+  assert.match(loginPage, /useState<"admin" \| "user">\("user"\)/);
+  assert.match(loginPage, /useRef<"admin" \| "user">\("user"\)/);
 });
 
 test("switching roles clears credentials and transient login state", () => {
