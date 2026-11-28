@@ -14,6 +14,7 @@ from app.core.config import settings
 from app.services.ai.extraction_contracts import (
     DocumentExtractionResult,
     ExtractionStatus,
+    NativeTextSpan,
     PageExtraction,
 )
 from app.services.ai.ocr_contracts import OcrResult, OcrWord
@@ -131,7 +132,7 @@ class PdfExtractor:
                 )
                 break
 
-            page_text = self._extract_page_text(page)
+            page_text, native_text_spans = self._extract_page_text_with_spans(page)
             source_reference = f"upload:{upload_id}#page:{index}"
 
             # Detect annotations/form fields on this page
@@ -149,14 +150,14 @@ class PdfExtractor:
                 pass
 
             if page_text:
-                pages.append(
-                    PageExtraction(
-                        page_number=index,
-                        text=page_text,
-                        source_reference=source_reference,
-                        ocr_applied=False,
-                    )
+                page_extraction = PageExtraction(
+                    page_number=index,
+                    text=page_text,
+                    source_reference=source_reference,
+                    ocr_applied=False,
                 )
+                page_extraction._native_text_spans = native_text_spans
+                pages.append(page_extraction)
                 full_text_parts.append(page_text)
             else:
                 # No native text — attempt OCR if available and within limits
@@ -421,3 +422,32 @@ class PdfExtractor:
         except Exception:
             text = ""
         return text.strip()
+
+    def _extract_page_text_with_spans(self, page) -> tuple[str, list[NativeTextSpan]]:
+        spans: list[NativeTextSpan] = []
+
+        def capture_text(text, current_matrix, text_matrix, _font, _font_size) -> None:
+            if not isinstance(text, str) or not text.strip():
+                return
+            try:
+                x = float(
+                    text_matrix[4] * current_matrix[0]
+                    + text_matrix[5] * current_matrix[2]
+                    + current_matrix[4]
+                )
+                y = float(
+                    text_matrix[4] * current_matrix[1]
+                    + text_matrix[5] * current_matrix[3]
+                    + current_matrix[5]
+                )
+            except (IndexError, OverflowError, TypeError, ValueError):
+                return
+            spans.append(NativeTextSpan(text=text, x=x, y=y))
+
+        try:
+            text = page.extract_text(visitor_text=capture_text) or ""
+        except TypeError:
+            return self._extract_page_text(page), []
+        except Exception:
+            return self._extract_page_text(page), []
+        return text.strip(), spans
