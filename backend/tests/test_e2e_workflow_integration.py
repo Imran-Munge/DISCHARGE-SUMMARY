@@ -249,8 +249,8 @@ class TestE2EWorkflowIntegration(unittest.TestCase):
             pages=[
                 PageExtraction(
                     page_number=1,
-                    text="Patient DOB: 01/15/1980. Diagnosis: Pneumonia. Admission: 03/10/2026. "
-                         "Discharge: 03/15/2026.",
+                    text="Patient DOB: 01/15/1980.\nDiagnosis: Pneumonia\n"
+                         "Admission: 03/10/2026.\nDischarge: 03/15/2026.",
                     source_reference=f"upload:{upload_id}#page:1",
                     ocr_applied=False,
                 ),
@@ -373,10 +373,17 @@ class TestE2EWorkflowIntegration(unittest.TestCase):
                     )
                     db.commit()
 
-        # Step 3: Assert expected successful outcome - pipeline must succeed
-        # (not accept success, partial, or error interchangeably)
-        self.assertEqual(result.status, "success",
-                         f"Pipeline should succeed, got {result.status}")
+        # Validation warnings are retained as clinical attention flags and make
+        # the result partial without blocking draft persistence.
+        self.assertEqual(result.status, "partial",
+                         f"Pipeline should report validation findings, got {result.status}")
+        normalization_context = norm_service.normalize.call_args.args[0]
+        self.assertIn(upload_id, normalization_context.mapped_document_extractions)
+        self.assertEqual(
+            normalization_context.mapped_document_extractions[upload_id]
+            .page1.clinical_summary.diagnosis.value,
+            "Pneumonia",
+        )
 
         # Step 4: Verify extraction persisted (pipeline must have called map_extraction_result)
         # and that its structured output reaches normalization, rather than merely importing the mapper
