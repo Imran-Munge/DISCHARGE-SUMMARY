@@ -18,7 +18,7 @@ type GoogleIdentityServices = {
 
 export default function LoginPage() {
   const router = useRouter();
-  const [choice, setChoice] = useState<"admin" | "user">("admin");
+  const [choice, setChoice] = useState<"admin" | "user">("user");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [notice, setNotice] = useState("");
@@ -29,7 +29,7 @@ export default function LoginPage() {
   const googleClientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID;
   const googleButtonRef = useRef<HTMLDivElement>(null);
   const authAttemptRef = useRef(0);
-  const choiceRef = useRef<"admin" | "user">("admin");
+  const choiceRef = useRef<"admin" | "user">("user");
 
   const initializeGoogleSignIn = useCallback(async () => {
     const attempt = authAttemptRef.current;
@@ -141,11 +141,11 @@ export default function LoginPage() {
           <p className="ds-card-subtitle">Sign in to access your hospital workspace</p>
 
           <div className="ds-role-tabs" role="tablist" aria-label="Choose account type">
-            <button type="button" role="tab" aria-selected={choice === "admin"} className={choice === "admin" ? "active" : ""} onClick={() => switchRole("admin")} disabled={busy}>
-              <Icon name="hospital" size={19}/> Admin
-            </button>
             <button type="button" role="tab" aria-selected={choice === "user"} className={choice === "user" ? "active" : ""} onClick={() => switchRole("user")} disabled={busy}>
               <Icon name="user-round" size={19}/> User
+            </button>
+            <button type="button" role="tab" aria-selected={choice === "admin"} className={choice === "admin" ? "active" : ""} onClick={() => switchRole("admin")} disabled={busy}>
+              <Icon name="hospital" size={19}/> Admin
             </button>
           </div>
 
@@ -161,7 +161,7 @@ export default function LoginPage() {
                 <input required autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)} placeholder="Enter your username"/>
               </label>
               <label className="auth-field ds-field">
-                <span className="ds-password-label"><span>Password</span><Link href="/forgot-password">Forgot password?</Link></span>
+                <span className="ds-password-label"><span>Password</span><span className="ds-password-help">Forgot your password? Contact the developers.</span></span>
                 <span className="ds-password-input">
                   <input required type={showPassword ? "text" : "password"} autoComplete="current-password" minLength={8} value={password} onChange={e=>setPassword(e.target.value)} placeholder="Enter your password"/>
                   <button type="button" onClick={() => setShowPassword(value => !value)} aria-label={showPassword ? "Hide password" : "Show password"}>{showPassword ? "◉" : "○"}</button>
