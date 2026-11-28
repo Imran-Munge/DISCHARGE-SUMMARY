@@ -30,6 +30,8 @@ type DraftSection = {
 
 type DraftDetails = {
   encounter_id: string;
+  draft_version_id: string;
+  execution_id: string | null;
   summary_status: string;
   version_number: number;
   sections: Record<string, DraftSection>;
@@ -48,6 +50,7 @@ function ReviewPageInner() {
   const encounterId = params.encounter_id;
   const [draft, setDraft] = useState<DraftDetails | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [pdfStatus, setPdfStatus] = useState<"idle" | "generating" | "ready" | "failed">("idle");
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
@@ -55,11 +58,24 @@ function ReviewPageInner() {
   const [editText, setEditText] = useState("");
   const [confirmDecision, setConfirmDecision] = useState<"approve" | "reject" | "request_changes" | null>(null);
   const [currentUser, setCurrentUser] = useState<{ memberships: CurrentUserMembership[] } | null>(null);
+  const [reviewStarting, setReviewStarting] = useState(false);
+  const [reviewReady, setReviewReady] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [reviewRetry, setReviewRetry] = useState(0);
+  const [decisionComplete, setDecisionComplete] = useState(false);
+  const [lastDecision, setLastDecision] = useState<"approved" | "rejected" | "requested_changes" | null>(null);
 
   const showSuccessToast = useCallback((message: string) => addToast(message, "success"), [addToast]);
   const showErrorToast = useCallback((message: string) => addToast(message, "error"), [addToast]);
 
   const isDoctor = currentUser?.memberships.some((m) => m.role === "doctor") ?? false;
+
+  const reviewQuery = (value: DraftDetails) => {
+    const query = new URLSearchParams();
+    query.set("draft_version_id", value.draft_version_id);
+    if (value.execution_id) query.set("execution_id", value.execution_id);
+    return `?${query.toString()}`;
+  };
 
   useEffect(() => {
     const redirectToLogin = () => router.push("/login");
@@ -85,14 +101,25 @@ function ReviewPageInner() {
     let cancelled = false;
     async function loadDraft() {
       setLoading(true);
+      setLoadError(null);
       try {
         const executionId = new URLSearchParams(window.location.search).get("execution_id");
         const executionQuery = executionId ? `?execution_id=${encodeURIComponent(executionId)}` : "";
         const data = await requestJson<DraftDetails>(`/v1/encounters/${encounterId}/draft${executionQuery}`);
+        if (data.encounter_id !== encounterId || (executionId && data.execution_id !== executionId)) {
+          throw new Error("The server returned a draft for a different encounter or processing run.");
+        }
+        if (!data.draft_version_id || !Object.values(data.sections || {}).some((section) => section.text.trim())) {
+          throw new Error("This encounter has no reviewable persisted draft.");
+        }
         if (cancelled) return;
         setDraft(data);
       } catch (error) {
-        if (!cancelled) showErrorToast(error instanceof Error ? error.message : "Unable to load draft.");
+        if (!cancelled) {
+          const message = error instanceof Error ? error.message : "Unable to load draft.";
+          setLoadError(message);
+          showErrorToast(message);
+        }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -100,6 +127,52 @@ function ReviewPageInner() {
     if (encounterId) void loadDraft();
     return () => { cancelled = true; };
   }, [encounterId, showErrorToast]);
+
+  useEffect(() => {
+    if (!isDoctor || !draft || decisionComplete) return;
+    if (draft.summary_status === "in_review") {
+      setReviewReady(true);
+      setReviewError(null);
+      return;
+    }
+    if (draft.summary_status !== "draft" || reviewReady) return;
+
+    let cancelled = false;
+    async function initiateReview() {
+      setReviewStarting(true);
+      setReviewError(null);
+      try {
+        const response = await requestJson<{ id: string; summary: { status: string } | null }>(
+          `/v1/encounters/${encounterId}/doctor-review${reviewQuery(draft!)}`,
+          { method: "POST" },
+        );
+        if (response.id !== encounterId || response.summary?.status !== "in_review") {
+          throw new Error("The server did not confirm that doctor review started.");
+        }
+        const refreshed = await requestJson<DraftDetails>(
+          `/v1/encounters/${encounterId}/draft${draft!.execution_id ? `?execution_id=${encodeURIComponent(draft!.execution_id)}` : ""}`,
+        );
+        if (
+          refreshed.encounter_id !== encounterId
+          || refreshed.draft_version_id !== draft!.draft_version_id
+          || refreshed.execution_id !== draft!.execution_id
+          || refreshed.summary_status !== "in_review"
+        ) {
+          throw new Error("The server returned a different draft or did not confirm review state.");
+        }
+        if (!cancelled) {
+          setDraft(refreshed);
+          setReviewReady(true);
+        }
+      } catch (error) {
+        if (!cancelled) setReviewError(error instanceof Error ? error.message : "Unable to initiate doctor review.");
+      } finally {
+        if (!cancelled) setReviewStarting(false);
+      }
+    }
+    void initiateReview();
+    return () => { cancelled = true; };
+  }, [isDoctor, draft, decisionComplete, reviewReady, reviewRetry, encounterId]);
 
   async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     let response: Response;
@@ -127,23 +200,6 @@ function ReviewPageInner() {
     }
     if (!response.ok) throw new Error(message);
     return data as T;
-  }
-
-  async function requestNoContent(path: string, init?: RequestInit): Promise<void> {
-    let response: Response;
-    try {
-      response = await fetch(`${API}${path}`, {
-        ...init, credentials: "include", cache: "no-store",
-        headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
-      });
-    } catch {
-      throw new Error("Unable to reach the server. Check your connection and try again.");
-    }
-    if (response.status === 401) {
-      window.dispatchEvent(new Event("summary-auth-required"));
-      throw new Error("Your session has expired. Sign in again to continue.");
-    }
-    if (!response.ok) throw new Error(await response.text().then(t => t || "The request could not be completed."));
   }
 
   async function editSection(sectionKey: string, text: string) {
@@ -189,7 +245,7 @@ function ReviewPageInner() {
     setPdfStatus("generating");
     try {
       const result = await requestJson<{ encounter_id: string; status: string; generation_date: string | null; download_url: string | null; failure_reason: string | null }>(
-        `/v1/encounters/${encounterId}/pdf/generate`,
+        `/v1/encounters/${encounterId}/pdf/generate?draft_version_id=${encodeURIComponent(draft!.draft_version_id)}`,
         { method: "POST" },
       );
       if (result.status === "completed" && result.download_url) {
@@ -215,7 +271,7 @@ function ReviewPageInner() {
     if (!pdfUrl) return;
     try {
       const result = await requestJson<{ download_url: string; expires_in_seconds: number }>(
-        `/v1/encounters/${encounterId}/pdf/download`,
+        `/v1/encounters/${encounterId}/pdf/download?draft_version_id=${encodeURIComponent(draft!.draft_version_id)}`,
       );
       window.location.href = result.download_url;
       showSuccessToast("PDF download started.");
@@ -229,15 +285,25 @@ function ReviewPageInner() {
     setBusy(true);
     try {
       const apiDecision = decision === "approve" ? "approved" : decision === "reject" ? "rejected" : "requested_changes";
-      await requestNoContent(`/v1/encounters/${encounterId}/doctor-review`, {
+      const result = await requestJson<{ id: string; summary: { status: string } | null }>(
+        `/v1/encounters/${encounterId}/doctor-review${draft ? reviewQuery(draft) : ""}`,
+        {
         method: "PATCH",
         body: JSON.stringify({ decision: apiDecision }),
-      });
+        },
+      );
+      const expectedStatus = decision === "approve" ? "approved" : "draft";
+      if (result.id !== encounterId || result.summary?.status !== expectedStatus) {
+        throw new Error("The server did not confirm the requested review decision.");
+      }
       showSuccessToast(`Summary ${decision} successfully`);
       setDraft((current) => {
         if (!current) return current;
-        return { ...current, summary_status: decision === "reject" ? "rejected" : decision === "approve" ? "approved" : "draft" };
+        return { ...current, summary_status: expectedStatus };
       });
+      setDecisionComplete(true);
+      setReviewReady(false);
+      setLastDecision(apiDecision);
       setConfirmDecision(null);
     } catch (error) {
       showErrorToast(error instanceof Error ? error.message : "Review decision could not be recorded.");
@@ -286,7 +352,7 @@ function ReviewPageInner() {
               </Link>
               <h1>Doctor Review</h1>
             </div>
-            <div className="intake-feedback intake-feedback-error">Unable to load draft details.</div>
+            <div className="intake-feedback intake-feedback-error">{loadError || "Unable to load draft details."}</div>
           </div>
         </div>
       </main>
@@ -328,6 +394,14 @@ function ReviewPageInner() {
               </ul>
             </div>
           )}
+          {reviewStarting && <div className="intake-feedback" role="status">Starting doctor review…</div>}
+          {reviewError && (
+            <div className="intake-feedback intake-feedback-error" role="alert">
+              Doctor review could not start: {reviewError}
+              {isDoctor && <button type="button" className="secondary-button" onClick={() => setReviewRetry((attempt) => attempt + 1)} disabled={reviewStarting}>Retry</button>}
+            </div>
+          )}
+          {lastDecision && <div className="intake-feedback" role="status">Decision recorded: {lastDecision.replace("_", " ")}.</div>}
 
           {/* Draft sections */}
           <div className="summary-panel">
@@ -403,7 +477,7 @@ function ReviewPageInner() {
           </div>
 
           {/* Review actions */}
-          {draft.summary_status !== "approved" && isDoctor && (
+          {draft.summary_status === "in_review" && isDoctor && reviewReady && (
             <div className="review-actions">
               <h3>Doctor Decision</h3>
               <p>Review the draft sections above and make a decision:</p>
@@ -412,7 +486,7 @@ function ReviewPageInner() {
                   className="primary-button approve-button"
                   type="button"
                   onClick={() => setConfirmDecision("approve")}
-                  disabled={busy || draft.summary_status === "approved"}
+                  disabled={busy || !reviewReady}
                 >
                   <Icon name="check" size={16} /> Approve Summary
                 </button>
@@ -420,7 +494,7 @@ function ReviewPageInner() {
                   className="secondary-button reject-button"
                   type="button"
                   onClick={() => setConfirmDecision("reject")}
-                  disabled={busy || draft.summary_status === "approved"}
+                  disabled={busy || !reviewReady}
                 >
                   <Icon name="x" size={16} /> Reject Summary
                 </button>
@@ -428,7 +502,7 @@ function ReviewPageInner() {
                   className="secondary-button request-changes-button"
                   type="button"
                   onClick={() => setConfirmDecision("request_changes")}
-                  disabled={busy || draft.summary_status === "approved"}
+                  disabled={busy || !reviewReady}
                 >
                   <Icon name="refresh-ccw" size={16} /> Request Changes
                 </button>
