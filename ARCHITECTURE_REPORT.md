@@ -25,7 +25,7 @@ This project is a hospital discharge summary SaaS with a Next.js frontend, FastA
 
 #### Storage
 - **R2Storage** (`app/services/r2_storage.py`): Cloudflare R2 adapter for documents, photos, and generated PDFs. Tenant-scoped keys, presigned URLs, SSE-S3 encryption.
-- **Storage Factory** (`app/services/storage_factory.py`): Unified interface selecting R2 or Cloudinary based on configuration.
+- **Storage Factory** (`app/services/storage_factory.py`): R2-only interface for private uploads, patient photos and PDFs.
 
 #### Malware Scanning
 - **upload_scan_worker.py**: Background worker that scans uploaded files for malware.
