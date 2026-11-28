@@ -6,6 +6,7 @@ from datetime import date
 from uuid import UUID
 
 from app.services.ai.contracts import EncounterContext, EvidenceSourceInfo
+from app.services.ai.extraction_schema import DischargeSummaryExtraction, ExtractedField, MedicationRow
 from app.services.ai.normalization_contracts import (
     Allergy,
     Diagnosis,
@@ -66,9 +67,23 @@ class MockNormalizationService(NormalizationServiceInterface):
 
     # Regex patterns for deterministic extraction
     _PATTERNS = {
-        "dob": re.compile(r"\b(?:DOB|date of birth)\s*:?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{4})\b", re.IGNORECASE),
-        "admission_date": re.compile(r"\b(?:admission|admitted)\s*:?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{4})\b", re.IGNORECASE),
-        "discharge_date": re.compile(r"\b(?:discharge)\s*:?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{4})\b", re.IGNORECASE),
+        "dob": re.compile(
+            r"\b(?:DOB|date of birth)\s*:?\s*"
+            r"(\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{1,2}\s+[A-Za-z]+\s+\d{4})\b",
+            re.IGNORECASE,
+        ),
+        "admission_date": re.compile(
+            r"\b(?:admission\s+date|admission|admitted(?:\s+on)?)\s*:?\s*"
+            r"(\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{1,2}\s+[A-Za-z]+\s+\d{4})"
+            r"(?:[,\s]+(?:at\s+)?\d{1,2}:\d{2}(?:\s*[AP]M)?)?\b",
+            re.IGNORECASE,
+        ),
+        "discharge_date": re.compile(
+            r"\b(?:discharge\s+date|discharge|discharged(?:\s+on)?)\s*:?\s*"
+            r"(\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{1,2}\s+[A-Za-z]+\s+\d{4})"
+            r"(?:[,\s]+(?:at\s+)?\d{1,2}:\d{2}(?:\s*[AP]M)?)?\b",
+            re.IGNORECASE,
+        ),
         "mrn": re.compile(r"\b(?:MRN|medical record number)\s*:?\s*([A-Z0-9-]+)\b", re.IGNORECASE),
         "gender_male": re.compile(r"\b(?:male|man)\b", re.IGNORECASE),
         "gender_female": re.compile(r"\b(?:female|woman)\b", re.IGNORECASE),
@@ -88,7 +103,10 @@ class MockNormalizationService(NormalizationServiceInterface):
             r"\b(?:symptom|complains of|presents with|patient has|patient reports|patient complains of|patient's)\s*:?\s*([^\n.]+)",
             re.IGNORECASE,
         ),
-        "follow_up": re.compile(r"\b(?:follow.?up|return|review)\s*:?\s*([^\n.]+)", re.IGNORECASE),
+        "follow_up": re.compile(
+            r"\b(?:follow[\s-]?up|return)\s*:\s*([^\n.]+)",
+            re.IGNORECASE,
+        ),
     }
 
     # Negation detection patterns - words that negate a clinical statement
@@ -249,7 +267,7 @@ class MockNormalizationService(NormalizationServiceInterface):
         if context.document_page_sources:
             for upload_id, page_sources in context.document_page_sources.items():
                 for source_ref, page_text in page_sources:
-                    text_sources.append((source_ref, page_text))
+                    text_sources.append((source_ref, self._clinical_text(page_text)))
                     source_refs.add(source_ref)
         else:
             document_artifacts = [a for a in context.artifacts if a.kind == "document"]
@@ -297,6 +315,43 @@ class MockNormalizationService(NormalizationServiceInterface):
                         evidence_source="transcription",
                     )
 
+        mapped_diagnosis_refs: set[str] = set()
+        mapped_medication_refs: set[str] = set()
+        mapped_investigation_refs: set[str] = set()
+        mapped_follow_up_refs: set[str] = set()
+        for upload_id, extraction in context.mapped_document_extractions.items():
+            page_refs = {
+                source_ref
+                for source_ref, _ in context.document_page_sources.get(upload_id, [])
+            }
+            diagnosis_field = extraction.page1.clinical_summary.diagnosis
+            if diagnosis_field.status != "missing":
+                mapped_diagnosis_refs.update(page_refs)
+            if extraction.page1.clinical_summary.investigation.status != "missing":
+                mapped_investigation_refs.update(page_refs)
+            if (
+                extraction.page1.clinical_summary.treatment_given
+                or extraction.page2.treatment_advised
+            ):
+                mapped_medication_refs.update(page_refs)
+            if extraction.page2.advice_on_follow_up.status != "missing":
+                mapped_follow_up_refs.update(page_refs)
+
+        diagnosis_sources = [
+            source for source in text_sources if source[0] not in mapped_diagnosis_refs
+        ]
+        medication_sources = [
+            source for source in text_sources if source[0] not in mapped_medication_refs
+        ]
+        investigation_sources = [
+            source for source in text_sources
+            if source[0] not in mapped_investigation_refs
+        ]
+        follow_up_sources = [
+            source for source in text_sources
+            if source[0] not in mapped_follow_up_refs
+        ]
+
         # If there are audio artifacts without successful transcripts, note missing text
         if audio_upload_ids and not context.transcript_sources:
             warnings.append("No transcribed text available for audio artifacts")
@@ -305,16 +360,25 @@ class MockNormalizationService(NormalizationServiceInterface):
         self._extract_demographics(data, text_sources, evidence_by_ref, warnings)
         self._extract_encounter_dates(data, text_sources, evidence_by_ref, warnings)
         self._extract_allergies(data, text_sources, evidence_by_ref, warnings)
-        self._extract_diagnoses(data, text_sources, evidence_by_ref, warnings)
+        self._extract_diagnoses(data, diagnosis_sources, evidence_by_ref, warnings)
         self._extract_history(data, text_sources, evidence_by_ref, warnings)
         self._extract_symptoms(data, text_sources, evidence_by_ref, warnings)
         self._extract_examination(data, text_sources, evidence_by_ref, warnings)
-        self._extract_investigations(data, text_sources, evidence_by_ref, warnings)
+        self._extract_investigations(
+            data, investigation_sources, evidence_by_ref, warnings
+        )
         self._extract_procedures(data, text_sources, evidence_by_ref, warnings)
-        self._extract_medications(data, text_sources, evidence_by_ref, warnings)
-        self._extract_follow_up(data, text_sources, evidence_by_ref, warnings)
-        self._extract_negation_indicated_conditions(data, text_sources, evidence_by_ref, warnings)
-        self._extract_temporal_indicated_conditions(data, text_sources, evidence_by_ref, warnings)
+        self._extract_medications(data, medication_sources, evidence_by_ref, warnings)
+        self._extract_follow_up(data, follow_up_sources, evidence_by_ref, warnings)
+        self._extract_negation_indicated_conditions(data, diagnosis_sources, evidence_by_ref, warnings)
+        self._extract_temporal_indicated_conditions(data, diagnosis_sources, evidence_by_ref, warnings)
+        source_refs.update(
+            self._extract_mapped_document_fields(
+                data,
+                context.mapped_document_extractions,
+                warnings,
+            )
+        )
 
         # Determine missing and conflicting fields
         self._compute_missing_and_conflicts(data)
@@ -364,6 +428,17 @@ class MockNormalizationService(NormalizationServiceInterface):
             errors=errors,
         )
 
+    @staticmethod
+    def _clinical_text(text: str) -> str:
+        """Exclude clearly labeled non-clinical appendix text from extraction."""
+        marker = re.search(
+            r"(?im)^[ \t]*(?:\d{1,2}[.)]\s*)?"
+            r"(?:test\s+objectives?|disclaimer|medical\s+disclaimer|"
+            r"not\s+medical\s+advice|educational\s+use\s+only)\b.*$",
+            text,
+        )
+        return text[:marker.start()].rstrip() if marker else text
+
     # ------------------------------------------------------------------
     # Private extraction helpers
     # ------------------------------------------------------------------
@@ -391,7 +466,8 @@ class MockNormalizationService(NormalizationServiceInterface):
             # Value already seen from a previous source - add evidence reference
             # for this additional source without duplicating the value
             evidence_ref = self._make_evidence_reference(source_ref, raw_text, evidence_by_ref)
-            target.evidence_references.append(evidence_ref)
+            if evidence_ref not in target.evidence_references:
+                target.evidence_references.append(evidence_ref)
             return
 
         target.values.append(value)
@@ -459,6 +535,250 @@ class MockNormalizationService(NormalizationServiceInterface):
             confidence_metadata=None,
             upload_id=None,
         )
+
+    def _normalized_value_from_mapped_field(
+        self,
+        field: ExtractedField,
+        upload_id: UUID,
+        warnings: list[str],
+        *,
+        allow_uncertain: bool = False,
+    ) -> NormalizedValue | None:
+        if not field.value or field.status != "confirmed" and not (
+            allow_uncertain and field.status == "uncertain"
+        ):
+            if field.status in ("uncertain", "conflicting"):
+                warnings.append(
+                    f"Structured extraction field was {field.status} and was not promoted: "
+                    f"{field.value or 'value unavailable'}."
+                )
+            return None
+
+        source_references: list[SourceReference] = []
+        evidence_references: list[EvidenceReference] = []
+        for item in field.evidence:
+            if not item.source_text.strip():
+                continue
+            source_ref = f"upload:{upload_id}#page:{item.source_page}"
+            method = item.extraction_method.lower()
+            if "ocr" in method or "tesseract" in method:
+                evidence_source = "ocr"
+            elif method in ("anthropic", "provider"):
+                evidence_source = "provider"
+            elif method in ("native", "pypdf", "pymupdf"):
+                evidence_source = "native"
+            else:
+                evidence_source = "unknown"
+            source_references.append(
+                SourceReference(
+                    source_reference=source_ref,
+                    raw_text=item.source_text,
+                )
+            )
+            evidence_references.append(
+                EvidenceReference(
+                    evidence_source=evidence_source,
+                    upload_id=upload_id,
+                    page_number=item.source_page,
+                    source_reference=source_ref,
+                    supporting_text=item.source_text,
+                    extraction_method=item.extraction_method,
+                    confidence_metadata={"confidence": item.confidence},
+                )
+            )
+
+        if not evidence_references:
+            warnings.append(
+                f"Structured extraction value '{field.value}' has no supporting evidence and was omitted."
+            )
+            return None
+
+        return NormalizedValue(
+            status="present",
+            values=[field.value],
+            selected_value=field.value,
+            source_references=source_references,
+            evidence_references=evidence_references,
+            confidence=min(item.confidence for item in field.evidence),
+            negation="uncertain" if field.status == "uncertain" else "affirmed",
+        )
+
+    @staticmethod
+    def _merge_mapped_value(target: NormalizedValue, mapped: NormalizedValue) -> None:
+        if target.status == "unknown":
+            target.status = mapped.status
+            target.values = list(mapped.values)
+            target.selected_value = mapped.selected_value
+            target.source_references = list(mapped.source_references)
+            target.evidence_references = list(mapped.evidence_references)
+            target.confidence = mapped.confidence
+            target.negation = mapped.negation
+            target.temporality = mapped.temporality
+            return
+
+        target.source_references.extend(
+            reference for reference in mapped.source_references
+            if reference not in target.source_references
+        )
+        target.evidence_references.extend(
+            reference for reference in mapped.evidence_references
+            if reference not in target.evidence_references
+        )
+        values = list(dict.fromkeys([*target.values, *mapped.values]))
+        if len(values) > 1:
+            target.status = "conflicting"
+            target.values = values
+            target.selected_value = None
+            target.confidence = None
+            target.negation = "unknown"
+        elif target.negation == "unknown":
+            target.negation = mapped.negation
+
+    def _extract_mapped_document_fields(
+        self,
+        data: NormalizedClinicalData,
+        extractions: dict[UUID, DischargeSummaryExtraction],
+        warnings: list[str],
+    ) -> set[str]:
+        source_refs: set[str] = set()
+
+        def merge(target: NormalizedValue, field: ExtractedField, upload_id: UUID) -> None:
+            mapped = self._normalized_value_from_mapped_field(
+                field, upload_id, warnings
+            )
+            if mapped is None:
+                return
+            self._merge_mapped_value(target, mapped)
+            source_refs.update(
+                reference.source_reference
+                for reference in mapped.source_references
+            )
+
+        for upload_id, extraction in extractions.items():
+            patient = extraction.page1.patient_details
+            merge(data.patient_demographics.name, patient.patient_name, upload_id)
+            merge(data.patient_demographics.medical_record_number, patient.uhid, upload_id)
+            gender_field = patient.gender
+            if gender_field.value:
+                gender_field = gender_field.model_copy(
+                    update={"value": gender_field.value.casefold()}
+                )
+            merge(data.patient_demographics.gender, gender_field, upload_id)
+            merge(data.encounter_dates.admission_date, patient.admission_date, upload_id)
+            merge(data.encounter_dates.discharge_date, patient.discharge_date, upload_id)
+
+            diagnosis_field = extraction.page1.clinical_summary.diagnosis
+            diagnosis_name = self._normalized_value_from_mapped_field(
+                diagnosis_field,
+                upload_id,
+                warnings,
+                allow_uncertain=True,
+            )
+            if diagnosis_name is not None:
+                data.diagnoses.append(
+                    Diagnosis(name=diagnosis_name, status="present")
+                )
+                source_refs.update(
+                    reference.source_reference
+                    for reference in diagnosis_name.source_references
+                )
+
+            investigation_field = extraction.page1.clinical_summary.investigation
+            investigation_name = self._normalized_value_from_mapped_field(
+                investigation_field, upload_id, warnings
+            )
+            if investigation_name is not None:
+                data.investigations.append(
+                    Investigation(name=investigation_name, status="present")
+                )
+                source_refs.update(
+                    reference.source_reference
+                    for reference in investigation_name.source_references
+                )
+
+            follow_up_field = extraction.page2.advice_on_follow_up
+            follow_up_text = self._normalized_value_from_mapped_field(
+                follow_up_field, upload_id, warnings
+            )
+            follow_up_date = self._normalized_value_from_mapped_field(
+                extraction.page2.follow_up_date, upload_id, warnings
+            )
+            if follow_up_text is not None or follow_up_date is not None:
+                instruction = FollowUpInstruction()
+                if follow_up_text is not None:
+                    instruction.text = follow_up_text
+                    source_refs.update(
+                        reference.source_reference
+                        for reference in follow_up_text.source_references
+                    )
+                if follow_up_date is not None:
+                    instruction.due_date = follow_up_date
+                    source_refs.update(
+                        reference.source_reference
+                        for reference in follow_up_date.source_references
+                    )
+                data.follow_up.append(instruction)
+
+            for row in extraction.page2.treatment_advised:
+                medication = self._medication_from_mapped_row(row, upload_id, warnings)
+                if medication is None:
+                    continue
+                data.medications.append(medication)
+                for normalized_field in (
+                    medication.name,
+                    medication.dosage,
+                    medication.route,
+                    medication.frequency,
+                ):
+                    source_refs.update(
+                        reference.source_reference
+                        for reference in normalized_field.source_references
+                    )
+
+        return source_refs
+
+    def _medication_from_mapped_row(
+        self,
+        row: MedicationRow,
+        upload_id: UUID,
+        warnings: list[str],
+    ) -> Medication | None:
+        name = self._normalized_value_from_mapped_field(
+            row.medicine, upload_id, warnings
+        )
+        if name is None:
+            return None
+
+        medication = Medication(name=name, status="present")
+        dose_match = re.search(
+            r"\b\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|units?|%)\b",
+            row.medicine.value or "",
+            re.IGNORECASE,
+        )
+        if dose_match:
+            dosage_field = row.medicine.model_copy(
+                update={"value": dose_match.group(0)}
+            )
+            medication.dosage = self._normalized_value_from_mapped_field(
+                dosage_field, upload_id, warnings
+            ) or NormalizedValue(status="unknown")
+
+        medication.route = self._normalized_value_from_mapped_field(
+            row.route, upload_id, warnings
+        ) or NormalizedValue(status="unknown")
+
+        instructions = row.instructions
+        if instructions.value and re.search(
+            r"\b(?:once|twice|thrice|daily|every\s+\d+\s*(?:hours?|days?)|"
+            r"q\d+h|as needed|prn)\b",
+            instructions.value,
+            re.IGNORECASE,
+        ):
+            medication.frequency = self._normalized_value_from_mapped_field(
+                instructions, upload_id, warnings
+            ) or NormalizedValue(status="unknown")
+
+        return medication
 
     # ------------------------------------------------------------------
     # Negation and temporality detection helpers
@@ -554,40 +874,27 @@ class MockNormalizationService(NormalizationServiceInterface):
             # DOB
             m = self._PATTERNS["dob"].search(text)
             if m:
-                self._add_value(demo.date_of_birth, m.group(1), source_ref, text, evidence_by_ref)
+                self._add_value(
+                    demo.date_of_birth, m.group(1), source_ref, m.group(0), evidence_by_ref
+                )
 
             # MRN
             m = self._PATTERNS["mrn"].search(text)
             if m:
-                self._add_value(demo.medical_record_number, m.group(1), source_ref, text, evidence_by_ref)
+                self._add_value(
+                    demo.medical_record_number, m.group(1), source_ref, m.group(0), evidence_by_ref
+                )
 
             # Gender
-            if self._PATTERNS["gender_male"].search(text):
-                self._add_value(demo.gender, "male", source_ref, text, evidence_by_ref)
-            elif self._PATTERNS["gender_female"].search(text):
-                self._add_value(demo.gender, "female", source_ref, text, evidence_by_ref)
-
-    # ------------------------------------------------------------------
-    # Extraction methods
-    # ------------------------------------------------------------------
-        demo = data.patient_demographics
-
-        for source_ref, text in sources:
-            # DOB
-            m = self._PATTERNS["dob"].search(text)
+            m = self._PATTERNS["gender_male"].search(text)
             if m:
-                self._add_value(demo.date_of_birth, m.group(1), source_ref, text, evidence_by_ref)
-
-            # MRN
-            m = self._PATTERNS["mrn"].search(text)
-            if m:
-                self._add_value(demo.medical_record_number, m.group(1), source_ref, text, evidence_by_ref)
-
-            # Gender
-            if self._PATTERNS["gender_male"].search(text):
-                self._add_value(demo.gender, "male", source_ref, text, evidence_by_ref)
-            elif self._PATTERNS["gender_female"].search(text):
-                self._add_value(demo.gender, "female", source_ref, text, evidence_by_ref)
+                self._add_value(demo.gender, "male", source_ref, m.group(0), evidence_by_ref)
+            else:
+                m = self._PATTERNS["gender_female"].search(text)
+                if m:
+                    self._add_value(
+                        demo.gender, "female", source_ref, m.group(0), evidence_by_ref
+                    )
 
     def _extract_encounter_dates(
         self, data: NormalizedClinicalData, sources: list[tuple[str, str]],
@@ -598,11 +905,15 @@ class MockNormalizationService(NormalizationServiceInterface):
         for source_ref, text in sources:
             m = self._PATTERNS["admission_date"].search(text)
             if m:
-                self._add_value(dates.admission_date, m.group(1), source_ref, text, evidence_by_ref)
+                self._add_value(
+                    dates.admission_date, m.group(1), source_ref, m.group(0), evidence_by_ref
+                )
 
             m = self._PATTERNS["discharge_date"].search(text)
             if m:
-                self._add_value(dates.discharge_date, m.group(1), source_ref, text, evidence_by_ref)
+                self._add_value(
+                    dates.discharge_date, m.group(1), source_ref, m.group(0), evidence_by_ref
+                )
 
     def _split_conditions(self, text: str) -> list[str]:
         """Split a captured condition string into individual conditions.
@@ -628,8 +939,22 @@ class MockNormalizationService(NormalizationServiceInterface):
             for m in self._PATTERNS["diagnosis"].finditer(text):
                 negation = self._detect_negation(text, m)
                 temporality = self._detect_temporality(text, m)
-                ev_ref = self._make_evidence_reference(source_ref, text, evidence_by_ref)
-                captured = m.group(1).strip()
+                if re.search(
+                    r"\bprovisional\s+diagnosis\b",
+                    text[max(0, m.start() - 32):m.end()],
+                    re.IGNORECASE,
+                ):
+                    negation = "uncertain"
+                supporting_text = m.group(0)
+                ev_ref = self._make_evidence_reference(
+                    source_ref, supporting_text, evidence_by_ref
+                )
+                captured = re.sub(
+                    r"^(?:of|is|was)\s+",
+                    "",
+                    m.group(1).strip(),
+                    flags=re.IGNORECASE,
+                )
                 for condition in self._split_conditions(captured):
                     dx = Diagnosis(
                         name=NormalizedValue(
@@ -637,7 +962,10 @@ class MockNormalizationService(NormalizationServiceInterface):
                             values=[condition],
                             selected_value=condition,
                             source_references=[
-                                SourceReference(source_reference=source_ref, raw_text=text[:200])
+                                SourceReference(
+                                    source_reference=source_ref,
+                                    raw_text=supporting_text,
+                                )
                             ],
                             evidence_references=[ev_ref],
                             negation=negation,
@@ -651,30 +979,111 @@ class MockNormalizationService(NormalizationServiceInterface):
         self, data: NormalizedClinicalData, sources: list[tuple[str, str]],
         evidence_by_ref: dict[str, EvidenceSourceInfo] | None, warnings: list[str]
     ) -> None:
+        relevant_history_pattern = re.compile(
+            r"^\s*(?:\d{1,2}[.)]\s*)?relevant\s+history\s*:?\s*$"
+            r"\n(?P<body>.*?)(?=^\s*\d{1,2}[.)]\s+|\Z)",
+            re.IGNORECASE | re.MULTILINE | re.DOTALL,
+        )
+        history_patterns = (
+            (r"\b(past\s+medical\s+history)\s*:?\s*([^.;\n]+)", "past medical history"),
+            (r"\b(family\s+history)\s*:?\s*([^.;\n]+)", "family history"),
+            (r"\b(social\s+history)\s*:?\s*([^.;\n]+)", "social history"),
+            (r"\b(pmh)\s*:?\s*([^.;\n]+)", "pmh"),
+            (r"\bhistory\s+of\s+([^.;\n]+)", "history"),
+        )
         for source_ref, text in sources:
-            # Simple heuristic: look for history-related keywords
-            for keyword in ["history", "past medical", "pmh", "family history"]:
-                if keyword.lower() in text.lower():
-                    ev_ref = self._make_evidence_reference(source_ref, text, evidence_by_ref)
-                    # Detect negation using the keyword position as the match anchor.
-                    kw_match = re.search(re.escape(keyword), text, re.IGNORECASE)
-                    negation = self._detect_negation(text, kw_match) if kw_match else "unknown"
-                    entry = HistoryEntry(
-                        category=keyword,
+            section = relevant_history_pattern.search(text)
+            if section:
+                history_count_before = len(data.history)
+                sentences = re.split(
+                    r"(?<=[.!?])\s+",
+                    section.group("body").strip(),
+                )
+                for sentence in sentences:
+                    sentence = sentence.strip(" \t\r\n.;")
+                    if not sentence or re.search(
+                        r"\ballerg(?:y|ies)\b|"
+                        r"\b(?:this|these)\s+(?:is|are)\s+"
+                        r"(?:an?\s+)?(?:invented|fictional)\b|"
+                        r"\bnot\s+a\s+statement\s+about\s+any\s+real\s+person\b",
+                        sentence,
+                        re.IGNORECASE,
+                    ):
+                        continue
+                    supporting_text = sentence
+                    ev_ref = self._make_evidence_reference(
+                        source_ref, supporting_text, evidence_by_ref
+                    )
+                    negation = (
+                        "negated"
+                        if re.match(
+                            r"\s*(?:no|denies?|without)\b",
+                            sentence,
+                            re.IGNORECASE,
+                        )
+                        else "affirmed"
+                    )
+                    value_status = "absent" if negation == "negated" else "present"
+                    data.history.append(
+                        HistoryEntry(
+                            category="relevant history",
+                            text=NormalizedValue(
+                                status=value_status,
+                                values=[sentence],
+                                selected_value=sentence,
+                                source_references=[
+                                    SourceReference(
+                                        source_reference=source_ref,
+                                        raw_text=supporting_text,
+                                    )
+                                ],
+                                evidence_references=[ev_ref],
+                                negation=negation,
+                                temporality="historical",
+                            ),
+                        )
+                    )
+                if len(data.history) > history_count_before:
+                    continue
+
+            for pattern, category in history_patterns:
+                match = re.search(pattern, text, re.IGNORECASE)
+                if match is None:
+                    continue
+                history_text = match.group(match.lastindex or 0).strip()
+                history_text = re.split(
+                    r",\s*(?:but|however|currently|now)\b",
+                    history_text,
+                    maxsplit=1,
+                    flags=re.IGNORECASE,
+                )[0].strip()
+                if not history_text:
+                    continue
+                supporting_text = match.group(0)
+                ev_ref = self._make_evidence_reference(
+                    source_ref, supporting_text, evidence_by_ref
+                )
+                negation = self._detect_negation(text, match)
+                data.history.append(
+                    HistoryEntry(
+                        category=category,
                         text=NormalizedValue(
                             status="present",
-                            values=[text[:200]],
-                            selected_value=text[:200],
+                            values=[history_text],
+                            selected_value=history_text,
                             source_references=[
-                                SourceReference(source_reference=source_ref, raw_text=text[:200])
+                                SourceReference(
+                                    source_reference=source_ref,
+                                    raw_text=supporting_text,
+                                )
                             ],
                             evidence_references=[ev_ref],
                             negation=negation,
                             temporality="historical",
                         ),
                     )
-                    data.history.append(entry)
-                    break
+                )
+                break
 
     def _extract_symptoms(
         self, data: NormalizedClinicalData, sources: list[tuple[str, str]],
@@ -685,14 +1094,20 @@ class MockNormalizationService(NormalizationServiceInterface):
             if m:
                 negation = self._detect_negation(text, m)
                 temporality = self._detect_temporality(text, m)
-                ev_ref = self._make_evidence_reference(source_ref, text, evidence_by_ref)
+                supporting_text = m.group(0)
+                ev_ref = self._make_evidence_reference(
+                    source_ref, supporting_text, evidence_by_ref
+                )
                 sym = Symptom(
                     name=NormalizedValue(
                         status="present",
                         values=[m.group(1).strip()],
                         selected_value=m.group(1).strip(),
                         source_references=[
-                            SourceReference(source_reference=source_ref, raw_text=text[:200])
+                            SourceReference(
+                                source_reference=source_ref,
+                                raw_text=supporting_text,
+                            )
                         ],
                         evidence_references=[ev_ref],
                         negation=negation,
@@ -705,75 +1120,213 @@ class MockNormalizationService(NormalizationServiceInterface):
         self, data: NormalizedClinicalData, sources: list[tuple[str, str]],
         evidence_by_ref: dict[str, EvidenceSourceInfo] | None, warnings: list[str]
     ) -> None:
+        systems = {
+            "cardiovascular": ("cardiovascular",),
+            "respiratory": ("respiratory", "chest"),
+            "abdominal": ("abdominal",),
+            "neurological": ("neurological",),
+        }
         for source_ref, text in sources:
-            for system in ["cardiovascular", "respiratory", "abdominal", "neurological"]:
-                m = re.search(system, text, re.IGNORECASE)
-                if m:
-                    negation = self._detect_negation(text, m)
-                    temporality = self._detect_temporality(text, m)
-                    ev_ref = self._make_evidence_reference(source_ref, text, evidence_by_ref)
-                    finding = ExaminationFinding(
-                        system=system,
-                        finding=NormalizedValue(
-                            status="present",
-                            values=[text[:200]],
-                            selected_value=text[:200],
-                            source_references=[
-                                SourceReference(source_reference=source_ref, raw_text=text[:200])
-                            ],
-                            evidence_references=[ev_ref],
-                            negation=negation,
-                            temporality=temporality,
-                        ),
-                        status="present",
+            for system, aliases in systems.items():
+                supporting_text = ""
+                match = None
+                for candidate in re.finditer(
+                    r"\b(?:" + "|".join(aliases) + r")\b",
+                    text,
+                    re.IGNORECASE,
+                ):
+                    sentence_start = max(
+                        text.rfind(delimiter, 0, candidate.start()) + 1
+                        for delimiter in ".!?;\n"
                     )
-                    data.examination_findings.append(finding)
+                    sentence_ends = [
+                        index for delimiter in ".!?;\n"
+                        if (index := text.find(delimiter, candidate.end())) >= 0
+                    ]
+                    sentence_end = min(sentence_ends) if sentence_ends else len(text)
+                    candidate_text = text[sentence_start:sentence_end].strip()
+                    if re.search(
+                        r"\b(?:exam(?:ination)?|shows?|reveals?|normal|abnormal|"
+                        r"clear|tender|wheeze|rales|murmur|soft|distended)\b",
+                        candidate_text,
+                        re.IGNORECASE,
+                    ):
+                        match = candidate
+                        supporting_text = candidate_text
+                        break
+                if match is None:
+                    continue
+                negation = self._detect_negation(text, match)
+                temporality = self._detect_temporality(text, match)
+                ev_ref = self._make_evidence_reference(
+                    source_ref, supporting_text, evidence_by_ref
+                )
+                finding = ExaminationFinding(
+                    system=system,
+                    finding=NormalizedValue(
+                        status="present",
+                        values=[supporting_text],
+                        selected_value=supporting_text,
+                        source_references=[
+                            SourceReference(
+                                source_reference=source_ref,
+                                raw_text=supporting_text,
+                            )
+                        ],
+                        evidence_references=[ev_ref],
+                        negation=negation,
+                        temporality=temporality,
+                    ),
+                    status="present",
+                )
+                data.examination_findings.append(finding)
 
     def _extract_investigations(
         self, data: NormalizedClinicalData, sources: list[tuple[str, str]],
         evidence_by_ref: dict[str, EvidenceSourceInfo] | None, warnings: list[str]
     ) -> None:
-        for source_ref, text in sources:
-            for keyword in ["lab", "blood", "x-ray", "ct scan", "mri", "ultrasound"]:
-                m = re.search(keyword, text, re.IGNORECASE)
-                if m:
-                    ev_ref = self._make_evidence_reference(source_ref, text, evidence_by_ref)
-                    negation = self._detect_negation(text, m)
-                    temporality = self._detect_temporality(text, m)
-                    inv = Investigation(
-                        name=NormalizedValue(
-                            status="present",
-                            values=[keyword],
-                            selected_value=keyword,
-                            source_references=[
-                                SourceReference(source_reference=source_ref, raw_text=text[:200])
-                            ],
-                            evidence_references=[ev_ref],
-                            negation=negation,
-                            temporality=temporality,
-                        ),
-                        status="present",
+        section_pattern = re.compile(
+            r"^\s*(?:\d{1,2}[.)]\s*)?investigations?\s*:?\s*$"
+            r"\n(?P<body>.*?)(?=^\s*\d{1,2}[.)]\s+|\Z)",
+            re.IGNORECASE | re.MULTILINE | re.DOTALL,
+        )
+        lab_result_pattern = re.compile(
+            r"(?P<name>[A-Za-z][A-Za-z /-]*?)\s+"
+            r"(?P<result>\d[\d,]*(?:\.\d+)?)\s*"
+            r"(?P<unit>[A-Za-zµ°]+(?:/[A-Za-zµ]+)?|/[A-Za-zµ]+|%)\s*$"
+        )
+        imaging_result_pattern = re.compile(
+            r"(?P<name>(?:chest\s+)?(?:x-ray|ct\s+scan|mri|ultrasound))"
+            r"\s+(?:report\s*)?:\s*(?P<result>.+)",
+            re.IGNORECASE | re.DOTALL,
+        )
+
+        def normalized_value(
+            value: str, source_ref: str, supporting_text: str
+        ) -> NormalizedValue:
+            return NormalizedValue(
+                status="present",
+                values=[value],
+                selected_value=value,
+                source_references=[
+                    SourceReference(
+                        source_reference=source_ref,
+                        raw_text=supporting_text,
                     )
-                    data.investigations.append(inv)
+                ],
+                evidence_references=[
+                    self._make_evidence_reference(
+                        source_ref, supporting_text, evidence_by_ref
+                    )
+                ],
+            )
+
+        for source_ref, text in sources:
+            section = section_pattern.search(text)
+            if section:
+                body = section.group("body")
+                segments = re.split(r";|\.\s+(?=[A-Za-z])", body)
+                for raw_segment in segments:
+                    segment = raw_segment.strip(" \t\r\n.;")
+                    if not segment:
+                        continue
+                    imaging_match = imaging_result_pattern.fullmatch(segment)
+                    lab_match = lab_result_pattern.fullmatch(segment)
+                    if imaging_match:
+                        name = re.sub(
+                            r"\s+", " ", imaging_match.group("name").strip()
+                        )
+                        result = re.sub(
+                            r"\s+", " ", imaging_match.group("result")
+                        ).strip()
+                        data.investigations.append(
+                            Investigation(
+                                name=normalized_value(name, source_ref, segment),
+                                result=normalized_value(result, source_ref, segment),
+                                status="present",
+                            )
+                        )
+                    elif lab_match:
+                        data.investigations.append(
+                            Investigation(
+                                name=normalized_value(
+                                    lab_match.group("name").strip(),
+                                    source_ref,
+                                    segment,
+                                ),
+                                result=normalized_value(
+                                    lab_match.group("result"),
+                                    source_ref,
+                                    segment,
+                                ),
+                                unit=normalized_value(
+                                    lab_match.group("unit"),
+                                    source_ref,
+                                    segment,
+                                ),
+                                status="present",
+                            )
+                        )
+                continue
+
+            for name, pattern in (
+                ("blood test", r"\bblood\s+tests?\b"),
+                ("lab test", r"\blaboratory\s+tests?\b|\blab\s+tests?\b"),
+                ("x-ray", r"\bx-ray\b"),
+                ("ct scan", r"\bct\s+scan\b"),
+                ("mri", r"\bmri\b"),
+                ("ultrasound", r"\bultrasound\b"),
+            ):
+                match = re.search(pattern, text, re.IGNORECASE)
+                if match:
+                    supporting_text = match.group(0)
+                    data.investigations.append(
+                        Investigation(
+                            name=normalized_value(
+                                name, source_ref, supporting_text
+                            ),
+                            status="present",
+                        )
+                    )
 
     def _extract_procedures(
         self, data: NormalizedClinicalData, sources: list[tuple[str, str]],
         evidence_by_ref: dict[str, EvidenceSourceInfo] | None, warnings: list[str]
     ) -> None:
+        procedure_patterns = (
+            r"\b(?:underwent|received|performed|had|scheduled\s+for|planned\s+for)"
+            r"\s+(?:a\s+)?(?P<name>surgery|procedure|operation|biopsy)\b"
+            r"[^.!?;\n]*",
+            r"\b(?P<name>surgery|procedure|operation|biopsy)\s*:\s*[^.!?;\n]+",
+        )
         for source_ref, text in sources:
-            for keyword in ["surgery", "procedure", "operation", "biopsy"]:
-                m = re.search(keyword, text, re.IGNORECASE)
-                if m:
-                    ev_ref = self._make_evidence_reference(source_ref, text, evidence_by_ref)
-                    negation = self._detect_negation(text, m)
-                    temporality = self._detect_temporality(text, m)
-                    proc = Procedure(
+            m = next(
+                (
+                    match
+                    for pattern in procedure_patterns
+                    if (match := re.search(pattern, text, re.IGNORECASE))
+                ),
+                None,
+            )
+            if m:
+                supporting_text = m.group(0).strip()
+                ev_ref = self._make_evidence_reference(
+                    source_ref, supporting_text, evidence_by_ref
+                )
+                name = m.group("name").lower()
+                negation = self._detect_negation(text, m)
+                temporality = self._detect_temporality(text, m)
+                data.procedures.append(
+                    Procedure(
                         name=NormalizedValue(
                             status="present",
-                            values=[keyword],
-                            selected_value=keyword,
+                            values=[name],
+                            selected_value=name,
                             source_references=[
-                                SourceReference(source_reference=source_ref, raw_text=text[:200])
+                                SourceReference(
+                                    source_reference=source_ref,
+                                    raw_text=supporting_text,
+                                )
                             ],
                             evidence_references=[ev_ref],
                             negation=negation,
@@ -781,37 +1334,7 @@ class MockNormalizationService(NormalizationServiceInterface):
                         ),
                         status="present",
                     )
-                    data.procedures.append(proc)
-
-    def _extract_allergies(
-        self, data: NormalizedClinicalData, sources: list[tuple[str, str]],
-        evidence_by_ref: dict[str, EvidenceSourceInfo] | None, warnings: list[str]
-    ) -> None:
-        for source_ref, text in sources:
-            for m in self._PATTERNS["allergy"].finditer(text):
-                if m:
-                    # Allergy name is in group 1, 2, 3, or 4 depending on pattern matched
-                    allergy_name = m.group(1) or m.group(2) or m.group(3) or m.group(4)
-                    if not allergy_name:
-                        continue
-                    ev_ref = self._make_evidence_reference(source_ref, text, evidence_by_ref)
-                    negation = self._detect_negation(text, m)
-                    temporality = self._detect_temporality(text, m)
-                    allergy = Allergy(
-                        allergen=NormalizedValue(
-                            status="present",
-                            values=[allergy_name.strip()],
-                            selected_value=allergy_name.strip(),
-                            source_references=[
-                                SourceReference(source_reference=source_ref, raw_text=text[:200])
-                            ],
-                            evidence_references=[ev_ref],
-                            negation=negation,
-                            temporality=temporality,
-                        ),
-                        status="present",
-                    )
-                    data.allergies.append(allergy)
+                )
 
     def _extract_follow_up(
         self, data: NormalizedClinicalData, sources: list[tuple[str, str]],
@@ -819,17 +1342,38 @@ class MockNormalizationService(NormalizationServiceInterface):
     ) -> None:
         for source_ref, text in sources:
             m = self._PATTERNS["follow_up"].search(text)
+            instruction: str | None = m.group(1).strip() if m else None
+            if m is None:
+                m = re.search(
+                    r"(?im)^\s*(?:\d{1,2}[.)]\s*)?follow[\s-]?up"
+                    r"(?:\s+plan)?\s*$\n\s*"
+                    r"(?P<instruction>(?:review|return|contact|attend)\b[^\n]+)",
+                    text,
+                )
+                if m is not None:
+                    instruction = re.split(
+                        r"\breturn precautions\b",
+                        m.group("instruction"),
+                        maxsplit=1,
+                        flags=re.IGNORECASE,
+                    )[0].strip()
             if m:
-                ev_ref = self._make_evidence_reference(source_ref, text, evidence_by_ref)
+                supporting_text = m.group(0)
+                ev_ref = self._make_evidence_reference(
+                    source_ref, supporting_text, evidence_by_ref
+                )
                 negation = self._detect_negation(text, m)
                 temporality = self._detect_temporality(text, m)
                 fu = FollowUpInstruction(
                     text=NormalizedValue(
                         status="present",
-                        values=[m.group(1).strip()],
-                        selected_value=m.group(1).strip(),
+                        values=[instruction] if instruction else [],
+                        selected_value=instruction,
                         source_references=[
-                            SourceReference(source_reference=source_ref, raw_text=text[:200])
+                            SourceReference(
+                                source_reference=source_ref,
+                                raw_text=supporting_text,
+                            )
                         ],
                         evidence_references=[ev_ref],
                         negation=negation,
@@ -849,7 +1393,16 @@ class MockNormalizationService(NormalizationServiceInterface):
                     allergy_name = m.group(1) or m.group(2) or m.group(3) or m.group(4)
                     if not allergy_name:
                         continue
-                    ev_ref = self._make_evidence_reference(source_ref, text, evidence_by_ref)
+                    if re.search(
+                        r"\bno\s+known\b|\b(?:none|nil)\b",
+                        m.group(0),
+                        re.IGNORECASE,
+                    ):
+                        continue
+                    supporting_text = m.group(0)
+                    ev_ref = self._make_evidence_reference(
+                        source_ref, supporting_text, evidence_by_ref
+                    )
                     negation = self._detect_negation(text, m)
                     temporality = self._detect_temporality(text, m)
                     allergy = Allergy(
@@ -858,7 +1411,10 @@ class MockNormalizationService(NormalizationServiceInterface):
                             values=[allergy_name.strip()],
                             selected_value=allergy_name.strip(),
                             source_references=[
-                                SourceReference(source_reference=source_ref, raw_text=text[:200])
+                                SourceReference(
+                                    source_reference=source_ref,
+                                    raw_text=supporting_text,
+                                )
                             ],
                             evidence_references=[ev_ref],
                             negation=negation,
@@ -874,7 +1430,10 @@ class MockNormalizationService(NormalizationServiceInterface):
     ) -> None:
         for source_ref, text in sources:
             for m in self._PATTERNS["medication"].finditer(text):
-                ev_ref = self._make_evidence_reference(source_ref, text, evidence_by_ref)
+                supporting_text = m.group(0)
+                ev_ref = self._make_evidence_reference(
+                    source_ref, supporting_text, evidence_by_ref
+                )
                 negation = self._detect_negation(text, m)
                 temporality = self._detect_temporality(text, m)
                 med = Medication(
@@ -883,7 +1442,10 @@ class MockNormalizationService(NormalizationServiceInterface):
                         values=[m.group(1).strip()],
                         selected_value=m.group(1).strip(),
                         source_references=[
-                            SourceReference(source_reference=source_ref, raw_text=text[:200])
+                            SourceReference(
+                                source_reference=source_ref,
+                                raw_text=supporting_text,
+                            )
                         ],
                         evidence_references=[ev_ref],
                         negation=negation,
@@ -933,14 +1495,19 @@ class MockNormalizationService(NormalizationServiceInterface):
                     if pattern.search(match_text):
                         temporality = temp_status
                         break
-                ev_ref = self._make_evidence_reference(source_ref, text, evidence_by_ref)
+                ev_ref = self._make_evidence_reference(
+                    source_ref, match_text, evidence_by_ref
+                )
                 dx = Diagnosis(
                     name=NormalizedValue(
                         status="present",
                         values=[condition],
                         selected_value=condition,
                         source_references=[
-                            SourceReference(source_reference=source_ref, raw_text=text[:200])
+                            SourceReference(
+                                source_reference=source_ref,
+                                raw_text=match_text,
+                            )
                         ],
                         evidence_references=[ev_ref],
                         negation=negation,
@@ -991,14 +1558,20 @@ class MockNormalizationService(NormalizationServiceInterface):
                 )
                 if already:
                     continue
-                ev_ref = self._make_evidence_reference(source_ref, text, evidence_by_ref)
+                supporting_text = text[full_start:full_end]
+                ev_ref = self._make_evidence_reference(
+                    source_ref, supporting_text, evidence_by_ref
+                )
                 dx = Diagnosis(
                     name=NormalizedValue(
                         status="present",
                         values=[condition],
                         selected_value=condition,
                         source_references=[
-                            SourceReference(source_reference=source_ref, raw_text=text[:200])
+                            SourceReference(
+                                source_reference=source_ref,
+                                raw_text=supporting_text,
+                            )
                         ],
                         evidence_references=[ev_ref],
                         negation="affirmed",
