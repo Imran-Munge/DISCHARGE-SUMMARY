@@ -747,6 +747,7 @@ class PipelineOrchestrator:
         # Step 6: Generate structured draft
         # ------------------------------------------------------------------
         generation_run = None
+        generation_is_nonempty = False
         try:
             generation_result = self.generation_service.generate(normalization_result)
             generated_sections = generation_result.draft.sections
@@ -786,8 +787,9 @@ class PipelineOrchestrator:
             result.stage_statuses["generate_provider"] = "error"
             result.stage_statuses["generate"] = "error"
             result.errors.append(f"Draft generation failed: {exc}")
-            result.status = "error"
-            return result
+            if not document_extraction_failed:
+                result.status = "error"
+                return result
 
         # ------------------------------------------------------------------
         # Step 7: Validate draft
@@ -832,10 +834,12 @@ class PipelineOrchestrator:
 
         if not generation_is_nonempty:
             result.stage_statuses["persist_draft"] = "blocked"
-            if execution_id is not None:
-                result.status = "error"
-                result.errors.append("Generation produced no clinical sections; no reviewable draft was created.")
-                return result
+            if not document_extraction_failed:
+                if execution_id is not None:
+                    result.status = "error"
+                    result.errors.append("Generation produced no clinical sections; no reviewable draft was created.")
+                    return result
+            # If document extraction failed, continue; final status will be "partial"
 
         try:
             if not generation_is_nonempty:
