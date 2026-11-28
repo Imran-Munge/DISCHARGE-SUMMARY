@@ -243,6 +243,7 @@ function CreateSummaryPageInner() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [normalizedStatus, setNormalizedStatus] = useState("empty");
   const [hasClinicalData, setHasClinicalData] = useState(false);
+  const [normalizationAvailable, setNormalizationAvailable] = useState(false);
   const [sourceReferences, setSourceReferences] = useState<string[]>([]);
   const [checkpointWarnings, setCheckpointWarnings] = useState<string[]>([]);
   const [checkpointErrors, setCheckpointErrors] = useState<string[]>([]);
@@ -266,6 +267,7 @@ function CreateSummaryPageInner() {
           if (!cancelled) {
             setNormalizedStatus(data.normalized_status || "empty");
             setHasClinicalData(data.has_clinical_data || false);
+            setNormalizationAvailable(data.normalization_available || false);
             setSourceReferences(data.source_references || []);
             setCheckpointWarnings(data.warnings || []);
             setCheckpointErrors(data.errors || []);
@@ -275,6 +277,7 @@ function CreateSummaryPageInner() {
             setCheckpointErrors(["Unable to load checkpoint data"]);
             setNormalizedStatus("empty");
             setHasClinicalData(false);
+            setNormalizationAvailable(false);
           }
         }
       })();
@@ -953,6 +956,7 @@ async function saveDraft() {
     const data = await response.json();
     setNormalizedStatus(data.normalized_status || "partial");
     setHasClinicalData(data.has_clinical_data || false);
+    setNormalizationAvailable(data.normalization_available || false);
     setSourceReferences(data.source_references || []);
     setCheckpointWarnings(data.warnings || []);
     setCheckpointErrors(data.errors || []);
@@ -963,6 +967,7 @@ async function saveDraft() {
     setNotice(error instanceof Error ? error.message : "Draft could not be saved.");
     setNormalizedStatus("empty");
     setHasClinicalData(false);
+    setNormalizationAvailable(false);
     setSourceReferences([]);
     setCheckpointWarnings([]);
     setCheckpointErrors([]);
@@ -994,6 +999,7 @@ async function continueGenerating() {
     const data = await response.json();
     setNormalizedStatus(data.normalized_status || "partial");
     setHasClinicalData(data.has_clinical_data || false);
+    setNormalizationAvailable(data.normalization_available || false);
     setSourceReferences(data.source_references || []);
     setCheckpointWarnings(data.warnings || []);
     setCheckpointErrors(data.errors || []);
@@ -1408,13 +1414,25 @@ return (
                       {aiResponse.draft.requires_clinician_review && <small>AI-generated content is a draft only. Verify every clinical fact, medication and instruction against the source record.</small>}
                     </section>
                   )}
+                  {Boolean(aiResponse?.validation_issues?.length) && (
+                    <div className="intake-feedback intake-feedback-warning" role="status">
+                      <strong>Clinical attention flags:</strong> These findings remain visible for doctor review and do not block draft generation.
+                      <ul style={{ marginTop: 8, marginBottom: 0, paddingLeft: 20 }}>
+                        {aiResponse!.validation_issues.map((issue, idx) => (
+                          <li key={`${issue.field}-${idx}`}>
+                            <strong>[{issue.severity.toUpperCase()}] {issue.field}:</strong> {issue.description}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   {Boolean(aiResponse?.warnings?.length) && <div className="intake-feedback">{aiResponse?.warnings?.join(" ")}</div>}
                   {Boolean(aiResponse?.errors?.length) && <div className="intake-feedback intake-feedback-error">{aiResponse?.errors?.join(" ")}</div>}
                   <div className="create-actions">
                     <button className="secondary-button" type="button" onClick={() => void saveDraft()} disabled={busy}>
                       Save as Draft
                     </button>
-                    {normalizedStatus !== "empty" && hasClinicalData && (
+                    {normalizationAvailable && normalizedStatus !== "error" && (
                       <button className="secondary-button" type="button" onClick={() => void continueGenerating()} disabled={isGenerating}>
                         Continue Generating
                       </button>
