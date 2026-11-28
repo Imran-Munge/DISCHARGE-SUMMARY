@@ -39,6 +39,11 @@ from app.services.ai.pipeline import PipelineOrchestrator
 from app.services.audit import record_event
 from app.services.pdf import generate_discharge_summary_pdf, get_pdf_download_url
 from app.services.storage import StorageUnavailable
+from app.services.validation_acknowledgment import (
+    acknowledged_findings,
+    approval_comments,
+    validation_findings,
+)
 
 router = APIRouter(prefix="/v1", tags=["encounters"])
 
@@ -431,9 +436,7 @@ def get_pipeline_status(
         overall_status = latest_generation.status  # type: ignore[assignment]
     else:
         vs = latest_validation.status
-        if vs in ("critical", "errors"):
-            overall_status = "error"
-        elif vs in ("warnings", "info_only"):
+        if vs in ("critical", "errors", "warnings", "info_only"):
             overall_status = "partial"
         else:
             overall_status = "success"
@@ -445,14 +448,13 @@ def get_pipeline_status(
     summary_status = summary.status if summary else None
     pdf_eligible = bool(summary_status == "approved")
 
-    # Review eligibility: usable current draft + validation permits + summary
-    # not already approved/in_review + current execution not in a transient
-    # state (queued/running/failed/inconsistent).
+    # Validation findings are clinical attention flags, not workflow
+    # permissions. Review eligibility depends on the persisted draft and job.
     execution_valid = latest_job is None or latest_job.status == "completed"
     can_proceed_to_review = bool(
         draft_exists
         and draft_status_val == "draft"
-        and validation_can_proceed
+        and latest_validation is not None
         and summary_status not in ("approved", "in_review")
         and execution_valid
     )
@@ -664,8 +666,8 @@ def initiate_doctor_review(
         ValidationResult.encounter_id == encounter_id,
         ValidationResult.generation_run_id == latest_version.generation_id,
     ))
-    if not has_reviewable_content or validation is None or not validation.can_proceed_to_review:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This draft has not passed validation for doctor review")
+    if not has_reviewable_content or validation is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This draft is not available for doctor review")
 
     existing_reviews = db.scalars(select(DoctorReview).where(
         DoctorReview.tenant_id == tenant_id,
@@ -801,12 +803,18 @@ def decide_doctor_review(
         ValidationResult.encounter_id == encounter_id,
         ValidationResult.generation_run_id == reviewed_version.generation_id,
     ))
-    if decision == "approved" and (validation is None or not validation.can_proceed_to_review):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This draft has not passed validation and cannot be approved")
+    findings = validation_findings(db, validation) if validation is not None else []
+    if decision == "approved" and validation is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Validation results are unavailable for this draft")
+    if decision == "approved" and findings and not payload.acknowledge_unresolved_findings:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Explicitly acknowledge the unresolved clinical findings before approving this draft",
+        )
 
     # Update review decision
     review.decision = decision
-    review.comments = comments
+    review.comments = approval_comments(findings, comments) if decision == "approved" else comments
 
     # Update summary status based on decision
     if decision == "approved":
@@ -835,7 +843,11 @@ def decide_doctor_review(
         actor_type="user",
         tenant_id=tenant_id,
         resource_id=encounter_id,
-        reason_code=decision,
+        reason_code=(
+            "approved_with_unresolved_findings"
+            if decision == "approved" and findings
+            else decision
+        ),
         previous_status="in_review",
         new_status=summary.status,
     )
@@ -978,6 +990,7 @@ def edit_draft_section(
     Approved summaries are immutable.
     """
     tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    require_tenant_membership(db, identity, tenant_id, allowed_roles={"doctor"})
     encounter = _get(db, encounter_id, tenant_id)
 
     summary = encounter.summary
@@ -995,7 +1008,10 @@ def edit_draft_section(
     # Find the latest draft version
     latest_version = db.scalar(
         select(DraftVersion)
-        .where(DraftVersion.encounter_id == encounter_id)
+        .where(
+            DraftVersion.tenant_id == tenant_id,
+            DraftVersion.encounter_id == encounter_id,
+        )
         .order_by(DraftVersion.version_number.desc())
         .limit(1)
     )
@@ -1115,8 +1131,13 @@ def generate_pdf(
         DoctorReview.decision == "approved",
         DoctorReview.reviewer_user_id == latest_version.approved_by_user_id,
     ))
-    if validation is None or not validation.can_proceed_to_review or approval_review is None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Draft approval or validation could not be verified")
+    findings = validation_findings(db, validation) if validation is not None else []
+    if (
+        validation is None
+        or approval_review is None
+        or (findings and not acknowledged_findings(approval_review))
+    ):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Draft approval or clinical acknowledgment could not be verified")
 
     # Check if a completed PDF already exists
     existing_pdf = db.scalar(
@@ -1294,7 +1315,6 @@ def download_pdf(
             ValidationResult.tenant_id == tenant_id,
             ValidationResult.encounter_id == encounter_id,
             ValidationResult.generation_run_id == approved_version.generation_id,
-            ValidationResult.can_proceed_to_review.is_(True),
         ))
         approval_review = db.scalar(select(DoctorReview).where(
             DoctorReview.tenant_id == tenant_id,
@@ -1303,8 +1323,14 @@ def download_pdf(
             DoctorReview.decision == "approved",
             DoctorReview.reviewer_user_id == approved_version.approved_by_user_id,
         ))
-    if approved_version is None or validation is None or approval_review is None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Approved draft or validation could not be verified")
+    findings = validation_findings(db, validation) if validation is not None else []
+    if (
+        approved_version is None
+        or validation is None
+        or approval_review is None
+        or (findings and not acknowledged_findings(approval_review))
+    ):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Approved draft or clinical acknowledgment could not be verified")
 
     try:
         download_url = get_pdf_download_url(pdf_record.storage_key, tenant_id)
@@ -1447,6 +1473,7 @@ class DoctorReviewCheckpointResponse(BaseModel):
     encounter_id: UUID
     normalized_status: str  # "success", "partial", "empty"
     has_clinical_data: bool
+    normalization_available: bool = False
     source_references: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
@@ -1475,7 +1502,10 @@ def get_doctor_review_checkpoint(
     # Find the latest normalization run for this encounter
     normalization_run = db.scalar(
         select(NormalizationRun)
-        .where(NormalizationRun.encounter_id == encounter_id)
+        .where(
+            NormalizationRun.tenant_id == tenant_id,
+            NormalizationRun.encounter_id == encounter_id,
+        )
         .order_by(NormalizationRun.created_at.desc())
         .limit(1)
     )
@@ -1484,10 +1514,12 @@ def get_doctor_review_checkpoint(
     warnings: list[str] = []
     errors: list[str] = []
     has_clinical_data = False
+    normalization_available = False
     normalized_status = "empty"
 
     if normalization_run is not None and normalization_run.result is not None:
         nr = normalization_run.result
+        normalization_available = True
         normalized_status = nr.status or "empty"
         has_clinical_data = bool(
             nr.data.diagnoses
@@ -1505,7 +1537,7 @@ def get_doctor_review_checkpoint(
 
     # If no normalization run exists, check if documents have been extracted
     # and normalization hasn't been attempted yet
-    if normalized_status == "empty":
+    if normalization_run is None or normalization_run.result is None:
         from app.services.ai.repository import get_latest_extraction
         latest_extraction = get_latest_extraction(db, encounter_id)
         if latest_extraction is not None and latest_extraction.result is not None:
@@ -1519,6 +1551,7 @@ def get_doctor_review_checkpoint(
         encounter_id=encounter_id,
         normalized_status=normalized_status,
         has_clinical_data=has_clinical_data,
+        normalization_available=normalization_available,
         source_references=source_references,
         warnings=warnings,
         errors=errors,
@@ -1555,7 +1588,10 @@ def save_as_draft(
     # Find the latest normalization run for this encounter
     normalization_run = db.scalar(
         select(NormalizationRun)
-        .where(NormalizationRun.encounter_id == encounter_id)
+        .where(
+            NormalizationRun.tenant_id == tenant_id,
+            NormalizationRun.encounter_id == encounter_id,
+        )
         .order_by(NormalizationRun.created_at.desc())
         .limit(1)
     )
@@ -1567,6 +1603,7 @@ def save_as_draft(
         )
 
     nr = normalization_run.result
+    normalized_status = nr.status or "partial"
     if nr.status == "error":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1576,7 +1613,10 @@ def save_as_draft(
     # Check if a draft version already exists from a previous save-as-draft
     existing_draft = db.scalar(
         select(DraftVersion)
-        .where(DraftVersion.encounter_id == encounter_id)
+        .where(
+            DraftVersion.tenant_id == tenant_id,
+            DraftVersion.encounter_id == encounter_id,
+        )
         .where(DraftVersion.generation_id.isnot(None))
         .order_by(DraftVersion.version_number.desc())
         .limit(1)
@@ -1593,6 +1633,7 @@ def save_as_draft(
             encounter_id=encounter_id,
             normalized_status=normalized_status if normalized_status else "partial",
             has_clinical_data=existing_draft.has_clinical_data if hasattr(existing_draft, 'has_clinical_data') else False,
+            normalization_available=True,
             source_references=existing_draft.source_references if hasattr(existing_draft, 'source_references') else [],
             warnings=existing_draft.warnings if hasattr(existing_draft, 'warnings') else [],
             errors=existing_draft.errors if hasattr(existing_draft, 'errors') else [],
@@ -1630,7 +1671,11 @@ def save_as_draft(
 
     # Check if a draft version already exists for this generation_id
     draft_already_exists = db.scalar(
-        select(DraftVersion).where(DraftVersion.generation_id == generation_run_id)
+        select(DraftVersion).where(
+            DraftVersion.tenant_id == tenant_id,
+            DraftVersion.encounter_id == encounter_id,
+            DraftVersion.generation_id == generation_run_id,
+        )
         if generation_run_id
         else False
     )
@@ -1641,6 +1686,7 @@ def save_as_draft(
             encounter_id=encounter_id,
             normalized_status=normalized_status if normalized_status else "partial",
             has_clinical_data=bool(nr.data) if nr.data else False,
+            normalization_available=True,
             source_references=list(existing_draft.source_references) if existing_draft.source_references else [],
             warnings=existing_draft.warnings if existing_draft.warnings else [],
             errors=existing_draft.errors if existing_draft.errors else [],
@@ -1683,6 +1729,7 @@ def save_as_draft(
         encounter_id=encounter_id,
         normalized_status=normalized_status if normalized_status else "partial",
         has_clinical_data=bool(nr.data) if nr.data else False,
+        normalization_available=True,
         source_references=source_refs,
         warnings=nr.warnings if nr.warnings else [],
         errors=nr.errors if nr.errors else [],
@@ -1718,7 +1765,10 @@ def continue_generating(
     # Find the latest normalization run for this encounter
     normalization_run = db.scalar(
         select(NormalizationRun)
-        .where(NormalizationRun.encounter_id == encounter_id)
+        .where(
+            NormalizationRun.tenant_id == tenant_id,
+            NormalizationRun.encounter_id == encounter_id,
+        )
         .order_by(NormalizationRun.created_at.desc())
         .limit(1)
     )
@@ -1735,17 +1785,13 @@ def continue_generating(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot continue generation: clinical normalization failed.",
         )
-    if nr.status == "empty":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Cannot continue generation: no clinical data was extracted from the documents. "
-                    "Review the source documents and ensure they contain clinical information.",
-        )
-
     # Check if a generation run already exists for this encounter
     existing_generation = db.scalar(
         select(GenerationRun)
-        .where(GenerationRun.encounter_id == encounter_id)
+        .where(
+            GenerationRun.tenant_id == tenant_id,
+            GenerationRun.encounter_id == encounter_id,
+        )
         .order_by(GenerationRun.created_at.desc())
         .limit(1)
     )
@@ -1760,7 +1806,10 @@ def continue_generating(
     # Check if a draft already exists from a previous save-as-draft
     existing_draft = db.scalar(
         select(DraftVersion)
-        .where(DraftVersion.encounter_id == encounter_id)
+        .where(
+            DraftVersion.tenant_id == tenant_id,
+            DraftVersion.encounter_id == encounter_id,
+        )
         .where(DraftVersion.generation_id.isnot(None))
         .order_by(DraftVersion.version_number.desc())
         .limit(1)
@@ -1810,15 +1859,11 @@ def continue_generating(
         draft_sections = result.generation_result.draft.sections or {}
         global_warnings = result.generation_result.draft.global_warnings or []
 
-    # Determine if validation can proceed to review
-    can_proceed_to_review = bool(
-        result.validation_result and result.validation_result.status in ("info_only", "warning")
-    )
-
     return DoctorReviewCheckpointResponse(
         encounter_id=encounter_id,
         normalized_status=nr.status,
         has_clinical_data=bool(nr.data) if nr.data else False,
+        normalization_available=True,
         source_references=nr.data.source_references if nr.data else [],
         warnings=global_warnings,
         errors=[result.errors[0]] if result.errors else [] if result.status == "error" else [],
