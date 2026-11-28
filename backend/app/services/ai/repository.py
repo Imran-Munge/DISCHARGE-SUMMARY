@@ -405,7 +405,7 @@ def save_generation_run(
             model=result.model or "",
             status="success",  # Generation completed successfully (draft content)
             draft_sections=(
-                {k: v.model_dump() for k, v in result.draft.sections.items()}
+                {k: v.model_dump(mode="json") for k, v in result.draft.sections.items()}
                 if result.draft.sections
                 else None
             ),
@@ -468,6 +468,20 @@ def save_validation_result(
         )
         if existing is not None:
             vr = existing
+            vr.generation_run_id = generation_run_id
+            vr.status = result.status
+            vr.can_proceed_to_review = result.can_proceed_to_review
+            vr.summary = result.summary or None
+            vr.issues = [
+                {
+                    "severity": issue.severity,
+                    "field": issue.field,
+                    "description": issue.description,
+                    "source_references": list(issue.source_references),
+                    "section": issue.section,
+                }
+                for issue in result.issues
+            ]
             # Remove old validation issues to avoid duplicates on retry
             db.query(ValidationIssue).filter(
                 ValidationIssue.validation_result_id == vr.id
@@ -547,6 +561,7 @@ def save_draft_version(
     encounter_id: UUID,
     generation_run_id: UUID,
     source_references: list[str],
+    content: dict | None = None,
     max_retries: int = 3,
 ) -> DraftVersion:
     """Persist a new draft version atomically, idempotent by generation_run_id.
@@ -573,13 +588,40 @@ def save_draft_version(
             f"Encounter {encounter_id} not found or not in tenant {tenant_id}"
         )
 
-    with db.begin_nested():
-        existing = db.scalar(
-            select(DraftVersion).where(
-                DraftVersion.generation_id == generation_run_id
+    generation = db.scalar(select(GenerationRun).where(
+        GenerationRun.id == generation_run_id,
+        GenerationRun.tenant_id == tenant_id,
+        GenerationRun.encounter_id == encounter_id,
+    ))
+    if generation is None:
+        raise ValueError("Generation run not found for this tenant and encounter")
+
+    if content is not None:
+        sections = content.get("sections") if isinstance(content, dict) else None
+        if (
+            not isinstance(content, dict)
+            or content.get("status") != "draft"
+            or content.get("requires_clinician_review") is not True
+            or not isinstance(sections, dict)
+            or not any(
+                isinstance(section, dict) and isinstance(section.get("text"), str)
+                and section["text"].strip()
+                for section in sections.values()
             )
-        )
+        ):
+            raise ValueError("Only a non-empty reviewable draft can be persisted")
+
+    with db.begin_nested():
+        existing = db.scalar(select(DraftVersion).where(
+            DraftVersion.generation_id == generation_run_id,
+            DraftVersion.tenant_id == tenant_id,
+            DraftVersion.encounter_id == encounter_id,
+        ))
         if existing is not None:
+            if content is not None and existing.status == "draft" and not existing.content:
+                existing.content = content
+                existing.source_references = list(source_references)
+                db.flush()
             return existing
 
         last_error: Exception | None = None
@@ -594,7 +636,7 @@ def save_draft_version(
                     generation_id=generation_run_id,
                     version_number=version_number,
                     status="draft",
-                    content={},
+                    content=content or {},
                     source_references=list(source_references),
                 )
                 db.add(draft_version)
