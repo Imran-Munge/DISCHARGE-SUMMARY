@@ -1059,8 +1059,8 @@ class TestPipelineOrchestrator(unittest.TestCase):
         self.assertEqual(result.status, "error")
         self.assertIsNone(result.validation_result)
 
-    def test_validation_errors_block_review(self):
-        """Validation errors prevent proceeding to review."""
+    def test_validation_errors_remain_findings_without_blocking_draft_generation(self):
+        """Clinical validation errors do not block generation or draft persistence."""
         normalization_result = _make_normalization_result(
             self.encounter_id,
             status="partial",
@@ -1105,8 +1105,10 @@ class TestPipelineOrchestrator(unittest.TestCase):
                 encounter_id=self.encounter_id,
             )
 
-        self.assertEqual(result.status, "error")
+        self.assertEqual(result.status, "partial")
         self.assertFalse(result.validation_result.can_proceed_to_review)
+        self.assertIsNotNone(result.generation_result)
+        self.assertNotEqual(result.stage_statuses.get("persist_draft"), "blocked")
 
     def test_source_reference_preservation(self):
         """Source references are preserved through the pipeline."""
