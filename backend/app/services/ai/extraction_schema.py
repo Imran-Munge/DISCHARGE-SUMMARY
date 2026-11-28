@@ -247,12 +247,15 @@ class PDFTemplateData(BaseModel):
 
     # Clinical sections
     chief_complaints: str = ""
+    clinical_history: str = ""
+    examination_findings: str = ""
     condition_at_discharge: str = ""
     diagnosis: str = ""
     investigation: str = ""
 
     # Treatment Given (page 1)
     treatment_given: list[dict] = Field(default_factory=list)  # List of medication dicts
+    procedures_and_treatment: str = ""
 
     # Treatment Advised (page 2)
     treatment_advised: list[dict] = Field(default_factory=list)
