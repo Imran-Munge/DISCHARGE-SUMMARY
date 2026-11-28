@@ -473,7 +473,7 @@ class AiWorkflowIntegrationTests(unittest.TestCase):
             self.assertIn("encounter.ai_summary.job.completed", event_actions)
             self.assertIn("encounter.ai_summary.draft.created", event_actions)
 
-    def test_validation_failure_does_not_persist_a_reviewable_draft(self):
+    def test_validation_findings_do_not_prevent_draft_persistence_without_final_diagnosis(self):
         from app.services.ai.contracts import EncounterContext
         from app.services.ai.extraction_contracts import DocumentExtractionResult, PageExtraction
         from app.services.ai.generation_service import GenerationService
@@ -483,7 +483,17 @@ class AiWorkflowIntegrationTests(unittest.TestCase):
         )
 
         with Session(self.engine) as db:
-            tenant, user, _patient, encounter = self._create_workspace(db)
+            tenant, user, patient, encounter = self._create_workspace(db)
+            db.add(DischargeSummary(
+                tenant_id=tenant.id,
+                patient_id=patient.id,
+                encounter_id=encounter.id,
+                template_type="standard",
+                status="draft",
+                created_by_user_id=user.id,
+                updated_by_user_id=user.id,
+            ))
+            db.commit()
             upload = self._create_upload(
                 db, tenant.id, encounter.id, user.id, "invalid-review.pdf",
                 "application/pdf", f"discharge-uploads/{tenant.id}/{uuid4()}", status="clean",
@@ -508,15 +518,15 @@ class AiWorkflowIntegrationTests(unittest.TestCase):
             )
             normalizer = MagicMock()
             normalizer.normalize.return_value = NormalizationResult(
-                encounter_id=encounter.id, status="success",
+                encounter_id=encounter.id, status="empty",
                 data=NormalizedClinicalData(encounter_id=encounter.id), provider="mock", model="mock-v1",
             )
             validator = MagicMock()
             validator.validate.return_value = ValidationResultContract(
                 encounter_id=encounter.id, status="critical",
                 issues=[ContractValidationIssue(
-                    severity="critical", field="patient_demographics.name",
-                    description="Required patient name is missing.",
+                    severity="critical", field="final_diagnosis",
+                    description="No confirmed final diagnosis is documented.",
                 )], summary="Required clinical data is missing.", can_proceed_to_review=False,
             )
             orchestrator = PipelineOrchestrator(
@@ -533,15 +543,22 @@ class AiWorkflowIntegrationTests(unittest.TestCase):
                     db=db, tenant_id=tenant.id, encounter_id=encounter.id,
                 )
 
-            self.assertEqual(result.status, "error")
-            self.assertFalse(result.stage_statuses.get("persist_draft") == "success")
-            self.assertEqual(db.query(DraftVersion).filter(DraftVersion.encounter_id == encounter.id).count(), 0)
+            self.assertEqual(result.status, "partial")
+            self.assertEqual(result.stage_statuses.get("generate"), "success")
+            self.assertEqual(result.stage_statuses.get("persist_draft"), "success")
+            self.assertEqual(db.query(DraftVersion).filter(DraftVersion.encounter_id == encounter.id).count(), 1)
+            persisted_validation = db.query(ValidationResult).filter(
+                ValidationResult.encounter_id == encounter.id
+            ).one()
+            self.assertFalse(persisted_validation.can_proceed_to_review)
             identity = AuthenticatedUser(
                 user, AuthSession(user_id=user.id, token_hash="v" * 64), False
             )
-            with self.assertRaises(HTTPException) as missing_draft:
-                get_draft_details(encounter.id, identity=identity, db=db)
-            self.assertEqual(missing_draft.exception.status_code, 404)
+            draft = get_draft_details(
+                encounter.id, execution_id=result.execution_id, identity=identity, db=db
+            )
+            self.assertTrue(any("No confirmed final diagnosis" in issue["description"] for issue in draft.validation_issues))
+            self.assertIn("No confirmed final diagnosis documented.", draft.sections["final_diagnosis"].text)
 
     def test_doctor_review_approved_summary_immutable(self):
         """Approved summary cannot be regenerated or edited."""
