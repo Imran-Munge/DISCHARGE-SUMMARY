@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const {
-  assertPersistedDraft, createFinishRunner, finishSummary, processingTimeline,
+  assertPersistedDraft, createFinishRunner, finishSummary, isReviewablePersistedDraft, processingTimeline,
 } = require("../src/app/lib/create-summary-finish.js");
 
 const encounterId = "123e4567-e89b-42d3-a456-426614174000";
@@ -13,6 +13,28 @@ const validDraft = {
   draft: { status: "draft", requires_clinician_review: true, sections: { diagnosis: { text: "Diagnosis" } } },
   errors: [],
 };
+
+test("Doctor Review requires completed processing and a persisted nonempty draft", () => {
+  const status = {
+    job_status: "completed", overall_status: "success", draft_exists: true,
+    draft_version_id: "version-1", execution_id: "execution-1",
+    can_proceed_to_doctor_review: true, validation_can_proceed_to_review: true,
+  };
+  const draft = {
+    encounter_id: encounterId, draft_version_id: "version-1", execution_id: "execution-1",
+    summary_status: "draft", requires_clinician_review: true,
+    sections: { diagnosis: { text: "Diagnosis" } },
+  };
+  assert.equal(isReviewablePersistedDraft(status, draft, encounterId), true);
+  assert.equal(isReviewablePersistedDraft({ ...status, job_status: "failed" }, draft, encounterId), false);
+  assert.equal(isReviewablePersistedDraft({ ...status, job_status: "running" }, draft, encounterId), false);
+  assert.equal(isReviewablePersistedDraft({ ...status, draft_exists: false }, draft, encounterId), false);
+  assert.equal(isReviewablePersistedDraft(status, null, encounterId), false);
+  assert.equal(isReviewablePersistedDraft(status, { ...draft, sections: { diagnosis: { text: "  " } } }, encounterId), false);
+  assert.equal(isReviewablePersistedDraft(status, { ...draft, execution_id: "other-execution" }, encounterId), false);
+  assert.equal(isReviewablePersistedDraft({ ...status, can_proceed_to_doctor_review: false }, draft, encounterId), false);
+  assert.equal(isReviewablePersistedDraft({ ...status, validation_can_proceed_to_review: false }, draft, encounterId), false);
+});
 
 test("saves before processing and accepts the persisted draft response contract", async () => {
   const calls = [];
@@ -98,11 +120,12 @@ test("pipeline timeline uses backend stage results and labels mock output clearl
     status: "success",
     draft: { status: "draft" },
     provider_modes: { generation: "mock" },
-    stage_statuses: { extract_documents: "success", ocr: "skipped", transcribe_audio: "skipped", normalize: "success", generate_provider: "success", generate: "success", validate: "success" },
+    stage_statuses: { extract_documents: "success", ocr: "skipped", normalize: "success", generate_provider: "success", generate: "success", validate: "success" },
     errors: [], warnings: [],
   });
   assert.equal(timeline.find((stage) => stage.name === "Document Extraction").state, "Completed");
   assert.equal(timeline.find((stage) => stage.name === "OCR Fallback").state, "Skipped");
+  assert.equal(timeline.some((stage) => /audio/i.test(stage.name)), false);
   assert.match(timeline.find((stage) => stage.name === "AI Provider").detail, /not real AI output/);
   assert.equal(timeline.find((stage) => stage.name === "Doctor Review").state, "Waiting");
   assert.equal(timeline.find((stage) => stage.name === "PDF Generation").state, "Blocked");
