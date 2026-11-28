@@ -117,6 +117,7 @@ class DoctorReviewDecisionRequest(BaseModel):
     model_config = {"extra": "forbid"}
     decision: Literal["approved", "rejected", "requested_changes"]
     comments: str | None = None
+    acknowledge_unresolved_findings: bool = False
 
 
 class DraftDetailsResponse(BaseModel):
