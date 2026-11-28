@@ -147,9 +147,28 @@ class TestPresignedURLSecurity(unittest.TestCase):
         url = self.storage.create_pdf_download_url(
             object_key=f"generated-pdfs/{TENANT_ID}/{UPLOAD_ID}",
             tenant_id=TENANT_ID,
-            expires_in=300,
         )
         self.assertEqual(url, "https://signed.url")
+        self.assertEqual(self.mock_client.generate_presigned_url.call_args.kwargs["ExpiresIn"], 60)
+
+    def test_store_pdf_writes_private_tenant_scoped_object(self):
+        pdf_bytes = b"%PDF-1.7 synthetic"
+        key = self.storage.store_pdf(TENANT_ID, UPLOAD_ID, pdf_bytes)
+
+        self.assertEqual(key, f"generated-pdfs/{TENANT_ID}/{UPLOAD_ID}")
+        self.mock_client.put_object.assert_called_once_with(
+            Bucket="test-bucket", Key=key, Body=pdf_bytes, ContentType="application/pdf",
+        )
+
+    def test_store_pdf_uses_draft_version_scoped_private_key(self):
+        pdf_bytes = b"%PDF-1.7 approved version"
+        version_id = uuid4()
+        key = self.storage.store_pdf(TENANT_ID, UPLOAD_ID, pdf_bytes, draft_version_id=version_id)
+
+        self.assertEqual(key, f"generated-pdfs/{TENANT_ID}/{UPLOAD_ID}/versions/{version_id}")
+        self.mock_client.put_object.assert_called_once_with(
+            Bucket="test-bucket", Key=key, Body=pdf_bytes, ContentType="application/pdf",
+        )
 
 
 class TestEncryptionEnforcement(unittest.TestCase):
