@@ -10,7 +10,7 @@ Tests cover:
 - Version allocation conflict handling
 
 Uses a real SQLite in-memory database with all SQLAlchemy models.
-External services (Cloudinary, AI providers) are mocked.
+External services (object storage, AI providers) are mocked.
 """
 
 from __future__ import annotations
