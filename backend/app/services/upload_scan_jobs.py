@@ -12,8 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models import UploadObject, UploadScanJob
 from app.services.audit import record_event
-from app.services.r2_storage import R2Storage
-from app.services.storage_factory import get_upload_storage, finalize_upload
+from app.services.storage_factory import finalize_upload
 
 
 def _is_postgresql(db: Session) -> bool:
@@ -240,12 +239,9 @@ def _finish_scan_job_sqlite(db: Session, *, job_id: UUID, token: UUID, result: s
         return False
     now = datetime.now(timezone.utc)
     if result in {"clean", "rejected"}:
-        # For R2, promote the object from quarantine to final location when clean
         if result == "clean":
-            storage = get_upload_storage()
-            if isinstance(storage, R2Storage):
-                final_key = finalize_upload(upload.storage_key, job.tenant_id)
-                upload.storage_key = final_key
+            final_key = finalize_upload(upload.storage_key, job.tenant_id)
+            upload.storage_key = final_key
         changed = db.execute(
             update(UploadObject)
             .where(
