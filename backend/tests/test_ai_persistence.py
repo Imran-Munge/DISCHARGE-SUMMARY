@@ -15,7 +15,7 @@ Tests cover:
 - Tenant isolation
 
 Uses a real SQLite in-memory database with all SQLAlchemy models.
-External services (Cloudinary, AI providers) are mocked.
+External services (object storage, AI providers) are mocked.
 """
 
 from __future__ import annotations
@@ -2088,14 +2088,14 @@ class RepositoryPersistenceTests(unittest.TestCase):
             )
             self.assertEqual(len(gen_runs), 1)
 
-            # Verify draft version persisted
+            # This synthetic normalization omits required clinical fields, so
+            # validation must prevent a reviewable DraftVersion from being saved.
             versions = (
                 db.query(DraftVersion)
                 .filter(DraftVersion.encounter_id == encounter.id)
                 .all()
             )
-            self.assertEqual(len(versions), 1)
-            self.assertEqual(versions[0].status, "draft")
+            self.assertEqual(len(versions), 0)
 
             # Verify validation result persisted
             val_results = (
@@ -2104,6 +2104,7 @@ class RepositoryPersistenceTests(unittest.TestCase):
                 .all()
             )
             self.assertEqual(len(val_results), 1)
+            self.assertFalse(val_results[0].can_proceed_to_review)
 
     # ------------------------------------------------------------------
     # Tenant isolation tests for new persistence
