@@ -54,13 +54,14 @@ test("Document upload success triggers success toast", () => {
 
 test("Audio upload success triggers success toast", () => {
   const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
-  assert.match(page, /showSuccessToast\("Audio uploaded successfully"\)/);
+  // Audio upload step removed in Phase 7; document upload toast expected instead
+  assert.match(page, /showSuccessToast\("Document uploaded successfully"\)/);
 });
 
 test("Toast does not show on file selection or preview", () => {
   const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
   // Verify that showSuccessToast is only called in uploadFile after successful upload, not in selectDocument or addFiles
-  const selectDocumentMatch = page.match(/async function selectDocument\(/);
+  const selectDocumentMatch = page.match(/function selectDocument\(/);
   const uploadFileMatch = page.match(/async function uploadFile\(/);
   assert.ok(selectDocumentMatch, "selectDocument function should exist");
   assert.ok(uploadFileMatch, "uploadFile function should exist");
