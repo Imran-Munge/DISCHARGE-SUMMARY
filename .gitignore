@@ -5,6 +5,7 @@ frontend/out/
 
 # Python
 backend/.venv/
+backend/local_test_data/
 __pycache__/
 *.py[cod]
 .pytest_cache/
