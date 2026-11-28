@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  useCallback, useEffect, useState,
+  useCallback, useEffect, useState, useRef,
 } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -64,6 +64,8 @@ function ReviewPageInner() {
   const [reviewRetry, setReviewRetry] = useState(0);
   const [decisionComplete, setDecisionComplete] = useState(false);
   const [lastDecision, setLastDecision] = useState<"approved" | "rejected" | "requested_changes" | null>(null);
+  const reviewReadyRef = useRef(false);
+  const reviewErrorRef = useRef<string | null>(null);
 
   const showSuccessToast = useCallback((message: string) => addToast(message, "success"), [addToast]);
   const showErrorToast = useCallback((message: string) => addToast(message, "error"), [addToast]);
@@ -131,8 +133,8 @@ function ReviewPageInner() {
   useEffect(() => {
     if (!isDoctor || !draft || decisionComplete) return;
     if (draft.summary_status === "in_review") {
-      setReviewReady(true);
-      setReviewError(null);
+      reviewReadyRef.current = true;
+      reviewErrorRef.current = null;
       return;
     }
     if (draft.summary_status !== "draft" || reviewReady) return;
@@ -140,7 +142,7 @@ function ReviewPageInner() {
     let cancelled = false;
     async function initiateReview() {
       setReviewStarting(true);
-      setReviewError(null);
+      reviewErrorRef.current = null;
       try {
         const response = await requestJson<{ id: string; summary: { status: string } | null }>(
           `/v1/encounters/${encounterId}/doctor-review${reviewQuery(draft!)}`,
@@ -162,7 +164,7 @@ function ReviewPageInner() {
         }
         if (!cancelled) {
           setDraft(refreshed);
-          setReviewReady(true);
+          reviewReadyRef.current = true;
         }
       } catch (error) {
         if (!cancelled) setReviewError(error instanceof Error ? error.message : "Unable to initiate doctor review.");
@@ -173,6 +175,13 @@ function ReviewPageInner() {
     void initiateReview();
     return () => { cancelled = true; };
   }, [isDoctor, draft, decisionComplete, reviewReady, reviewRetry, encounterId]);
+  // Sync ref to state
+  useEffect(() => {
+    setReviewReady(reviewReadyRef.current);
+  }, [reviewReadyRef.current]);
+  useEffect(() => {
+    setReviewError(reviewErrorRef.current);
+  }, [reviewErrorRef.current]);
 
   async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     let response: Response;
