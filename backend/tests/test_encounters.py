@@ -709,20 +709,73 @@ class DoctorReviewContractTests(unittest.TestCase):
         self.assertEqual(self._post().status_code, 403)
         self.assertEqual(self._patch("approved", json_body={"decision": "approved"}).status_code, 403)
 
-    def test_invalid_draft_cannot_be_initiated_or_approved(self):
+    def test_validation_findings_allow_review_and_require_approval_acknowledgment(self):
         self.summary.status = "draft"
         self.db.delete(self.review)
+        self.validation.status = "critical"
         self.validation.can_proceed_to_review = False
-        self.db.commit()
-        self.assertEqual(self._post().status_code, 409)
-        self.summary.status = "in_review"
-        self.db.add(DoctorReview(
-            tenant_id=self.tenant.id, encounter_id=self.encounter.id,
-            draft_version_id=self.draft_version.id, reviewer_user_id=self.doctor.id,
-            decision="requested_changes",
+        self.validation.issues = [{
+            "severity": "critical",
+            "field": "final_diagnosis",
+            "description": "No confirmed final diagnosis is documented.",
+            "source_references": ["upload:source#page:1"],
+            "section": "final_diagnosis",
+        }]
+        self.db.add(ValidationIssue(
+            validation_result_id=self.validation.id,
+            severity="critical",
+            field="final_diagnosis",
+            description="No confirmed final diagnosis is documented.",
+            source_references=["upload:source#page:1"],
+            section="final_diagnosis",
         ))
         self.db.commit()
-        self.assertEqual(self._patch("approved", json_body={"decision": "approved"}).status_code, 409)
+        review_response = self._post()
+        self.assertEqual(review_response.status_code, 200, review_response.text)
+        self.assertEqual(review_response.json()["summary"]["status"], "in_review")
+        edited = self.client.patch(
+            f"/v1/encounters/{self.encounter.id}/draft/sections/diagnosis",
+            json={"text": "Doctor-edited provisional diagnosis; final diagnosis remains undocumented."},
+            headers={"Origin": "http://localhost:3000"},
+        )
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertIn("Doctor-edited provisional diagnosis", edited.json()["text"])
+
+        missing_acknowledgment = self._patch(
+            "approved", json_body={"decision": "approved", "comments": "Reviewed"}
+        )
+        self.assertEqual(missing_acknowledgment.status_code, 409, missing_acknowledgment.text)
+
+        approved = self._patch("approved", json_body={
+            "decision": "approved",
+            "comments": "Reviewed against the source record.",
+            "acknowledge_unresolved_findings": True,
+        })
+        self.assertEqual(approved.status_code, 200, approved.text)
+        review = self._latest_review()
+        self.assertIn("[clinical-findings-acknowledged]", review.comments)
+        self.assertIn("No confirmed final diagnosis is documented.", review.comments)
+        self.assertIn("Reviewed against the source record.", review.comments)
+        event = self.db.query(AuditEvent).filter_by(
+            action="encounter.doctor_review.approved",
+            tenant_id=self.tenant.id,
+            resource_id=self.encounter.id,
+        ).one()
+        self.assertEqual(event.reason_code, "approved_with_unresolved_findings")
+
+    def test_non_doctor_cannot_edit_draft_sections(self):
+        membership = self.db.scalar(select(TenantMembership).where(
+            TenantMembership.tenant_id == self.tenant.id,
+            TenantMembership.user_id == self.doctor.id,
+        ))
+        membership.role = "medical_staff"
+        self.db.commit()
+        response = self.client.patch(
+            f"/v1/encounters/{self.encounter.id}/draft/sections/diagnosis",
+            json={"text": "Changed text"},
+            headers={"Origin": "http://localhost:3000"},
+        )
+        self.assertEqual(response.status_code, 403, response.text)
 
     def test_mismatched_draft_or_execution_is_rejected(self):
         self.summary.status = "draft"
@@ -1039,13 +1092,26 @@ class PipelineStatusContractTests(unittest.TestCase):
         generation, _ = self._make_generation_with_execution(
             status="partial", execution_id=exec_id, created_at=t
         )
-        self._make_validation(generation, status="warnings", can_proceed=True)
+        self._make_validation(
+            generation,
+            status="warnings",
+            can_proceed=False,
+            issues=[{
+                "severity": "warning",
+                "field": "final_diagnosis",
+                "description": "Final diagnosis needs clinician review.",
+                "source_references": [],
+                "section": "final_diagnosis",
+            }],
+        )
         self.db.commit()
         response = self._get()
         self.assertEqual(response.status_code, 200, response.text)
         data = response.json()
         self.assertEqual(data["overall_status"], "partial")
         self.assertTrue(data["draft_exists"])
+        self.assertFalse(data["validation_can_proceed_to_review"])
+        self.assertTrue(data["can_proceed_to_doctor_review"])
 
     def test_failed_pipeline(self):
         self._make_job_with_execution(status="failed", execution_id=uuid4(), failure_details="Provider timeout")
@@ -1588,8 +1654,7 @@ class PipelineStatusContractTests(unittest.TestCase):
         self.assertEqual(data["stage_statuses"]["build_context"], "success")
 
     def test_review_eligibility_during_transient_states(self):
-        """can_proceed_to_doctor_review is False during queued/running/failed
-        and partial states, True only for a valid completed draft."""
+        """Clinical findings do not block a completed draft from doctor review."""
         # Queued: not eligible
         self._make_job_with_execution(status="queued")
         self.db.commit()
@@ -1626,7 +1691,7 @@ class PipelineStatusContractTests(unittest.TestCase):
         data = response.json()
         self.assertTrue(data["can_proceed_to_doctor_review"])
 
-        # Partial validation: not eligible
+        # Partial validation: eligible for doctor review, with findings retained.
         self.db.query(ProcessingJob).delete()
         self.db.query(GenerationRun).delete()
         self.db.query(DraftVersion).delete()
@@ -1641,7 +1706,8 @@ class PipelineStatusContractTests(unittest.TestCase):
         response = self._get()
         data = response.json()
         self.assertEqual(data["overall_status"], "partial")
-        self.assertFalse(data["can_proceed_to_doctor_review"])
+        self.assertTrue(data["can_proceed_to_doctor_review"])
+        self.assertFalse(data["validation_can_proceed_to_review"])
 
 
 if __name__ == "__main__":
