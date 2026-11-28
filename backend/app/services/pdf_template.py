@@ -48,6 +48,7 @@ class HeaderFooterCanvas(canvas.Canvas):
     """Canvas that draws headers/footers per page and adds page numbers."""
 
     def __init__(self, *args, **kwargs):
+        self.template_data = kwargs.pop("template_data", PDFTemplateData())
         self.total_pages = 3
         self.current_page = 0
         super().__init__(*args, **kwargs)
@@ -82,14 +83,18 @@ class HeaderFooterCanvas(canvas.Canvas):
         self.drawCentredString(MARGIN_LEFT + 20*mm, PAGE_HEIGHT - MARGIN_TOP - 18*mm, "LOGO")
 
         # Hospital name and details (center-left)
+        hospital_name = self.template_data.hospital_name or "The Millennium Multispeciality Hospital & Diagnostic Center"
+        name_parts = hospital_name.split(" & ", 1)
         self.setFont("Helvetica-Bold", 11)
-        self.drawString(MARGIN_LEFT + 45*mm, PAGE_HEIGHT - MARGIN_TOP - 8*mm, "The Millennium Multispeciality Hospital")
-        self.setFont("Helvetica-Bold", 10)
-        self.drawString(MARGIN_LEFT + 45*mm, PAGE_HEIGHT - MARGIN_TOP - 14*mm, "& Diagnostic Center")
+        self.drawString(MARGIN_LEFT + 45*mm, PAGE_HEIGHT - MARGIN_TOP - 8*mm, name_parts[0])
+        if len(name_parts) > 1:
+            self.setFont("Helvetica-Bold", 10)
+            self.drawString(MARGIN_LEFT + 45*mm, PAGE_HEIGHT - MARGIN_TOP - 14*mm, f"& {name_parts[1]}")
 
         self.setFont("Helvetica", 7)
-        self.drawString(MARGIN_LEFT + 45*mm, PAGE_HEIGHT - MARGIN_TOP - 20*mm, "9, Ulwe, Navi Mumbai, Maharashtra - 410206")
-        self.drawString(MARGIN_LEFT + 45*mm, PAGE_HEIGHT - MARGIN_TOP - 25*mm, "Mob: 9004070463")
+        self.drawString(MARGIN_LEFT + 45*mm, PAGE_HEIGHT - MARGIN_TOP - 20*mm, self.template_data.hospital_address or "")
+        if self.template_data.hospital_phone:
+            self.drawString(MARGIN_LEFT + 45*mm, PAGE_HEIGHT - MARGIN_TOP - 25*mm, f"Mob: {self.template_data.hospital_phone}")
 
         # Right logo placeholder
         self.rect(PAGE_WIDTH - MARGIN_RIGHT - 35*mm, PAGE_HEIGHT - MARGIN_TOP - 25*mm, 30*mm, 20*mm)
@@ -116,7 +121,7 @@ class HeaderFooterCanvas(canvas.Canvas):
         """Draw header for page 2 (simplified)."""
         self.saveState()
         self.setFont("Helvetica-Bold", 9)
-        self.drawString(MARGIN_LEFT, PAGE_HEIGHT - MARGIN_TOP - 5*mm, "The Millennium Multispeciality Hospital & Diagnostic Center")
+        self.drawString(MARGIN_LEFT, PAGE_HEIGHT - MARGIN_TOP - 5*mm, self.template_data.hospital_name)
         self.setLineWidth(0.5)
         self.line(MARGIN_LEFT, PAGE_HEIGHT - MARGIN_TOP - 7*mm, PAGE_WIDTH - MARGIN_RIGHT, PAGE_HEIGHT - MARGIN_TOP - 7*mm)
         self.restoreState()
@@ -125,7 +130,7 @@ class HeaderFooterCanvas(canvas.Canvas):
         """Draw header for page 3 (minimal)."""
         self.saveState()
         self.setFont("Helvetica", 8)
-        self.drawString(MARGIN_LEFT, PAGE_HEIGHT - MARGIN_TOP - 5*mm, "The Millennium Multispeciality Hospital & Diagnostic Center")
+        self.drawString(MARGIN_LEFT, PAGE_HEIGHT - MARGIN_TOP - 5*mm, self.template_data.hospital_name)
         self.setLineWidth(0.3)
         self.line(MARGIN_LEFT, PAGE_HEIGHT - MARGIN_TOP - 7*mm, PAGE_WIDTH - MARGIN_RIGHT, PAGE_HEIGHT - MARGIN_TOP - 7*mm)
         self.restoreState()
@@ -229,7 +234,10 @@ def create_pdf_template(data: PDFTemplateData) -> bytes:
     # Page 3 content
     story.extend(build_page3_content(data))
 
-    doc.build(story, canvasmaker=HeaderFooterCanvas)
+    def canvas_factory(*args, **kwargs):
+        return HeaderFooterCanvas(*args, template_data=data, **kwargs)
+
+    doc.build(story, canvasmaker=canvas_factory)
     buffer.seek(0)
     return buffer.read()
 
@@ -275,6 +283,8 @@ def build_page1_content(data: PDFTemplateData) -> list:
     # Clinical sections - more compact
     sections = [
         ("CHIEF COMPLAINTS", data.chief_complaints),
+        ("CLINICAL HISTORY", data.clinical_history),
+        ("EXAMINATION FINDINGS", data.examination_findings),
         ("CONDITION AT THE TIME OF DISCHARGE", data.condition_at_discharge),
         ("DIAGNOSIS", data.diagnosis),
         ("INVESTIGATION", data.investigation),
@@ -301,6 +311,11 @@ def build_page1_content(data: PDFTemplateData) -> list:
     med_table = Table(med_table_data, colWidths=MED_COL_WIDTHS, repeatRows=1)
     med_table.setStyle(get_medication_table_style())
     story.append(med_table)
+    if data.procedures_and_treatment:
+        story.append(Spacer(1, 2*mm))
+        story.append(Paragraph("PROCEDURES AND TREATMENT", styles['SectionTitle']))
+        story.append(Spacer(1, 0.5*mm))
+        story.append(Paragraph(data.procedures_and_treatment, styles['BodyText2']))
 
     return story
 
@@ -359,12 +374,12 @@ def build_page2_content(data: PDFTemplateData) -> list:
     # Emergency instructions
     story.append(Paragraph("EMERGENCY MEDICAL ATTENTION", styles['SectionTitle']))
     story.append(Spacer(1, 0.5*mm))
-    story.append(Paragraph(data.emergency_instructions or "In case of any emergency, please contact the hospital immediately.", styles['BodyText2']))
+    story.append(Paragraph(data.emergency_instructions or "—", styles['BodyText2']))
     story.append(Spacer(1, 1*mm))
 
     story.append(Paragraph("EMERGENCY CONTACT", styles['SectionTitle']))
     story.append(Spacer(1, 0.5*mm))
-    story.append(Paragraph(data.emergency_contact or "9004070463", styles['BodyText2']))
+    story.append(Paragraph(data.emergency_contact or "—", styles['BodyText2']))
     story.append(Spacer(1, 2*mm))
 
     # Hindi instructions
@@ -564,81 +579,12 @@ def generate_discharge_summary_pdf_new(
     draft_version,
     generated_pdf,
 ) -> None:
-    """New PDF generation using exact template.
+    """Compatibility entry point for the canonical Millennium PDF service."""
+    from app.services.pdf import generate_discharge_summary_pdf
 
-    This replaces the old generate_discharge_summary_pdf function.
-    """
-    from app.services.ai.extraction_schema import PDFTemplateData
-    from app.models.identity import HospitalProfile
-    from sqlalchemy import select
-
-    generated_pdf.generation_attempts = (generated_pdf.generation_attempts or 0) + 1
-
-    try:
-        # Get hospital profile for branding
-        hospital_name = "The Millennium Multispeciality Hospital & Diagnostic Center"
-        hospital_address = "9, Ulwe, Navi Mumbai, Maharashtra - 410206"
-        hospital_phone = "9004070463"
-
-        try:
-            hospital_profile = db_session.scalar(
-                select(HospitalProfile).where(HospitalProfile.tenant_id == encounter.tenant_id)
-            )
-            if hospital_profile and hospital_profile.settings:
-                hospital_name = hospital_profile.settings.get("hospital_name", hospital_name)
-                hospital_address = hospital_profile.settings.get("hospital_address", hospital_address)
-                hospital_phone = hospital_profile.settings.get("hospital_phone", hospital_phone)
-        except Exception:
-            pass
-
-        # Get draft content
-        content = draft_version.content or {}
-        sections = content.get("sections", {}) if isinstance(content, dict) else {}
-
-        # Build template data from draft
-        template_data = PDFTemplateData(
-            hospital_name=hospital_name,
-            hospital_address=hospital_address,
-            hospital_phone=hospital_phone,
-            uhid=sections.get("patient_and_encounter_details", {}).get("text", "").split("UHID:")[-1].split("\n")[0].strip() if "UHID" in sections.get("patient_and_encounter_details", {}).get("text", "") else "",
-            ipd_number=sections.get("patient_and_encounter_details", {}).get("text", "").split("IPD:")[-1].split("\n")[0].strip() if "IPD" in sections.get("patient_and_encounter_details", {}).get("text", "") else "",
-            patient_name=encounter.patient.name if encounter.patient else "",
-            # ... map other fields from sections
-        )
-
-        pdf_bytes = create_pdf_template(template_data)
-
-        # Store in private storage
-        from app.services.storage_factory import get_pdf_storage
-        from app.services.r2_storage import R2Storage
-        from app.services.storage import StorageUnavailable
-
-        try:
-            storage = get_pdf_storage()
-            if isinstance(storage, R2Storage):
-                key = storage.store_pdf(encounter.tenant_id, encounter.id, pdf_bytes)
-            else:
-                from app.services.cloudinary_upload_storage import CloudinaryUploadStorage
-                storage = CloudinaryUploadStorage()
-                key = storage.store(
-                    tenant_id=encounter.tenant_id,
-                    upload_id=encounter.id,
-                    content_type="application/pdf",
-                    expected_size=len(pdf_bytes),
-                    expected_checksum="",
-                    body=pdf_bytes,
-                )
-        except StorageUnavailable as exc:
-            generated_pdf.status = "failed"
-            generated_pdf.failure_reason = f"Storage unavailable: {exc}"
-            raise Exception(str(exc)) from exc
-
-        generated_pdf.storage_key = key
-        generated_pdf.status = "completed"
-        from datetime import datetime, timezone
-        generated_pdf.generation_date = datetime.now(timezone.utc)
-
-    except Exception as exc:
-        generated_pdf.status = "failed"
-        generated_pdf.failure_reason = str(exc)
-        raise
+    generate_discharge_summary_pdf(
+        db_session=db_session,
+        encounter=encounter,
+        draft_version=draft_version,
+        generated_pdf=generated_pdf,
+    )
