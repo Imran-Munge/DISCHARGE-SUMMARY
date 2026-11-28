@@ -728,6 +728,13 @@ class PipelineOrchestrator:
             result.warnings.extend(result.normalization_result.warnings)
             result.errors.extend(result.normalization_result.errors)
 
+        if normalization_run is None and execution_id is not None:
+            result.status = "error"
+            result.stage_statuses["normalize"] = "error"
+            result.stage_statuses.update({"generate": "blocked", "validate": "blocked", "persist_draft": "blocked"})
+            result.errors.append("Clinical normalization was not persisted; no reviewable draft was created.")
+            return result
+
         # If there is no usable clinical data, stop here.
         if result.normalization_result.status == "empty":
             result.status = "empty"
@@ -742,12 +749,20 @@ class PipelineOrchestrator:
         generation_run = None
         try:
             generation_result = self.generation_service.generate(normalization_result)
+            generated_sections = generation_result.draft.sections
+            if generation_result.draft.status != "draft" or generation_result.draft.requires_clinician_review is not True:
+                raise ValueError("Generation did not produce a clinician-review draft")
+            generation_is_nonempty = bool(
+                generated_sections
+                and any(section.text.strip() for section in generated_sections.values())
+            )
             result.generation_result = generation_result
             result.stage_statuses["generate_provider"] = "success"
             result.stage_statuses["generate"] = "success"
             result.warnings.extend(generation_result.draft.global_warnings)
 
-            # Persist generation result and draft sections atomically
+            # Persist the generated output first. A DraftVersion is created only
+            # after validation has also completed and been persisted.
             try:
                 with db.begin_nested():
                     generation_run = save_generation_run(
@@ -757,27 +772,16 @@ class PipelineOrchestrator:
                         result=generation_result,
                         execution_id=execution_id,
                     )
-
-                    # Persist draft version (always "draft" status)
-                    source_refs = list(normalization_result.data.source_references) if normalization_result.data else []
-                    save_draft_version(
-                        db=db,
-                        tenant_id=tenant_id,
-                        encounter_id=encounter_id,
-                        generation_run_id=generation_run.id,
-                        source_references=source_refs,
-                    )
             except Exception as exc:
                 result.warnings.append(
-                    f"Generation/draft persistence failed: {exc}"
+                    f"Generation persistence failed: {exc}"
                 )
                 result.stage_statuses["generate"] = "error"
                 result.stage_statuses["persist_draft"] = "failed"
-                result.errors.append("Generated draft could not be persisted; it will not be reported as complete.")
+                result.errors.append("Generated sections could not be persisted; no reviewable draft was created.")
                 result.status = "error"
                 result.stage_statuses["validate"] = "blocked"
                 return result
-            result.stage_statuses["persist_draft"] = "success"
         except Exception as exc:
             result.stage_statuses["generate_provider"] = "error"
             result.stage_statuses["generate"] = "error"
@@ -806,13 +810,74 @@ class PipelineOrchestrator:
                         result=validation_result,
                     )
             except Exception as exc:
-                result.warnings.append(
-                    f"Validation persistence failed: {exc}"
-                )
+                result.warnings.append(f"Validation persistence failed: {exc}")
+                result.errors.append("Validation could not be persisted; no reviewable draft was created.")
+                result.status = "error"
+                result.stage_statuses["validate"] = "error"
+                result.stage_statuses["persist_draft"] = "blocked"
+                return result
         except Exception as exc:
             result.stage_statuses["validate"] = "error"
             result.errors.append(f"Validation failed: {exc}")
             result.status = "error"
+            return result
+
+        if not validation_result.can_proceed_to_review:
+            result.status = "error"
+            result.stage_statuses["persist_draft"] = "blocked"
+            result.errors.append(
+                validation_result.summary or "Validation did not permit doctor review; no reviewable draft was created."
+            )
+            return result
+
+        if not generation_is_nonempty:
+            result.stage_statuses["persist_draft"] = "blocked"
+            if execution_id is not None:
+                result.status = "error"
+                result.errors.append("Generation produced no clinical sections; no reviewable draft was created.")
+                return result
+
+        try:
+            if not generation_is_nonempty:
+                result.stage_statuses["persist_draft"] = "skipped"
+            else:
+                draft_data = generation_result.draft.model_dump(mode="json")
+                sections = draft_data["sections"]
+                missing_information = list(dict.fromkeys(
+                    item for section in sections.values()
+                    for item in section.get("missing_information", [])
+                ))
+                conflicts = list(dict.fromkeys(
+                    item for section in sections.values()
+                    for item in section.get("conflicts", [])
+                ))
+                draft_content = {
+                    "schema_version": draft_data.get("schema_version", "1.0"),
+                    "status": draft_data["status"],
+                    "requires_clinician_review": draft_data["requires_clinician_review"],
+                    "sections": sections,
+                    "global_warnings": list(dict.fromkeys([
+                        *result.warnings, *draft_data.get("global_warnings", []),
+                    ])),
+                    "missing_information": missing_information,
+                    "conflicts": conflicts,
+                }
+                source_refs = list(normalization_result.data.source_references) if normalization_result.data else []
+                with db.begin_nested():
+                    save_draft_version(
+                        db=db,
+                        tenant_id=tenant_id,
+                        encounter_id=encounter_id,
+                        generation_run_id=generation_run.id,
+                        source_references=source_refs,
+                        content=draft_content,
+                    )
+                result.stage_statuses["persist_draft"] = "success"
+        except Exception as exc:
+            result.warnings.append(f"Draft persistence failed: {exc}")
+            result.errors.append("Generated draft could not be persisted; it will not be reported as complete.")
+            result.status = "error"
+            result.stage_statuses["persist_draft"] = "failed"
             return result
 
         # ------------------------------------------------------------------
