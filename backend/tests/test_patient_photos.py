@@ -10,13 +10,11 @@ from sqlalchemy.orm import Session
 from starlette.datastructures import Headers, UploadFile
 
 from app.api.patients import delete_patient_photo, get_patient_photo, list_patients, upload_patient_photo
-from app.core.config import settings
 from app.core.authz import AuthenticatedUser
 from app.db.base import Base
 from app.models import AuthSession, Patient, Tenant, TenantMembership, User
-from app.services.patient_photo_storage import CloudinaryPatientPhotoStorage, PATIENT_PHOTO_MAX_BYTES
-from app.services.storage import StorageUnavailable
-from app.services.storage_factory import get_patient_photo_storage
+from app.services.storage import InvalidUpload, StorageUnavailable
+from app.services.r2_storage import R2Storage
 
 
 PNG = b"\x89PNG\r\n\x1a\nsynthetic image bytes"
@@ -57,16 +55,12 @@ class PatientPhotoTests(unittest.TestCase):
     def test_valid_upload_retrieval_and_list_exposes_only_api_path(self):
         with Session(self.engine) as db:
             _tenant, patient, identity = self.workspace(db)
-            with patch("app.api.patients.get_patient_photo_storage") as mock_storage:
-                mock_store = MagicMock()
-                mock_store.store_patient_photo.side_effect = lambda _tenant, _patient, content_type, body: (
-                    CloudinaryPatientPhotoStorage.validate_patient_photo(content_type, body) or "private/internal-secret-asset-id"
-                )
-                mock_store.read_private_object.return_value = (PNG, "image/png")
-                mock_store.validate_patient_photo = CloudinaryPatientPhotoStorage.validate_patient_photo
-                mock_store.delete_private_object = MagicMock()
-                mock_storage.return_value = mock_store
-
+            with (
+                patch("app.api.patients.validate_patient_photo", side_effect=R2Storage.validate_patient_photo),
+                patch("app.api.patients.store_patient_photo", return_value="private/internal-secret-asset-id"),
+                patch("app.api.patients.read_patient_photo", return_value=(PNG, "image/png")),
+                patch("app.api.patients.delete_patient_photo") as mock_delete,
+            ):
                 result = asyncio.run(upload_patient_photo(patient.id, self.upload(), None, identity, db))
                 self.assertEqual(result.photo_url, f"/v1/patients/{patient.id}/photo")
                 self.assertNotIn("internal-secret", str(result.model_dump()))
@@ -77,7 +71,52 @@ class PatientPhotoTests(unittest.TestCase):
                 unchanged = get_patient_photo(patient.id, identity, db, image.headers["etag"])
                 self.assertEqual(unchanged.status_code, 304)
                 self.assertEqual(unchanged.headers["etag"], image.headers["etag"])
-                mock_store.read_private_object.assert_called_once_with("private/internal-secret-asset-id")
+                from app.api.patients import read_patient_photo
+                read_patient_photo.assert_called_once_with("private/internal-secret-asset-id", patient.tenant_id)
+
+    def test_patient_photo_api_uses_mocked_r2_for_private_upload_and_retrieval(self):
+        from PIL import Image
+        image = Image.new("RGB", (12, 9), color="blue")
+        image_data = io.BytesIO()
+        image.save(image_data, format="PNG")
+        body = image_data.getvalue()
+
+        with Session(self.engine) as db:
+            tenant, patient, identity = self.workspace(db)
+            storage = R2Storage.__new__(R2Storage)
+            storage.bucket = "mock-private-bucket"
+            storage.client = MagicMock()
+            storage.client.head_object.return_value = {"ContentType": "image/png"}
+            storage.client.generate_presigned_url.return_value = "https://r2.invalid/private-photo"
+            response = MagicMock()
+            response.__enter__.return_value = response
+            response.headers = {"Content-Length": str(len(body))}
+            response.iter_content.return_value = [body]
+            response.raise_for_status.return_value = None
+
+            with patch("app.services.storage_factory.get_storage", return_value=storage), \
+                 patch("requests.get", return_value=response) as photo_get:
+                result = asyncio.run(upload_patient_photo(
+                    patient.id, UploadFile(io.BytesIO(body), filename="synthetic.png", headers=Headers({"content-type": "image/png"})),
+                    None, identity, db,
+                ))
+                self.assertTrue(result.photo_url.endswith(f"/patients/{patient.id}/photo"))
+                image_response = get_patient_photo(patient.id, identity, db)
+
+            self.assertEqual(image_response.body, body)
+            self.assertTrue(db.get(Patient, patient.id).photo_asset_id.startswith(f"patient-photos/{tenant.id}/{patient.id}/"))
+            put = storage.client.put_object.call_args.kwargs
+            self.assertEqual(put["Bucket"], "mock-private-bucket")
+            self.assertEqual(put["ContentType"], "image/png")
+            self.assertNotIn("ACL", put)
+            self.assertEqual(photo_get.call_args.args[0], "https://r2.invalid/private-photo")
+            self.assertEqual(storage.client.generate_presigned_url.call_args.kwargs["ExpiresIn"], 60)
+
+            _other_tenant, _other_patient, outsider = self.workspace(db, "Other Hospital")
+            with self.assertRaises(HTTPException) as denied:
+                get_patient_photo(patient.id, outsider, db)
+            self.assertEqual(denied.exception.status_code, 404)
+            self.assertEqual(storage.client.head_object.call_count, 1)
 
 
     def test_no_membership_and_cross_tenant_cannot_read_or_change_photo(self):
@@ -87,20 +126,19 @@ class PatientPhotoTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as denied:
                 get_patient_photo(patient.id, outsider, db)
             self.assertEqual(denied.exception.status_code, 404)
-            with patch("app.api.patients.get_patient_photo_storage") as mock_storage:
-                mock_store = MagicMock()
-                mock_store.store_patient_photo = MagicMock()
-                mock_store.delete_private_object = MagicMock()
-                mock_storage.return_value = mock_store
-
+            with (
+                patch("app.api.patients.validate_patient_photo", side_effect=R2Storage.validate_patient_photo),
+                patch("app.api.patients.store_patient_photo") as mock_store,
+                patch("app.api.patients.delete_patient_photo") as mock_delete,
+            ):
                 with self.assertRaises(HTTPException) as denied_upload:
                     asyncio.run(upload_patient_photo(patient.id, self.upload(), None, outsider, db))
                 self.assertEqual(denied_upload.exception.status_code, 404)
                 with self.assertRaises(HTTPException) as denied_delete:
                     delete_patient_photo(patient.id, None, outsider, db)
                 self.assertEqual(denied_delete.exception.status_code, 404)
-                mock_store.store_patient_photo.assert_not_called()
-                mock_store.delete_private_object.assert_not_called()
+                mock_store.assert_not_called()
+                mock_delete.assert_not_called()
             inactive_tenant, inactive_patient, inactive_identity = self.workspace(db, "Inactive Hospital", active=False)
             with self.assertRaises(HTTPException) as no_membership:
                 get_patient_photo(inactive_patient.id, inactive_identity, db)
@@ -113,92 +151,87 @@ class PatientPhotoTests(unittest.TestCase):
                 get_patient_photo(patient.id, identity, db)
             self.assertEqual(missing.exception.status_code, 404)
             self.assertIsNone(list_patients(identity, db)[0].photo_url)
-            with patch("app.api.patients.get_patient_photo_storage") as mock_storage:
-                mock_store = MagicMock()
-                mock_store.store_patient_photo.side_effect = ["asset-one", "asset-two"]
-                mock_store.delete_private_object = MagicMock()
-                mock_store.validate_patient_photo = CloudinaryPatientPhotoStorage.validate_patient_photo
-                mock_store.read_private_object = MagicMock(return_value=(PNG, "image/png"))
-                mock_storage.return_value = mock_store
+            with (
+                patch("app.api.patients.validate_patient_photo", side_effect=R2Storage.validate_patient_photo),
+                patch("app.api.patients.store_patient_photo", side_effect=["asset-one", "asset-two"]),
+                patch("app.api.patients.read_patient_photo", return_value=(PNG, "image/png")),
+                patch("app.api.patients.get_patient_photo_storage") as mock_storage,
+                patch("app.api.patients.delete_patient_photo") as mock_delete,
+            ):
+                mock_storage.return_value.delete_private_object_photo = MagicMock()
 
                 asyncio.run(upload_patient_photo(patient.id, self.upload(), None, identity, db))
                 asyncio.run(upload_patient_photo(patient.id, self.upload(), None, identity, db))
-                mock_store.delete_private_object.assert_called_once_with("asset-one")
+                mock_storage.return_value.delete_private_object_photo.assert_called_once_with("asset-one", patient.tenant_id)
                 delete_patient_photo(patient.id, None, identity, db)
                 self.assertIsNone(db.get(Patient, patient.id).photo_asset_id)
-                mock_store.delete_private_object.assert_any_call("asset-two")
+                mock_delete.assert_called_once_with("asset-two", patient.tenant_id)
                 self.assertIsNone(list_patients(identity, db)[0].photo_url)
 
 
-class CloudinaryPatientPhotoStorageTests(unittest.TestCase):
-    def storage(self):
-        self.cloud_config = patch("app.services.patient_photo_storage.cloudinary.config")
-        self.cloud_config.start()
-        self.addCleanup(self.cloud_config.stop)
-        for name, value in (
-            ("CLOUDINARY_CLOUD_NAME", "test-cloud"),
-            ("CLOUDINARY_API_KEY", "test-api-key"),
-            ("CLOUDINARY_API_SECRET", "test-api-secret"),
-        ):
-            patcher = patch.object(settings, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        return CloudinaryPatientPhotoStorage()
+class R2PatientPhotoStorageTests(unittest.TestCase):
+    def setUp(self):
+        self.storage = R2Storage.__new__(R2Storage)
+        self.storage.bucket = "test-bucket"
+        self.storage.client = MagicMock()
+        self.tenant_id, self.patient_id = uuid4(), uuid4()
 
-    def test_upload_uses_authenticated_asset_type_and_returns_asset_id(self):
-        storage = self.storage()
-        with patch("app.services.patient_photo_storage.cloudinary.uploader.upload", return_value={
-            "asset_id": "cloudinary-asset-id", "type": "authenticated",
-        }) as upload:
-            result = storage.store_patient_photo(uuid4(), uuid4(), "image/png", PNG)
+    def test_upload_validates_and_writes_tenant_scoped_object(self):
+        from PIL import Image
+        image = Image.new("RGB", (8, 8), color="green")
+        output = io.BytesIO()
+        image.save(output, format="PNG")
+        body = output.getvalue()
 
-        self.assertEqual(result, "cloudinary-asset-id")
-        self.assertEqual(upload.call_args.kwargs["type"], "authenticated")
-        self.assertEqual(upload.call_args.kwargs["resource_type"], "image")
-        self.assertEqual(upload.call_args.kwargs["transformation"], {
-            "width": 512, "height": 512, "crop": "limit", "quality": "auto:good",
-        })
+        key = self.storage.store_patient_photo(self.tenant_id, self.patient_id, "image/png", body)
 
-    def test_retrieval_uses_short_lived_authenticated_download_and_validates_bytes(self):
-        storage = self.storage()
+        self.assertTrue(key.startswith(f"patient-photos/{self.tenant_id}/{self.patient_id}/"))
+        self.storage.client.put_object.assert_called_once()
+        self.assertEqual(self.storage.client.put_object.call_args.kwargs["Bucket"], "test-bucket")
+        self.assertEqual(self.storage.client.put_object.call_args.kwargs["Key"], key)
+        with self.assertRaises(InvalidUpload):
+            self.storage.store_patient_photo(self.tenant_id, self.patient_id, "image/png", b"invalid")
+
+    def test_retrieval_downloads_and_validates_private_object(self):
         response = MagicMock()
         response.__enter__.return_value = response
         response.headers = {"Content-Length": str(len(PNG))}
         response.iter_content.return_value = [PNG]
-        with (
-            patch("app.services.patient_photo_storage.cloudinary.api.resource_by_asset_id", return_value={
-                "asset_id": "cloudinary-asset-id", "public_id": "patient-photos/random",
-                "format": "png", "resource_type": "image", "type": "authenticated",
-            }),
-            patch("app.services.patient_photo_storage.cloudinary.utils.private_download_url", return_value="https://signed.invalid/temporary") as signed_url,
-            patch("app.services.patient_photo_storage.requests.get", return_value=response) as download,
-        ):
-            body, content_type = storage.read_private_object("cloudinary-asset-id")
+        key = f"patient-photos/{self.tenant_id}/{self.patient_id}/hash"
+        self.storage.client.head_object.return_value = {"ContentType": "image/png"}
+        self.storage.client.generate_presigned_url.return_value = "https://signed.invalid/photo"
+        with patch("requests.get", return_value=response) as get:
+            self.assertEqual(self.storage.read_private_object_photo(key, self.tenant_id), (PNG, "image/png"))
+        self.assertEqual(get.call_args.args[0], "https://signed.invalid/photo")
+        self.assertEqual(self.storage.client.generate_presigned_url.call_args.kwargs["ExpiresIn"], 60)
 
-        self.assertEqual((body, content_type), (PNG, "image/png"))
-        self.assertEqual(signed_url.call_args.kwargs["type"], "authenticated")
-        self.assertGreaterEqual(signed_url.call_args.kwargs["expires_at"], 1)
-        self.assertEqual(download.call_args.args[0], "https://signed.invalid/temporary")
+    def test_delete_and_tenant_isolation(self):
+        key = f"patient-photos/{self.tenant_id}/{self.patient_id}/hash"
+        self.storage.delete_private_object_photo(key, self.tenant_id)
+        self.storage.client.delete_object.assert_called_once_with(Bucket="test-bucket", Key=key)
+        with self.assertRaises(StorageUnavailable):
+            self.storage.read_private_object_photo(key, uuid4())
+        with self.assertRaises(StorageUnavailable):
+            self.storage.delete_private_object_photo(key, uuid4())
+        self.storage.client.head_object.assert_not_called()
 
-    def test_delete_targets_the_immutable_asset_id(self):
-        storage = self.storage()
-        with patch("app.services.patient_photo_storage.cloudinary.api.delete_resources_by_asset_ids", return_value={
-            "deleted": {"asset-public-id": "deleted"},
-        }) as delete:
-            storage.delete_private_object("cloudinary-asset-id")
-        delete.assert_called_once_with(["cloudinary-asset-id"], invalidate=True)
-
-    def test_retrieval_rejects_an_asset_that_is_not_authenticated(self):
-        storage = self.storage()
-        with (
-            patch("app.services.patient_photo_storage.cloudinary.api.resource_by_asset_id", return_value={
-                "asset_id": "cloudinary-asset-id", "public_id": "patient-photos/random",
-                "format": "png", "resource_type": "image", "type": "upload",
-            }),
-            patch("app.services.patient_photo_storage.cloudinary.utils.private_download_url") as signed_url,
-            self.assertRaises(StorageUnavailable),
-        ):
-            storage.read_private_object("cloudinary-asset-id")
-        signed_url.assert_not_called()
+    def test_r2_failures_are_reported_as_storage_unavailable(self):
+        from botocore.exceptions import ClientError
+        from PIL import Image
+        image = Image.new("RGB", (8, 8), color="green")
+        output = io.BytesIO()
+        image.save(output, format="PNG")
+        valid_png = output.getvalue()
+        key = f"patient-photos/{self.tenant_id}/{self.patient_id}/hash"
+        self.storage.client.put_object.side_effect = ClientError({"Error": {"Code": "InternalError"}}, "PutObject")
+        with self.assertRaises(StorageUnavailable):
+            self.storage.store_patient_photo(self.tenant_id, self.patient_id, "image/png", valid_png)
+        self.storage.client.put_object.assert_called_once()
+        self.storage.client.head_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "HeadObject")
+        with self.assertRaises(StorageUnavailable):
+            self.storage.read_private_object_photo(key, self.tenant_id)
+        self.storage.client.delete_object.side_effect = ClientError({"Error": {"Code": "InternalError"}}, "DeleteObject")
+        with self.assertRaises(StorageUnavailable):
+            self.storage.delete_private_object_photo(key, self.tenant_id)
 if __name__ == "__main__":
     unittest.main()
