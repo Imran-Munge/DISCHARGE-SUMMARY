@@ -13,15 +13,47 @@ those values leak into tests and cause:
   are not configured for the test scenario
 - OTP_HASH_SALT validation failures when APP_ENV leaks as "production"
 
-This conftest applies safe overrides via pytest's monkeypatch before
-every test and restores them afterward, preventing cross-test
-contamination. Production security validation is not weakened: the
-overrides apply only to the test process and `.env` is never modified.
+This conftest sets safe test-only environment values before importing the
+cached Settings singleton, so tests never load production .env values.
 """
 
 from __future__ import annotations
 
+import os
+
+# Configure the test process before importing the cached Settings singleton.
+# These values are synthetic and are used only by mocked/unit-test operations.
+os.environ.update(
+    {
+        "CLOUDFLARE_R2_ACCOUNT_ID": "r2account123",
+        "CLOUDFLARE_R2_ACCESS_KEY_ID": "r2accesstoken123",
+        "CLOUDFLARE_R2_SECRET_ACCESS_KEY": "r2secret123",
+        "CLOUDFLARE_R2_BUCKET_NAME": "r2bucket123",
+        "CLOUDFLARE_R2_ENDPOINT_URL": "https://r2account123.r2.cloudflarestorage.com",
+        "CLOUDFLARE_R2_REGION": "us-east-1",
+        "APP_ENV": "test",
+        "OTP_HASH_SALT": "test-salt-value-for-otp-hashing-minimum-thirty-two-chars",
+        "SMS_PROVIDER": "test",
+        "EMAIL_PROVIDER": "test",
+        # AI provider overrides
+        "AI_PROVIDER": "mock",
+        "AI_TRANSCRIPTION_PROVIDER": "mock",
+        "AI_NORMALIZATION_PROVIDER": "mock",
+        "AI_GENERATION_PROVIDER": "mock",
+        "AI_VALIDATION_PROVIDER": "mock",
+        "AI_ENABLE_REAL_PROVIDERS": "False",
+        "AI_ANTHROPIC_API_KEY": "",
+        "AI_OPENAI_API_KEY": "",
+        "OPENROUTER_API_KEY": "",
+        "ANTHROPIC_API_KEY": "",
+        "ANTHROPIC_MODEL": "claude-3-5-sonnet-20241022",
+    }
+)
+
+# Import only after the test environment overrides are in place, so settings
+# and modules that cache it never load production .env values.
 from app.core.config import settings
+
 from app.services.storage_factory import reset_storage_cache
 
 import pytest
@@ -29,28 +61,63 @@ import pytest
 
 TEST_OTP_HASH_SALT = "test-salt-value-for-otp-hashing-minimum-thirty-two-chars"
 
+# Environment-variable overrides for R2 (these do not modify .env).
+_R2_ENV_VARS = {
+    "CLOUDFLARE_R2_ACCOUNT_ID": "r2account123",
+    "CLOUDFLARE_R2_ACCESS_KEY_ID": "r2accesstoken123",
+    "CLOUDFLARE_R2_SECRET_ACCESS_KEY": "r2secret123",
+    "CLOUDFLARE_R2_BUCKET_NAME": "r2bucket123",
+    "CLOUDFLARE_R2_ENDPOINT_URL": "https://r2account123.r2.cloudflarestorage.com",
+    "CLOUDFLARE_R2_REGION": "us-east-1",
+}
 
-# R2 placeholder indicators that is_r2_configured() checks against.
-_R2_PLACEHOLDER_INDICATORS = ("your_", "placeholder", "test-", "example", "dummy", "fake")
+# Environment-variable overrides for AI (these do not modify .env).
+_AI_ENV_VARS = {
+    "AI_PROVIDER": "mock",
+    "AI_TRANSCRIPTION_PROVIDER": "mock",
+    "AI_NORMALIZATION_PROVIDER": "mock",
+    "AI_GENERATION_PROVIDER": "mock",
+    "AI_VALIDATION_PROVIDER": "mock",
+    "AI_ENABLE_REAL_PROVIDERS": "False",
+    "AI_ANTHROPIC_API_KEY": "",
+    "AI_OPENAI_API_KEY": "",
+    "OPENROUTER_API_KEY": "",
+    "ANTHROPIC_API_KEY": "",
+    "ANTHROPIC_MODEL": "claude-3-5-sonnet-20241022",
+}
 
 
 @pytest.fixture(autouse=True)
 def _isolated_test_settings(monkeypatch: pytest.MonkeyPatch):
     """Reset all settings to safe test values before each test.
 
-    Overrides are applied via monkeypatch so original values are restored
-    after each test, even when a test intentionally mutates settings.
-    Production security validation is not weakened: the overrides apply only
-    to the test process and `.env` is never modified.
+    Overrides are applied via environment variables and settings attributes
+    so original values are restored after each test, even when a test
+    intentionally mutates settings.
+    Production security validation is not weakened: the overrides apply
+    only to the test process and `.env` is never modified.
     """
-    # Non-AI settings are always isolated.
-    monkeypatch.setattr(settings, "APP_ENV", "test")
-    monkeypatch.setattr(settings, "OTP_HASH_SALT", TEST_OTP_HASH_SALT)
-    monkeypatch.setattr(settings, "SMS_PROVIDER", "test")
-    monkeypatch.setattr(settings, "EMAIL_PROVIDER", "test")
+    # Keep environment-based settings isolated for code that reads os.environ.
+    for key, value in _R2_ENV_VARS.items():
+        monkeypatch.setenv(key, value)
 
+    # Apply AI environment-variable overrides (takes precedence over .env)
+    for key, value in _AI_ENV_VARS.items():
+        monkeypatch.setenv(key, value)
+
+    # Non-AI settings are always isolated via environment variables.
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("OTP_HASH_SALT", TEST_OTP_HASH_SALT)
+    monkeypatch.setenv("SMS_PROVIDER", "test")
+    monkeypatch.setenv("EMAIL_PROVIDER", "test")
+
+    # The Settings object is cached at import time. Set R2 attributes through
+    # its public model interface for the duration of each test as well.
+    for key, value in _R2_ENV_VARS.items():
+        monkeypatch.setattr(settings, key, value)
     # AI provider overrides for ordinary tests. No real AI provider is used
     # in tests; Google Gemini has been removed from the pipeline.
+    # Monkeypatch is still used for backward compatibility.
     monkeypatch.setattr(settings, "AI_PROVIDER", "mock")
     monkeypatch.setattr(settings, "AI_TRANSCRIPTION_PROVIDER", "mock")
     monkeypatch.setattr(settings, "AI_NORMALIZATION_PROVIDER", "mock")
@@ -66,25 +133,10 @@ def _isolated_test_settings(monkeypatch: pytest.MonkeyPatch):
     # Database URL for tests
     monkeypatch.setattr(settings, "DATABASE_URL", "postgresql://test:test@localhost/test")
 
-    # --- Cloudinary / R2 test isolation ---
-
-    # Set R2 credentials to placeholder values so is_r2_configured()
-    # returns False, directing the storage factory to use Cloudinary.
-    monkeypatch.setattr(settings, "CLOUDFLARE_R2_ACCOUNT_ID", "your_account_id")
-    monkeypatch.setattr(settings, "CLOUDFLARE_R2_ACCESS_KEY_ID", "your_access_key")
-    monkeypatch.setattr(settings, "CLOUDFLARE_R2_SECRET_ACCESS_KEY", "your_secret_key")
-    monkeypatch.setattr(settings, "CLOUDFLARE_R2_BUCKET_NAME", "discharge-summary-storage")
-
-    # Set Cloudinary dummy credentials so CloudinaryPatientPhotoStorage()
-    # and CloudinaryUploadStorage() initialise successfully without real
-    # API access. Tests that need real Cloudinary behaviour patch
-    # cloudinary.config; these dummy values are harmless when patched.
-    monkeypatch.setattr(settings, "CLOUDINARY_CLOUD_NAME", "test-cloud")
-    monkeypatch.setattr(settings, "CLOUDINARY_API_KEY", "test-api-key")
-    monkeypatch.setattr(settings, "CLOUDINARY_API_SECRET", "test-api-secret")
-
     # Reset cached storage instances so each test gets a fresh initialization
-    # respecting the monkeypatched settings above.
+    # respecting the overridden settings above.
     reset_storage_cache()
 
     yield
+
+    # monkeypatch restores prior per-process values at fixture teardown.
