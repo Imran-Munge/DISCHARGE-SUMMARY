@@ -13,6 +13,7 @@ from app.services.ai.contracts import EncounterContext, EvidenceSourceInfo, Gene
 from app.services.ai.document_extractor import DocumentExtractorService
 from app.services.ai.extraction_contracts import DocumentExtractionResult
 from app.services.ai.extraction_mapper import map_extraction_result
+from app.services.ai.extraction_schema import DischargeSummaryExtraction
 from app.services.ai.generation_service import GenerationService
 from app.services.ai.normalization_contracts import NormalizationResult
 from app.services.ai.normalization_service import NormalizationServiceInterface
@@ -230,6 +231,7 @@ class PipelineOrchestrator:
         document_texts: dict[UUID, str] = {}  # upload_id -> extracted text
         document_page_sources: dict[UUID, list[tuple[str, str]]] = {}  # upload_id -> [(source_ref, page_text), ...]
         document_evidence_sources: dict[UUID, list[EvidenceSourceInfo]] = {}  # upload_id -> [EvidenceSourceInfo, ...]
+        document_extraction_results: dict[UUID, DocumentExtractionResult] = {}
         successful_document_ids: set[UUID] = set()
         document_extraction_failed = False
         ocr_attempted = False
@@ -342,7 +344,7 @@ class PipelineOrchestrator:
                     document_extraction_failed = True
                     continue
 
-                # (Deterministic mapping moved outside the artifact loop below.)
+                document_extraction_results[artifact.upload_id] = extraction_result
 
                 if extraction_result.pages:
                     document_page_sources[artifact.upload_id] = [
@@ -401,107 +403,24 @@ class PipelineOrchestrator:
         result.stage_statuses["ocr"] = "failed" if ocr_failed else "success" if ocr_attempted else "skipped"
         document_artifacts = [artifact for artifact in document_artifacts if artifact.upload_id in successful_document_ids]
 
-        # Connect deterministic Python extraction to the production pipeline.
-        # After all document artifacts have been extracted and persisted, map the
-        # successful extractions through the deterministic mapper to extract clinical
-        # fields, track missing critical information, and preserve evidence provenance.
-        # This ensures the deterministic extraction is part of the real workflow,
-        # not just an isolated service.
-        #
-        # Only map when there is exactly one successful document extraction (the
-        # common single-document case). Multiple extractions or no extractions are
-        # handled with appropriate warnings below.
-        if len(successful_document_ids) == 1:
-            # Exactly one successful extraction: perform deterministic mapping and
-            # propagate missing critical field warnings to the pipeline warnings list.
-            # This connects the deterministic extraction to the real production pipeline.
-            single_upload_id = next(iter(successful_document_ids))
-            single_artifact = next(
-                (a for a in document_artifacts if a.upload_id == single_upload_id),
-                None,
-            )
-            if single_artifact and single_artifact.upload_id in document_texts:
-                extraction_full_text = document_texts[single_artifact.upload_id]
-                if extraction_full_text.strip():
-                    try:
-                        from app.services.ai.extraction_mapper import map_extraction_result
-                        # Build page references from the full text using common clinical
-                        # section markers so map_extraction_result can extract fields properly.
-                        import re as _re
-
-                        section_markers = [
-                            "CHIEF COMPLAINTS", "CONDITION AT TIME OF DISCHARGE",
-                            "DIAGNOSIS:", "INVESTIGATION:", "TREATMENT GIVEN"
-                        ]
-                        page_texts: list[str] = []
-                        remaining = extraction_full_text
-                        # Simple page splitting: each section marker starts a new "page"
-                        last_end = 0
-                        for marker in section_markers:
-                            pattern = _re.compile(_re.escape(marker), _re.IGNORECASE)
-                            for match in pattern.finditer(remaining):
-                                before = remaining[last_end:match.start()].strip()
-                                if before:
-                                    page_texts.append(before)
-                                last_end = match.end()
-                                remaining = remaining[match.end():]
-                                break  # only first occurrence per marker
-                        if remaining[last_end:].strip():
-                            page_texts.append(remaining[last_end:].strip())
-
-                        # Create PageExtraction objects
-                        from app.services.ai.extraction_contracts import PageExtraction
-
-                        pages: list[PageExtraction] = []
-                        for idx, pt in enumerate(page_texts):
-                            pages.append(
-                                PageExtraction(
-                                    page_number=idx + 1,
-                                    text=pt,
-                                    source_reference=f"upload:{single_upload_id}#page:{idx + 1}",
-                                    ocr_applied=False,
-                                )
-                            )
-
-                        # Create a minimal DocumentExtractionResult for mapping
-                        from app.services.ai.document_extractor import DocumentExtractorService  # noqa: F811
-                        from app.services.ai.extraction_contracts import DocumentExtractionResult
-
-                        tmp_result = DocumentExtractionResult(
-                            upload_id=single_upload_id,
-                            filename=single_artifact.filename,
-                            content_type=single_artifact.content_type,
-                            status="success",
-                            pages=pages,
-                            full_text=extraction_full_text,
-                            page_count=len(pages),
-                        )
-
-                        mapped_extraction = map_extraction_result(tmp_result)
-                        # Propagate missing critical fields as warnings so the frontend
-                        # can display them without requiring new API contract changes.
-                        for field in mapped_extraction.missing_critical_fields:
-                            result.warnings.append(f"Missing clinical field: {field}")
-                        result.warnings.extend(mapped_extraction.global_warnings)
-                    except Exception as exc:
-                        # Mapping failure - log but don't block pipeline
-                        result.warnings.append(
-                            f"Deterministic extraction mapping failed: {exc}"
-                        )
-                        # Raw text is still available for normalization; pipeline continues.
-                    except ImportError:
-                        # map_extraction_result not available; skip gracefully
-                        pass
-            # If single_artifact or text not available: no mapping, continue
-        elif len(successful_document_ids) > 1:
-            # Multiple successful extractions: add a note that deterministic
-            # extraction was performed on the documents, with missing fields
-            # to be reviewed by the clinician.
-            result.warnings.append(
-                "Multiple documents extracted; deterministic field mapping performed. "
-                "Clinician should review all extracted fields for completeness."
-            )
-        # If len(successful_document_ids) == 0: no mapping needed, warnings already added above
+        mapped_document_extractions: dict[UUID, DischargeSummaryExtraction] = {}
+        for artifact in document_artifacts:
+            extraction_result = document_extraction_results.get(artifact.upload_id)
+            if extraction_result is None:
+                continue
+            try:
+                mapped_extraction = map_extraction_result(extraction_result)
+                mapped_document_extractions[artifact.upload_id] = mapped_extraction
+                result.warnings.extend(
+                    f"Missing clinical field: {field}"
+                    for field in mapped_extraction.missing_critical_fields
+                )
+                result.warnings.extend(mapped_extraction.global_warnings)
+            except Exception as exc:
+                result.warnings.append(
+                    f"Deterministic extraction mapping failed for upload "
+                    f"{artifact.upload_id}: {exc}"
+                )
 
         # Summarize extraction failures for reporting
         extraction_failure_reasons: list[str] = []
@@ -678,6 +597,7 @@ class PipelineOrchestrator:
             transcript_sources=context.transcript_sources,
             document_page_sources=document_page_sources,
             document_evidence_sources=document_evidence_sources,
+            mapped_document_extractions=mapped_document_extractions,
             warnings=list(context.warnings),
         )
 
@@ -735,8 +655,16 @@ class PipelineOrchestrator:
             result.errors.append("Clinical normalization was not persisted; no reviewable draft was created.")
             return result
 
-        # If there is no usable clinical data, stop here.
-        if result.normalization_result.status == "empty":
+        # A normalization result can be empty when an uploaded source contains
+        # no mappable fields. Keep the historical empty response only when
+        # there is no source at all; otherwise generate a draft that makes
+        # missing information explicit for clinician review.
+        if (
+            result.normalization_result.status == "empty"
+            and not combined_artifacts
+            and not combined_context.transcripts
+            and not combined_context.clinical_notes
+        ):
             result.status = "empty"
             result.stage_statuses["generate_provider"] = "skipped"
             result.stage_statuses["generate"] = "skipped"
@@ -824,14 +752,6 @@ class PipelineOrchestrator:
             result.status = "error"
             return result
 
-        if not validation_result.can_proceed_to_review:
-            result.status = "error"
-            result.stage_statuses["persist_draft"] = "blocked"
-            result.errors.append(
-                validation_result.summary or "Validation did not permit doctor review; no reviewable draft was created."
-            )
-            return result
-
         if not generation_is_nonempty:
             result.stage_statuses["persist_draft"] = "blocked"
             if not document_extraction_failed:
@@ -888,13 +808,7 @@ class PipelineOrchestrator:
         # Step 8: Determine overall status
         # ------------------------------------------------------------------
         validation_status = validation_result.status
-        if validation_status == "critical":
-            result.status = "error"
-        elif validation_status == "errors":
-            result.status = "error"
-        elif validation_status == "warning":
-            result.status = "partial"
-        elif validation_status == "info_only":
+        if validation_status in ("critical", "errors", "warnings", "info_only"):
             result.status = "partial"
         else:
             result.status = "success"
@@ -1124,13 +1038,6 @@ def _is_permanent_failure(result: PipelineResult) -> bool:
     not found) are permanent until the underlying condition changes and
     should not be retried automatically.
     """
-    validation_result = result.validation_result
-    if validation_result is not None:
-        # Validation statuses "critical" and "errors" indicate permanent
-        # clinical validation failures that should not be retried.
-        if validation_result.status in ("critical", "errors"):
-            return True
-
     # Provider errors in the pipeline errors list are permanent until the
     # underlying condition (quota, credentials, model availability) changes.
     permanent_keywords = (
