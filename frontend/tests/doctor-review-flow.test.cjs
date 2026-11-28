@@ -17,7 +17,7 @@ test("review-page refresh uses existing in-review state without another initiati
   const inReviewBranch = page.indexOf('if (draft.summary_status === "in_review")');
   const nextBranch = page.indexOf('if (draft.summary_status !== "draft"', inReviewBranch);
   assert.ok(inReviewBranch >= 0 && nextBranch > inReviewBranch);
-  assert.match(page.slice(inReviewBranch, nextBranch), /setReviewReady\(true\)/);
+  assert.match(page.slice(inReviewBranch, nextBranch), /reviewReadyRef\.current = true/);
   assert.doesNotMatch(page.slice(inReviewBranch, nextBranch), /method: "POST"/);
 });
 
