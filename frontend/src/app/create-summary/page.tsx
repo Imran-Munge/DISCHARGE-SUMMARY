@@ -7,7 +7,7 @@ import { Icon } from "../lib/Icon";
 import { WorkspaceHeader } from "../lib/WorkspaceHeader";
 import { ToastProvider, useToast } from "../lib/Toast";
 import { createImagePreview, createPdfPreview, ensureDocumentCanBeReplaced, removeDocumentSelection, replaceDocumentSelection, revokeDocumentPreview, uploadDocumentFile } from "../lib/document-upload-flow";
-import { createFinishRunner, processingTimeline } from "../lib/create-summary-finish";
+import { createFinishRunner, isReviewablePersistedDraft, processingTimeline } from "../lib/create-summary-finish";
 import { authApi } from "../lib/auth-api";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
@@ -28,7 +28,7 @@ type Encounter = {
   encounter_number: string;
   patient: Pick<Patient, "id" | "patient_code" | "name">;
   status: string;
-  summary: { id: string; status: string; clinical_notes: string | null } | null;
+  summary: { id: string; status: string } | null;
   updated_at: string;
 };
 
@@ -45,7 +45,7 @@ type StoredUpload = {
   created_at: string;
 };
 
-type FileKind = "document" | "audio";
+type FileKind = "document";
 type QueuedFile = {
   id: string;
   file: File;
@@ -68,6 +68,7 @@ type ValidationIssue = {
 type DraftSection = {
   text: string;
   source_references: string[];
+  evidence_references?: unknown[];
   missing_information: string[];
   conflicts: string[];
 };
@@ -111,10 +112,13 @@ type PipelineStatus = {
 
 type DraftDetails = {
   encounter_id: string;
+  draft_version_id: string;
+  execution_id: string | null;
   summary_status: string;
   version_number: number;
   sections: Record<string, DraftSection>;
   validation_issues: ValidationIssue[];
+  warnings: string[];
   missing_information: string[];
   conflicts: string[];
   requires_clinician_review: boolean;
@@ -131,17 +135,8 @@ const DOCUMENT_TYPES: Record<string, string> = {
   webp: "image/webp",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 };
-const AUDIO_TYPES: Record<string, string> = {
-  mp3: "audio/mpeg",
-  wav: "audio/wav",
-  m4a: "audio/mp4",
-  mp4: "audio/mp4",
-  webm: "audio/webm",
-  ogg: "audio/ogg",
-};
-
 function fileContentType(file: File, kind: FileKind): string | null {
-  const allowed = kind === "document" ? DOCUMENT_TYPES : AUDIO_TYPES;
+  const allowed = DOCUMENT_TYPES;
   const extension = file.name.split(".").pop()?.toLowerCase() || "";
   const inferred = allowed[extension];
   if (file.type && Object.values(allowed).includes(file.type)) return file.type;
@@ -235,7 +230,6 @@ function CreateSummaryPageInner() {
   const [encounter, setEncounter] = useState<Encounter | null>(null);
   const [storedUploads, setStoredUploads] = useState<StoredUpload[]>([]);
   const [queuedFiles, setQueuedFiles] = useState<QueuedFile[]>([]);
-  const [notes, setNotes] = useState("");
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -246,7 +240,6 @@ function CreateSummaryPageInner() {
   const [newPatientName, setNewPatientName] = useState("");
   const [newPatientPhone, setNewPatientPhone] = useState("");
   const [newPatientEmail, setNewPatientEmail] = useState("");
-  const [recording, setRecording] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [normalizedStatus, setNormalizedStatus] = useState("empty");
   const [hasClinicalData, setHasClinicalData] = useState(false);
@@ -295,20 +288,10 @@ function CreateSummaryPageInner() {
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const queuedFilesRef = useRef<QueuedFile[]>([]);
   const documentSelectionLockRef = useRef(false);
-  const audioInputRef = useRef<HTMLInputElement>(null);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const recordingChunks = useRef<Blob[]>([]);
-  const audioElementsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
-  const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
 
   const showSuccessToast = (message: string) => addToast(message, "success");
   const showErrorToast = (message: string) => addToast(message, "error");
 
-  // Audio deletion confirmation state
-  const [confirmAudioId, setConfirmAudioId] = useState<string | null>(null);
-  const [confirmAudioType, setConfirmAudioType] = useState<"queued" | "uploaded" | null>(null);
-  const [deletingAudioId, setDeletingAudioId] = useState<string | null>(null);
 
   // Draft editing state
   const [draftDetails, setDraftDetails] = useState<DraftDetails | null>(null);
@@ -318,71 +301,22 @@ function CreateSummaryPageInner() {
   const [pdfStatus, setPdfStatus] = useState<"idle" | "generating" | "ready" | "failed">("idle");
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [finishState, setFinishState] = useState<"idle" | "awaiting_scan" | "scan_complete" | "saving" | "starting" | "processing_accepted" | "processing" | "completed" | "failed" | "review">("idle");
+  const [summaryGenerationState, setSummaryGenerationState] = useState<"pending" | "in_progress" | "completed" | "failed">("pending");
   const [aiResponse, setAiResponse] = useState<AiSummaryResponse | null>(null);
   const [pipelineStatus, setPipelineStatus] = useState<PipelineStatus | null>(null);
   const [pipelineLoading, setPipelineLoading] = useState(false);
   const [finishError, setFinishError] = useState("");
-  const [executionId, setExecutionId] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<{ memberships: { tenant_id: string; tenant_name: string; role: string }[] } | null>(null);
   const finishRunnerRef = useRef(createFinishRunner());
   const pipelineRequestRef = useRef(0);
 
-  function openConfirmRemoveAudio(id: string, type: "queued" | "uploaded") {
-    if (busy) return;
-    setConfirmAudioId(id);
-    setConfirmAudioType(type);
-  }
-
-  function closeConfirmRemoveAudio() {
-    if (deletingAudioId) return;
-    setConfirmAudioId(null);
-    setConfirmAudioType(null);
-  }
-
-  async function confirmRemoveAudio() {
-    if (!confirmAudioId || !confirmAudioType || deletingAudioId || !encounter) return;
-    setDeletingAudioId(confirmAudioId);
-    try {
-      if (confirmAudioType === "queued") {
-        const item = queuedFilesRef.current.find((queued) => queued.id === confirmAudioId);
-        if (item) {
-          await deleteQueuedReservation(item);
-          discardQueuedLocally(confirmAudioId);
-          showSuccessToast("Audio recording removed successfully");
-        }
-      } else {
-        await requestNoContent(`/v1/tenants/${encounter.tenant_id}/uploads/${confirmAudioId}`, { method: "DELETE" });
-        if (playingAudioId === confirmAudioId) setPlayingAudioId(null);
-        const audioEl = audioElementsRef.current.get(confirmAudioId);
-        if (audioEl) {
-          audioEl.pause();
-          audioEl.src = "";
-          audioElementsRef.current.delete(confirmAudioId);
-        }
-        setStoredUploads((current) => current.filter((upload) => upload.upload_id !== confirmAudioId));
-        showSuccessToast("Audio recording removed successfully");
-      }
-      closeConfirmRemoveAudio();
-    } catch (error) {
-      showErrorToast(error instanceof Error ? error.message : "Audio could not be removed.");
-    } finally {
-      setDeletingAudioId(null);
-    }
-  }
-
-  async function loadDraftDetails(forExecutionId?: string | null) {
-    if (!encounter) return;
+  async function loadDraftDetails(forExecutionId?: string | null): Promise<DraftDetails | null> {
+    if (!encounter) return null;
     try {
       const executionQuery = forExecutionId ? `?execution_id=${encodeURIComponent(forExecutionId)}` : "";
       const data = await requestJson<DraftDetails>('/v1/encounters/' + encounter.id + '/draft' + executionQuery);
       setDraftDetails(data);
-      if (data.sections) {
-        const clinicalNotes = Object.values(data.sections)
-          .map((s) => s.text)
-          .filter(Boolean)
-          .join('\n\n');
-        if (clinicalNotes.trim()) setNotes(clinicalNotes);
-      }
+      return data;
     } catch (error) {
       // Silently handle 404 or missing draft without triggering a full page crash/overlay
       const err = error as Error & { status?: number };
@@ -391,6 +325,7 @@ function CreateSummaryPageInner() {
       } else {
         console.error('Failed to load draft details:', error);
       }
+      return null;
     }
   }
 
@@ -402,17 +337,28 @@ function CreateSummaryPageInner() {
       // Stale response protection: ignore responses from superseded requests.
       if (requestId !== pipelineRequestRef.current) return null;
       setPipelineStatus(data);
-      if (data.draft_exists) {
-        // Only set finished/completed and fetch draft details if draft_exists is true
+      if (data.draft_exists && data.job_status === "completed") {
         setFinishState("completed");
-        if (!aiResponse) {
-          void loadDraftDetails();
+        try {
+          const executionQuery = data.execution_id ? `?execution_id=${encodeURIComponent(data.execution_id)}` : "";
+          const draft = await requestJson<DraftDetails>(`/v1/encounters/${encounterId}/draft${executionQuery}`);
+          if (!isReviewablePersistedDraft(data, draft, encounterId)) {
+            throw new Error("The persisted draft is missing or incomplete.");
+          }
+          setDraftDetails(draft);
+          setSummaryGenerationState("completed");
+        } catch (error) {
+          setFinishState("failed");
+          setSummaryGenerationState("failed");
+          setFinishError(error instanceof Error ? error.message : "The persisted draft could not be confirmed.");
         }
+      } else if (data.job_status === "failed" || data.overall_status === "error" || data.job_status === "completed") {
+        setFinishState("failed");
+        setSummaryGenerationState("failed");
+        setFinishError(data.errors.length > 0 ? data.errors.join(" ") : data.job_status === "completed" ? "AI processing completed without a persisted draft." : "AI processing failed.");
       } else if (data.job_status === "queued" || data.job_status === "running") {
         setFinishState("processing");
-      } else if (data.job_status === "failed" || data.overall_status === "error") {
-        setFinishState("failed");
-        setFinishError(data.errors.length > 0 ? data.errors.join(" ") : "AI processing failed.");
+        setSummaryGenerationState("in_progress");
       }
       return data;
     } catch (error) {
@@ -432,6 +378,20 @@ function CreateSummaryPageInner() {
         setPipelineLoading(false);
       }
     }
+  }
+
+  async function navigateToPersistedDraft(status: PipelineStatus | null, forExecutionId?: string | null) {
+    if (!encounter || !status || status.job_status !== "completed" || !["success", "partial"].includes(status.overall_status) || !status.draft_exists || !status.draft_version_id) {
+      throw new Error("Processing has not completed with a persisted draft. You can retry from this page.");
+    }
+    const executionId = forExecutionId || status.execution_id;
+    const draft = await loadDraftDetails(executionId);
+    if (!isReviewablePersistedDraft(status, draft, encounter.id)) {
+      throw new Error("A valid persisted draft could not be confirmed. You can retry from this page.");
+    }
+    setSummaryGenerationState("completed");
+    const executionQuery = executionId ? `?execution_id=${encodeURIComponent(executionId)}` : "";
+    router.push(`/review/${encounter.id}${executionQuery}`);
   }
 
   async function editSection(sectionKey: string, text: string) {
@@ -532,11 +492,9 @@ function CreateSummaryPageInner() {
   }
 
   const selectedPatient = patients.find((patient) => patient.id === patientId) || null;
-const documents = storedUploads.filter((upload) => !upload.content_type.startsWith("audio/"));
-const audioUploads = storedUploads.filter((upload) => upload.content_type.startsWith("audio/"));
+const documents = storedUploads;
 const acceptedDocumentCount = documents.filter((upload) => upload.processing_eligible).length;
 const documentQueue = queuedFiles.filter((item) => item.kind === "document");
-const audioQueue = queuedFiles.filter((item) => item.kind === "audio");
 const hasUnuploadedDocuments = documentQueue.some((item) => item.state !== "uploaded");
 const canContinueFromDocuments = acceptedDocumentCount > 0 && !busy && !hasUnuploadedDocuments;
 const isDoctor = currentUser?.memberships.some((m) => m.role === "doctor") ?? false;
@@ -598,7 +556,6 @@ useEffect(() => {
         : undefined;
       if (requestedDraft) {
         setEncounter(requestedDraft);
-        setNotes(requestedDraft.summary?.clinical_notes || "");
         setStep(2);
         void requestJson<StoredUpload[]>(`/v1/tenants/${requestedDraft.tenant_id}/uploads?encounter_id=${encodeURIComponent(requestedDraft.id)}`)
           .then(setStoredUploads)
@@ -697,7 +654,6 @@ async function continueFromPatient() {
       });
       setEncounter(current);
       setStoredUploads([]);
-      setNotes(current.summary?.clinical_notes || "");
       setDrafts((rows) => [current!, ...rows.filter((row) => row.id !== current!.id)]);
     } else if (storedUploads.length === 0) {
       await loadEncounterUploads(current);
@@ -711,59 +667,25 @@ async function continueFromPatient() {
 }
 
 function addFiles(fileList: FileList | null, kind: FileKind) {
-  if (!fileList) return;    const incoming = Array.from(fileList);
-  if (kind === "document") {
-    const candidate = incoming[0];
-    if (incoming.length > 1) setNotice("Choose one document at a time. The first selected file will be used.");
-    if (!candidate) return;
-    if (!fileContentType(candidate, kind)) {
-      setNotice(`${candidate.name}: unsupported document type.`);
-      return;
-    }
-    if (candidate.size === 0) {
-      setNotice(`${candidate.name}: empty files cannot be uploaded.`);
-      return;
-    }
-    void selectDocument(candidate);
+  if (!fileList) return;
+  const incoming = Array.from(fileList);
+  const candidate = incoming[0];
+  if (incoming.length > 1) setNotice("Choose one document at a time. The first selected file will be used.");
+  if (!candidate) return;
+  if (!fileContentType(candidate, kind)) {
+    setNotice(`${candidate.name}: unsupported document type.`);
     return;
   }
-  const errors: string[] = [];
-  incoming.forEach((file) => {
-    if (!fileContentType(file, kind)) {
-      errors.push(`${file.name}: unsupported audio type.`);
-    } else if (file.size === 0) {
-      errors.push(`${file.name}: empty files cannot be uploaded.`);
-    } else {
-      const id = crypto.randomUUID();
-      const previewUrl = createAudioPreview(file);
-      setQueuedFiles((current) => [...current, { id, file, kind, state: "ready", progress: 0, previewUrl }]);
-    }
-  });
-  setNotice(errors.join(" "));
-}
-
-function createAudioPreview(file: File): string {
-  return URL.createObjectURL(file);
-}
-
-function revokeAudioPreview(item: { previewUrl?: string } | null | undefined) {
-  if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
+  if (candidate.size === 0) {
+    setNotice(`${candidate.name}: empty files cannot be uploaded.`);
+    return;
+  }
+  void selectDocument(candidate);
 }
 
 function discardQueuedLocally(id: string) {
   const item = queuedFilesRef.current.find((queued) => queued.id === id);
-  if (item?.kind === "audio") {
-    revokeAudioPreview(item);
-    // Clean up audio element if exists
-    const audioEl = audioElementsRef.current.get(id);
-    if (audioEl) {
-      audioEl.pause();
-      audioEl.src = "";
-      audioElementsRef.current.delete(id);
-    }
-  } else {
-    revokeDocumentPreview(item || {});
-  }
+  revokeDocumentPreview(item || {});
   setQueuedFiles((current) => removeDocumentSelection(current, id));
   if (item?.uploadId) setStoredUploads((current) => current.filter((upload) => upload.upload_id !== item.uploadId));
 }
@@ -794,12 +716,6 @@ async function clearQueuedFiles() {
     if (item.state !== "uploaded") await deleteQueuedReservation(item);
     discardQueuedLocally(item.id);
   }
-  // Clean up any remaining audio elements
-  audioElementsRef.current.forEach((audioEl) => {
-    audioEl.pause();
-    audioEl.src = "";
-  });
-  audioElementsRef.current.clear();
 }
 
 async function selectDocument(file: File) {
@@ -859,13 +775,8 @@ async function uploadFile(item: QueuedFile) {
       onProgress: (progress) => updateQueued(item.id, { progress }),
       onUnauthorized: () => window.dispatchEvent(new Event("summary-auth-required")),
     });
-    if (item.kind === "document") {
-      updateQueued(item.id, { state: "uploaded", progress: 100, error: undefined });
-      showSuccessToast("Document uploaded successfully");
-    } else {
-      discardQueuedLocally(item.id);
-      showSuccessToast("Audio uploaded successfully");
-    }
+    updateQueued(item.id, { state: "uploaded", progress: 100, error: undefined });
+    showSuccessToast("Document uploaded successfully");
     await loadEncounterUploads(encounter);
   } catch (error) {
     const message = error instanceof Error ? error.message : "The file was not uploaded.";
@@ -885,147 +796,17 @@ async function uploadQueued(kind: FileKind) {
   setBusy(false);
 }
 
-function getAudioElement(id: string, src: string): HTMLAudioElement {
-  let audioEl = audioElementsRef.current.get(id);
-  if (!audioEl) {
-    audioEl = new Audio(src);
-    audioEl.preload = "metadata";
-    audioElementsRef.current.set(id, audioEl);
-  }
-  return audioEl;
-}
-
-function handleAudioPlay(itemId: string, src: string) {
-  const audioEl = getAudioElement(itemId, src);
-  if (audioEl.paused) {
-    // Pause any currently playing audio
-    audioElementsRef.current.forEach((el, id) => {
-      if (id !== itemId && !el.paused) {
-        el.pause();
-      }
-    });
-    // Set up event listeners once
-    if (!audioEl.dataset.listenersAdded) {
-      audioEl.addEventListener("ended", () => handleAudioEnded(itemId));
-      audioEl.addEventListener("error", () => handleAudioError(itemId));
-      audioEl.dataset.listenersAdded = "true";
-    }
-    audioEl.play().catch((error) => {
-      setNotice(`Unable to play audio: ${error.message}`);
-      setPlayingAudioId(null);
-    });
-    setPlayingAudioId(itemId);
-  } else {
-    audioEl.pause();
-    setPlayingAudioId(null);
-  }
-}
-
-function handleAudioEnded(itemId: string) {
-  const audioEl = audioElementsRef.current.get(itemId);
-  if (audioEl) {
-    audioEl.currentTime = 0;
-  }
-  setPlayingAudioId(null);
-}
-
-function handleAudioError(itemId: string) {
-  const audioEl = audioElementsRef.current.get(itemId);
-  if (audioEl) {
-    audioEl.src = "";
-  }
-  audioElementsRef.current.delete(itemId);
-  setNotice("Audio playback failed. The file may be unavailable.");
-  setPlayingAudioId(null);
-}
-
-// Clean up audio elements on unmount
-useEffect(() => {
-  return () => {
-    audioElementsRef.current.forEach((audioEl) => {
-      audioEl.pause();
-      audioEl.src = "";
-    });
-    audioElementsRef.current.clear();
-  };
-}, []);
-
-async function startRecording() {
-  setNotice("");
-  try {
-    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-      throw new Error("Audio recording is not supported by this browser. You can upload an audio file instead.");
-    }
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const preferredType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]
-      .find((type) => MediaRecorder.isTypeSupported(type));
-    const recorder = preferredType
-      ? new MediaRecorder(stream, { mimeType: preferredType })
-      : new MediaRecorder(stream);
-    streamRef.current = stream;
-    recordingChunks.current = [];
-    recorder.ondataavailable = (event) => { if (event.data.size) recordingChunks.current.push(event.data); };
-    recorder.onstop = () => {
-      const recordedType = recorder.mimeType || preferredType || "audio/webm";
-      const mimeType = recordedType.startsWith("audio/mp4") ? "audio/mp4" : "audio/webm";
-      const extension = mimeType === "audio/mp4" ? "m4a" : "webm";
-      const blob = new Blob(recordingChunks.current, { type: mimeType });
-      const file = new File([blob], `voice-note-${new Date().toISOString().replaceAll(":", "-")}.${extension}`, { type: mimeType });
-      if (file.size) {
-        const previewUrl = createAudioPreview(file);
-        setQueuedFiles((current) => [...current, { id: crypto.randomUUID(), file, kind: "audio", state: "ready", progress: 0, previewUrl }]);
-      } else {
-        setNotice("The recording was empty and was not added.");
-      }
-      streamRef.current?.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-      setRecording(false);
-    };
-    recorderRef.current = recorder;
-    recorder.start();
-    setRecording(true);
-  } catch (error) {
-    setNotice(error instanceof Error ? error.message : "Microphone access was not available.");
-  }
-}
-
-function stopRecording() {
-  if (recorderRef.current?.state === "recording") recorderRef.current.stop();
-}
-
-async function saveNotesAndReview() {
-  if (!encounter || busy) return;
-  if (audioQueue.length) {
-    setNotice("Upload or remove the queued audio files before continuing. Audio itself is optional.");
-    return;
-  }
-  setBusy(true);
-  setNotice("");
-  try {
-    const updated = await requestJson<Encounter>(`/v1/encounters/${encounter.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ clinical_notes: notes.trim() || null }),
-    });
-    setEncounter(updated);
-    setDrafts((rows) => rows.map((row) => row.id === updated.id ? updated : row));
-    await loadEncounterUploads(updated);
-    setStep(4);
-  } catch (error) {
-    setNotice(error instanceof Error ? error.message : "Notes could not be saved.");
-  } finally {
-    setBusy(false);
-  }
-}
-
 async function runAiProcessing() {
   if (!encounter || busy) return;
   if (finishState === "processing_accepted" || finishState === "processing") return;
   if (pipelineStatus?.draft_exists && pipelineStatus.job_status === "completed") {
-    // A draft already exists from a previous run; restore instead of reprocessing.
-    setFinishError("");
-    setFinishState("completed");
-    await loadDraftDetails();
-    showSuccessToast("Existing draft restored. A clinician must review it before approval.");
+    try {
+      await navigateToPersistedDraft(pipelineStatus);
+    } catch (error) {
+      setFinishState("failed");
+      setSummaryGenerationState("failed");
+      setFinishError(error instanceof Error ? error.message : "The persisted draft could not be confirmed.");
+    }
     return;
   }
 
@@ -1062,22 +843,14 @@ async function runAiProcessing() {
   setBusy(true);
   setFinishError("");
   setAiResponse(null);
-  setExecutionId(null);
   // Tell the UI the backend has accepted the start request before the
   // synchronous POST blocks, so stages no longer stay "Waiting".
   setFinishState("processing_accepted");
+  setSummaryGenerationState("in_progress");
   try {
     const result = await finishRunnerRef.current({
       encounterId: encounter.id,
-      save: async () => {
-        const updated = await requestJson<Encounter>(`/v1/encounters/${encounter.id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ clinical_notes: notes.trim() || null }),
-        });
-        setEncounter(updated);
-        setDrafts((rows) => rows.map((row) => row.id === updated.id ? updated : row));
-        return { id: updated.id };
-      },
+      save: async () => ({ id: encounter.id }),
       uploadsReady: async () => {
         for (let attempt = 0; attempt < 45; attempt += 1) {
           const rows = await requestJson<StoredUpload[]>(
@@ -1095,44 +868,35 @@ async function runAiProcessing() {
       process: async (id) => {
         const response = await requestJson<AiSummaryResponse>(`/v1/encounters/${id}/ai-summary`, { method: "POST" });
         setAiResponse(response);
-        if (response.execution_id) setExecutionId(response.execution_id);
         return response;
       },
       onState: (state) => {
         // The page owns "processing_accepted". The runner drives
-        // "processing" while the synchronous POST is in flight and
-        // "completed" once the persisted draft is confirmed.
-        if (state === "saving" || state === "starting") return;
+        // "processing" while the synchronous POST is in flight. Completion
+        // is set only after the pipeline and persisted draft are verified.
+        if (state === "saving" || state === "starting" || state === "completed") return;
         setFinishState(state);
       },
     });
     if (result) {
       const persisted = result.result as AiSummaryResponse;
       setAiResponse(persisted);
-      if (persisted.execution_id) {
-        setExecutionId(persisted.execution_id);
-      }
       // Poll the authoritative pipeline status until the job reaches a
       // terminal state so the UI (and any backend error messages) reflect
       // the real result of the synchronous POST.
       const terminalStatus = await awaitTerminalPipelineStatus(encounter.id);
-      if (terminalStatus?.job_status === "failed" || terminalStatus?.overall_status === "error") {
-        // loadPipelineStatus already surfaced the backend error details.
-        showErrorToast(finishError || "AI processing failed.");
-      } else {
-        setFinishState("completed");
-        await loadDraftDetails(persisted.execution_id);
-        showSuccessToast("AI draft generated. A clinician must review it before approval.");
-      }
+      await navigateToPersistedDraft(terminalStatus, persisted.execution_id);
     }
   } catch (error) {
     const err = (error instanceof Error ? error : new Error(String(error))) as Error & { status?: number };
     if (err.status === 409) {
       setFinishState("failed");
+      setSummaryGenerationState("failed");
       setFinishError("This summary has already been approved and cannot be regenerated.");
       showErrorToast("This summary has already been approved and cannot be regenerated.");
     } else {
       setFinishState("failed");
+      setSummaryGenerationState("failed");
       setFinishError(err.message || "AI processing could not be completed.");
       showErrorToast(err.message || "AI processing could not be completed.");
     }
@@ -1160,7 +924,6 @@ async function markComplete() {
     setEncounter(updated);
     setFinishState("review");
     showSuccessToast("Summary sent for clinician review.");
-    void router.push(`/review/${encounter.id}${executionId ? `?execution_id=${encodeURIComponent(executionId)}` : ""}`);
   } catch (error) {
     showErrorToast(error instanceof Error ? error.message : "The summary could not be sent for review.");
   } finally {
@@ -1237,18 +1000,17 @@ async function continueGenerating() {
     setEncounter(data.encounter || encounter);
     setIsGenerating(false);
     setNotice("Summary generation started.");
-    // Navigate to review page with execution_id
-    const executionId = data.execution_id || data.generation_id;
-    if (executionId) {
-      void router.push(`/review/${encounter.id}?execution_id=${encodeURIComponent(executionId)}`);
-    }
+    // The processing flow performs authoritative pipeline and persisted-draft
+    // checks before it is allowed to navigate to Doctor Review.
   } catch (error) {
     setNotice(error instanceof Error ? error.message : "Could not start generation.");
     setIsGenerating(false);
   }
 }
 
-const steps = ["Patient", "Documents", "Audio & Notes", "Review"];
+  const steps = ["Patient & Encounter", "Documents", "Doctor Review"];
+  const progressSteps = [...steps, "Summary Generation"];
+  const progressStep = summaryGenerationState === "pending" ? step : 4;
 
 return (
   <main className="patient-workspace create-summary-page">
@@ -1261,7 +1023,7 @@ return (
           </Link>
           <p className="eyebrow">CLINICAL DOCUMENTATION</p>
           <h1>Create Discharge Summary<span>.</span></h1>
-          <p className="patient-workspace-lead">Start with the patient&apos;s documents. Audio and notes are optional.</p>
+          <p className="patient-workspace-lead">Start with the patient&apos;s documents.</p>
           {encounter && (
             <div className="create-summary-save-status">
               <button className="secondary-button" type="button" onClick={() => void saveDraft()} disabled={busy}>
@@ -1281,29 +1043,19 @@ return (
         {notice && <div className="intake-feedback" role="status">{notice}</div>}
         {patientError && <div className="intake-feedback intake-feedback-error" role="alert"><span>{patientError}</span><button className="secondary-button" type="button" onClick={() => window.location.reload()}>Retry</button></div>}
 
-        {/* 4-step workflow stepper */}
+        {/* Three-step workflow stepper */}
         <nav className="workflow-stepper" aria-label="Discharge summary workflow" role="tablist">
           {steps.map((label, index) => (
             <Fragment key={label}>
               <div
-                className={`workflow-step ${
-                  index === 0 && step === 1
-                    || index === 1 && step === 2
-                    || index === 2 && step === 3
-                    || index === 3 && step === 4
-                      ? "current"
-                    : index === 0 && step > 1
-                    || index === 1 && step > 2
-                    || index === 2 && step > 3
-                      ? "complete" : ""
-                }`}
+                className={`workflow-step ${step === index + 1 ? "current" : step > index + 1 ? "complete" : ""}`}
                 key={label}
                 role="tab"
                 aria-selected={step === index + 1}
                 aria-current={step === index + 1 ? "step" : undefined}
               >
                 <span className="workflow-step-indicator">
-                  {(index === 0 && step > 1) || (index === 1 && step > 2) || (index === 2 && step > 3) ? <Icon name="check" size={14} /> : index + 1}
+                  {step > index + 1 ? <Icon name="check" size={14} /> : index + 1}
                 </span>
                 <span className="workflow-step-label">{label}</span>
               </div>
@@ -1444,7 +1196,7 @@ return (
                 </button>
               )}
               <div className="summary-file-list">
-                {storedUploads.filter((upload) => !upload.content_type.startsWith("audio/") && upload.upload_id !== documentQueue[0]?.uploadId).map((upload) => (
+                {storedUploads.filter((upload) => upload.upload_id !== documentQueue[0]?.uploadId).map((upload) => (
                   <div className="summary-file-row" key={upload.upload_id}>
                     <Icon name="file-text" size={18} /><div className="summary-file-main"><strong>{upload.original_filename}</strong><small>{upload.content_type.split("/").pop()?.toUpperCase()} · {formatSize(upload.expected_bytes)}</small></div><span className={`summary-file-status ${upload.status}`}>{statusText(upload.status)}</span>
                   </div>
@@ -1455,7 +1207,7 @@ return (
               <div className="create-actions">
                 <button className="secondary-button" type="button" onClick={() => setStep(1)}>Back</button>
                 <button className="primary-button" type="button" disabled={!canContinueFromDocuments} onClick={() => setStep(3)}>
-                  Continue to audio & notes <Icon name="arrow-right" size={16} />
+                  Continue to Doctor Review <Icon name="arrow-right" size={16} />
                 </button>
               </div>
               {!canContinueFromDocuments && (
@@ -1470,7 +1222,7 @@ return (
                     ? "Your document is uploading. You can continue when the upload finishes."
                     : documents.length > 0
                     ? "The upload is complete. Wait for validation to finish before continuing."
-                    : "Upload at least one document to continue. Audio and notes are optional."}
+                    : "Upload at least one document to continue."}
                 </p>
               )}
             </div>
@@ -1481,179 +1233,8 @@ return (
           <div>
             <header className="summary-panel-header">
               <div className="summary-panel-title">
-                <p className="summary-panel-eyebrow eyebrow">STEP 3 · AUDIO & NOTES</p>
-                <h2>Audio recording and clinical notes</h2>
-                <p className="summary-panel-subtitle">Both sections are optional. Continue without either when you are ready.</p>
-              </div>
-              <span className="summary-panel-patient-tag">{selectedPatient?.name || encounter.patient.name}</span>
-            </header>
-            <div className="summary-panel-body">
-              <section className="summary-optional-section">
-                <div className="summary-optional-heading">
-                  <div>
-                    <h3>Audio recording or file</h3>
-                    <p>Optional · recordings are stored privately and validated before processing.</p>
-                  </div>
-                  <Icon name="mic" size={20} />
-                </div>
-                <div className="summary-audio-actions">
-                  <button className="secondary-button" type="button" onClick={() => void startRecording()} disabled={recording || busy}>
-                    <Icon name="mic" size={16} /> {recording ? "Recording…" : "Start recording"}
-                  </button>
-                  {recording && <button className="secondary-button" type="button" onClick={stopRecording}>Stop recording</button>}
-                  <button className="secondary-button" type="button" onClick={() => audioInputRef.current?.click()} disabled={busy}>Upload audio file</button>
-                  <input ref={audioInputRef} className="visually-hidden" type="file" accept=".mp3,.wav,.m4a,.mp4,.webm,.ogg,audio/mpeg,audio/wav,audio/mp4,audio/webm,audio/ogg" multiple onChange={(event) => { addFiles(event.target.files, "audio"); event.target.value = ""; }} />
-                </div>
-                <div className="summary-file-list">
-                  {audioUploads.map((upload) => {
-                    const isPlaying = playingAudioId === upload.upload_id;
-                    const downloadUrl = `${API}/v1/tenants/${encounter.tenant_id}/uploads/${upload.upload_id}/download`;
-                    return (
-                      <div className="summary-audio-row" key={upload.upload_id}>
-                        <div className="summary-audio-player">
-                          <div className="audio-player-controls">
-                            <button
-                              type="button"
-                              className="audio-play-button"
-                              onClick={() => handleAudioPlay(upload.upload_id, downloadUrl)}
-                              aria-label={isPlaying ? `Pause ${upload.original_filename}` : `Play ${upload.original_filename}`}
-                              aria-pressed={isPlaying}
-                              disabled={!(upload.processing_eligible)}
-                            >
-                              <Icon name={isPlaying ? "pause" : "play"} size={20} />
-                            </button>
-                            <span className="audio-player-info">
-                              <strong>{upload.original_filename}</strong>
-                              <span className="audio-player-meta">
-                                <small>{formatSize(upload.expected_bytes)}</small>
-                              </span>
-                            </span>
-                          </div>
-                          <span className={`summary-file-status ${upload.status}`}>{statusText(upload.status)}</span>
-                          {!(upload.processing_eligible) && (
-                            <span className="audio-playback-unavailable" title="Audio is available after upload validation">
-                              <Icon name="shield-alert" size={16} />
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            className="summary-remove-audio"
-                            onClick={() => openConfirmRemoveAudio(upload.upload_id, "uploaded")}
-                            aria-label={`Remove audio: ${upload.original_filename}`}
-                            disabled={busy || deletingAudioId !== null}
-                          >
-                            <Icon name="trash-2" size={18} />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                  {audioQueue.map((item) => {
-                    const isPlaying = playingAudioId === item.id;
-                    const audioSrc = item.previewUrl;
-                    return (
-                      <div className="summary-audio-row" key={item.id}>
-                        <div className="summary-audio-player">
-                          {audioSrc && (
-                            <div className="audio-player-controls">
-                              <button
-                                type="button"
-                                className="audio-play-button"
-                                onClick={() => handleAudioPlay(item.id, audioSrc)}
-                                aria-label={isPlaying ? `Pause ${item.file.name}` : `Play ${item.file.name}`}
-                                aria-pressed={isPlaying}
-                                disabled={item.state === "uploading"}
-                              >
-                                <Icon name={isPlaying ? "pause" : "play"} size={20} />
-                              </button>
-                              <span className="audio-player-info">
-                                <strong className="audio-filename-queued" title="Click to preview before upload">
-                                  {item.file.name}
-                                </strong>
-                                <span className="audio-player-meta">
-                                  <small>{formatSize(item.file.size)}</small>
-                                  {item.error && <em>{item.error}</em>}
-                                </span>
-                              </span>
-                            </div>
-                          )}
-                          <span className={`summary-file-status ${item.state}`}>
-                            {item.state === "failed" ? "Upload failed" : item.state === "uploading" ? `Uploading ${item.progress}%` : "Ready to upload"}
-                          </span>
-                        </div>
-                        {item.state !== "uploading" && (
-                          <button
-                            type="button"
-                            className="summary-remove-audio"
-                            onClick={() => openConfirmRemoveAudio(item.id, "queued")}
-                            aria-label={`Remove audio: ${item.file.name}`}
-                            disabled={busy || deletingAudioId !== null}
-                          >
-                            <Icon name="trash-2" size={18} />
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                  {!audioUploads.length && !audioQueue.length && <p className="summary-empty-files">No audio added. That is fine.</p>}
-                </div>
-                {audioQueue.some((item) => item.state !== "uploading") && (
-                  <button className="secondary-button summary-upload-button" type="button" onClick={() => void uploadQueued("audio")} disabled={busy}>Upload selected audio</button>
-                )}
-              </section>
-              <label className="create-field summary-notes-field">
-                Additional notes <span>Optional</span>
-                <textarea rows={5} maxLength={100000} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Add context for the clinician reviewing this discharge summary." />
-                <small>Notes are saved to this encounter. Do not add unverified clinical information.</small>
-              </label>
-              <div className="create-actions">
-                <button className="secondary-button" type="button" onClick={() => setStep(2)}>Back</button>
-                <button className="primary-button" type="button" onClick={() => void saveNotesAndReview()} disabled={busy || audioQueue.length > 0}>
-                  {busy ? "Saving…" : "Continue to review"} <Icon name="arrow-right" size={16} />
-                </button>
-              </div>
-              {audioQueue.length > 0 && <p className="summary-inline-error">Upload or remove selected audio before continuing, or remove it to skip audio.</p>}
-            </div>
-            {/* Confirmation dialog for audio deletion */}
-            {confirmAudioId && (
-              <div className="confirm-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) closeConfirmRemoveAudio(); }}>
-                <section className="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-audio-title" aria-describedby="confirm-audio-desc">
-                  <div className="confirm-icon danger"><Icon name="shield-alert" size={22} /></div>
-                  <button type="button" className="confirm-close" onClick={closeConfirmRemoveAudio} disabled={deletingAudioId !== null} aria-label="Close confirmation">
-                    <Icon name="x" size={18} />
-                  </button>
-                  <p className="eyebrow">REMOVE AUDIO RECORDING</p>
-                  <h2 id="confirm-audio-title">Remove this audio recording?</h2>
-                  <p id="confirm-audio-desc">
-                    <strong>
-                      {confirmAudioType === "queued"
-                        ? queuedFiles.find((q) => q.id === confirmAudioId)?.file.name
-                        : audioUploads.find((u) => u.upload_id === confirmAudioId)?.original_filename}
-                    </strong>
-                  </p>
-                  <p className="confirm-warning">
-                    <Icon name="info" size={16} />
-                    {confirmAudioType === "queued"
-                      ? "This audio file will be removed from this encounter before upload. This cannot be undone."
-                      : "This stored audio attachment will be permanently removed from this encounter. This cannot be undone."}
-                  </p>
-                  <div className="confirm-actions">
-                    <button type="button" className="secondary-button" onClick={closeConfirmRemoveAudio} disabled={deletingAudioId !== null}>Cancel</button>
-                    <button type="button" className="confirm-danger" onClick={() => void confirmRemoveAudio()} disabled={deletingAudioId !== null}>
-                      {deletingAudioId !== null ? "Removing…" : <><Icon name="trash-2" size={16} /> Remove audio</>}
-                    </button>
-                  </div>
-                  </section>
-              </div>
-            )}            </div>
-        )}
-
-        {step === 4 && encounter && (
-          <div>
-            <header className="summary-panel-header">
-              <div className="summary-panel-title">
-                <p className="summary-panel-eyebrow eyebrow">STEP 4 · REVIEW</p>
-                <h2>Review your intake</h2>
+                <p className="summary-panel-eyebrow eyebrow">STEP 3 · DOCTOR REVIEW</p>
+                <h2>Generate a draft for Doctor Review</h2>
               </div>
               <span className="summary-panel-patient-tag">{selectedPatient?.name || encounter.patient.name}</span>
             </header>
@@ -1670,21 +1251,8 @@ return (
                   <small key={file.upload_id}>{file.original_filename} · {statusText(file.status)}</small>
                 ))}
               </div>
-              <div className="summary-review-block">
-                <span>Audio</span>
-                <strong>{audioUploads.length ? `${audioUploads.length} file${audioUploads.length === 1 ? "" : "s"}` : "Not added · optional"}</strong>
-                {audioUploads.map((file) => (
-                  <small key={file.upload_id}>{file.original_filename} · {statusText(file.status)}</small>
-                ))}
-              </div>
-              <div className="summary-review-block">
-                <span>Additional notes</span>
-                <strong>{notes.trim() ? "Added" : "Not added · optional"}</strong>
-                {notes.trim() && <p>{notes}</p>}
-              </div>
               <div className="summary-review-actions">
                 <button className="secondary-button" type="button" onClick={() => setStep(2)}>Change documents</button>
-                <button className="secondary-button" type="button" onClick={() => setStep(3)}>Change audio or notes</button>
               </div>
               {finishState === "idle" || finishState === "failed" || finishState === "awaiting_scan" || finishState === "scan_complete" ? (
                 <>
@@ -1726,12 +1294,12 @@ return (
                           ? "Wait for upload validation to finish before processing."
                           : finishState === "scan_complete"
                           ? "Generate the discharge-summary draft from your verified documents."
-                          : "We will extract text from uploaded PDFs and documents, run OCR when needed, transcribe optional audio with the configured speech provider (such as Whisper), normalize clinical information, generate a draft and validate it. Actual backend stage results will be shown below."}
+                          : "We will extract text from your documents, run OCR when needed, normalize clinical information, generate a draft and validate it. Actual backend stage results will be shown below."}
                       </p>
                     </div>
                   </div>
                   <div className="create-actions">
-                    <button className="secondary-button" type="button" onClick={() => setStep(3)} disabled={busy}>
+                    <button className="secondary-button" type="button" onClick={() => setStep(2)} disabled={busy}>
                       Back
                     </button>
                     <button
@@ -1961,44 +1529,51 @@ return (
               <div>
                 <Icon name="activity" size={16} />
                 <h3>Progress</h3>
-                <small>{step === 4 ? "Step 4 of 4 (Review)" : step === 3 ? "Step 3 of 4 (Audio & Notes)" : step === 2 ? "Step 2 of 4 (Documents)" : "Step 1 of 4 (Patient)"}</small>
+                <small>Step {progressStep} of {progressSteps.length} ({progressSteps[progressStep - 1]})</small>
               </div>
             </header>
             <div className="summary-progress-track">
-              <span style={{ width: `${step === 4 ? 100 : step === 3 ? 75 : step === 2 ? 50 : 25}%` }} />
+              <span style={{ width: `${(progressStep / progressSteps.length) * 100}%` }} />
             </div>
             <ol className="summary-details-checklist">
-              <li className={`step-item ${step >= 2 ? "complete" : step === 1 ? "current" : "pending"}`}>
-                <span className="check-icon">{step >= 2 ? <Icon name="check" size={12} /> : 1}</span>
-                <div className="step-text"><strong>Patient selected</strong><em>Chosen and encounter created</em></div>
-              </li>
-              <li className={`step-item ${documentsStepComplete ? "complete" : step === 2 ? "current" : "pending"}`}>
-                <span className="check-icon">{documentsStepComplete ? <Icon name="check" size={12} /> : 2}</span>
-                <div className="step-text">
-                  <strong>Documents</strong>
-                  <em>{documentQueue.some((item) => item.state === "uploading")
-                    ? "Uploading document…"
-                    : documentQueue.some((item) => item.state === "failed")
-                    ? "Upload failed · retry needed"
-                    : documentQueue.some((item) => item.state === "ready")
-                    ? "Selected · upload required"
-                    : documents.some((upload) => upload.status === "rejected")
-                    ? "Validation failed"
-                    : documentsStepComplete
-                    ? `${acceptedDocumentCount} document${acceptedDocumentCount === 1 ? "" : "s"} ready`
-                    : documents.length > 0
-                    ? "Validating upload…"
-                    : "No document uploaded"}</em>
-                </div>
-              </li>
-              <li className={`step-item ${step >= 4 ? "complete" : step === 3 ? "current" : "pending"}`}>
-                <span className="check-icon">{step >= 4 ? <Icon name="check" size={12} /> : 3}</span>
-                <div className="step-text"><strong>Audio & notes</strong><em>Recording and clinical context added</em></div>
-              </li>
-              <li className={`step-item ${step === 4 ? "current" : "pending"}`}>
-                <span className="check-icon">4</span>
-                <div className="step-text"><strong>Review and save draft</strong><em>Final check before submission</em></div>
-              </li>
+              {progressSteps.map((label, index) => {
+                const currentStep = index + 1;
+                const documentFailed = index === 1 && (documentQueue.some((item) => item.state === "failed") || documents.some((upload) => upload.status === "rejected"));
+                const doctorReviewComplete = index === 2 && Boolean(pipelineStatus?.doctor_review_completed);
+                const summaryFailed = index === 3 && summaryGenerationState === "failed";
+                const complete = index === 0 ? step > 1 : index === 1 ? documentsStepComplete : doctorReviewComplete || (index === 3 && summaryGenerationState === "completed");
+                const inProgress = index === 1
+                  ? documentQueue.some((item) => item.state === "uploading")
+                  : index === 2
+                  ? finishState === "review" && !doctorReviewComplete
+                  : index === 3 && summaryGenerationState === "in_progress";
+                const failed = documentFailed || summaryFailed;
+                const current = !complete && !failed && !inProgress && currentStep === step && index < 2;
+                const state = complete ? "complete" : failed ? "failed" : inProgress || current ? "current" : "pending";
+                const description = index === 0
+                  ? "Completed · patient selected and encounter created"
+                  : index === 1
+                  ? documentFailed ? "Failed · upload validation needs attention"
+                    : documentQueue.some((item) => item.state === "uploading") ? "In progress · uploading document…"
+                    : documentQueue.some((item) => item.state === "ready") ? "Pending · selected document needs upload"
+                    : documentsStepComplete ? `Completed · ${acceptedDocumentCount} document${acceptedDocumentCount === 1 ? "" : "s"} ready`
+                    : documents.length > 0 ? "Pending · upload validation in progress" : "Pending · no document uploaded"
+                  : index === 2
+                  ? doctorReviewComplete ? "Completed · clinician review recorded"
+                    : finishState === "review" ? "In progress · awaiting clinician review"
+                    : summaryGenerationState === "completed" ? "Pending · clinician review and approval required"
+                    : "Pending · waiting for the generated draft"
+                  : summaryFailed ? finishError || pipelineStatus?.errors.join(" ") || "Failed · processing needs attention"
+                    : summaryGenerationState === "in_progress" ? "In progress · generating and validating draft"
+                    : summaryGenerationState === "completed" ? "Completed · persisted draft is ready"
+                    : "Pending · ready to generate the draft";
+                return (
+                  <li className={`step-item ${state}`} key={label}>
+                    <span className="check-icon">{complete ? <Icon name="check" size={12} /> : failed ? "!" : currentStep}</span>
+                    <div className="step-text"><strong>{label}</strong><em>{description}</em></div>
+                  </li>
+                );
+              })}
             </ol>
           </section>
         </aside>
