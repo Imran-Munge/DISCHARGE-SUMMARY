@@ -281,6 +281,26 @@ class TestMockNormalizationService(unittest.TestCase):
         self.assertEqual(result.data.encounter_dates.admission_date.selected_value, "12/25/2025")
         self.assertEqual(result.data.encounter_dates.discharge_date.selected_value, "01/05/2026")
 
+    def test_written_month_dates_with_times(self):
+        context = _make_context(
+            transcripts=[
+                "Admission date: 03 November 2026 at 09:40. "
+                "Discharge date: 07 November 2026, 11:30."
+            ],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+
+        result = self.service.normalize(context)
+
+        self.assertEqual(
+            result.data.encounter_dates.admission_date.selected_value,
+            "03 November 2026",
+        )
+        self.assertEqual(
+            result.data.encounter_dates.discharge_date.selected_value,
+            "07 November 2026",
+        )
+
     def test_medication_dosage_preservation(self):
         """Medication dosage values should be preserved."""
         context = _make_context(
@@ -503,6 +523,59 @@ class TestEvidenceProvenance(unittest.TestCase):
         # At least one evidence reference should be native
         native_refs = [er for er in dob.evidence_references if er.evidence_source == "native"]
         self.assertGreaterEqual(len(native_refs), 1)
+
+    def test_normalized_values_keep_exact_supporting_text(self):
+        """Clinical values should cite the source passage that supports them."""
+        upload_id = uuid4()
+        doc_ref = f"upload:{upload_id}#page:1"
+        text = (
+            "Patient DOB: 01/15/1980.\n"
+            "Past medical history: diabetes mellitus.\n"
+            "Cardiovascular exam shows normal heart sounds.\n"
+            "Patient underwent surgery for appendix removal.\n"
+            "MRI ordered."
+        )
+        context = self._make_evidence_context(
+            document_page_sources={upload_id: [(doc_ref, text)]},
+            artifacts=[self._make_evidence_artifact(upload_id)],
+            document_evidence_sources={
+                upload_id: [
+                    EvidenceSourceInfo(
+                        source_reference=doc_ref,
+                        text=text,
+                        evidence_source="native",
+                        page_number=1,
+                        ocr_word_ids=None,
+                    )
+                ]
+            },
+        )
+
+        result = self.service.normalize(context)
+        values = [
+            result.data.patient_demographics.date_of_birth,
+            result.data.history[0].text,
+            result.data.examination_findings[0].finding,
+            result.data.procedures[0].name,
+            result.data.investigations[0].name,
+        ]
+
+        for value in values:
+            self.assertTrue(value.evidence_references)
+            for evidence in value.evidence_references:
+                self.assertIn(evidence.supporting_text, text)
+            for source in value.source_references:
+                self.assertIn(source.raw_text, text)
+
+        dob = result.data.patient_demographics.date_of_birth
+        self.assertEqual(len(dob.evidence_references), 1)
+        self.assertEqual(
+            result.data.history[0].text.selected_value, "diabetes mellitus"
+        )
+        self.assertEqual(
+            result.data.examination_findings[0].finding.selected_value,
+            "Cardiovascular exam shows normal heart sounds",
+        )
 
     def test_ocr_provenance(self):
         """OCR-extracted text should be classified as evidence_source='ocr'."""
