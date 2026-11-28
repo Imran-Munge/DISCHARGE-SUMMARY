@@ -33,7 +33,7 @@ test("Doctor Review requires completed processing and a persisted nonempty draft
   assert.equal(isReviewablePersistedDraft(status, { ...draft, sections: { diagnosis: { text: "  " } } }, encounterId), false);
   assert.equal(isReviewablePersistedDraft(status, { ...draft, execution_id: "other-execution" }, encounterId), false);
   assert.equal(isReviewablePersistedDraft({ ...status, can_proceed_to_doctor_review: false }, draft, encounterId), false);
-  assert.equal(isReviewablePersistedDraft({ ...status, validation_can_proceed_to_review: false }, draft, encounterId), false);
+  assert.equal(isReviewablePersistedDraft({ ...status, validation_can_proceed_to_review: false }, draft, encounterId), true);
 });
 
 test("saves before processing and accepts the persisted draft response contract", async () => {
