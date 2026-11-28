@@ -27,6 +27,13 @@ test("review decisions only show success after the backend confirms the expected
   const confirmation = page.indexOf("result.summary?.status !== expectedStatus", decisionStart);
   assert.ok(decisionStart >= 0 && confirmation > decisionStart && success > confirmation);
   assert.match(page.slice(decisionStart, success), /method: "PATCH"/);
+  assert.match(page.slice(decisionStart, success), /acknowledge_unresolved_findings: decision === "approve" && acknowledgeFindings/);
+});
+
+test("unresolved validation findings stay visible and require explicit approval acknowledgment", () => {
+  assert.match(page, /Clinical attention flags:/);
+  assert.match(page, /I reviewed the unresolved clinical findings above and acknowledge them for this approval\./);
+  assert.match(page, /confirmDecision === "approve" && hasValidationFindings && !acknowledgeFindings/);
 });
 
 test("PDF generation and download are scoped to the reviewed draft version", () => {
