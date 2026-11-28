@@ -1,8 +1,7 @@
 """Cloudflare R2 (S3-compatible) storage adapter for private patient documents and photos.
 
-This module provides a unified storage interface that replaces Cloudinary
-for all private file operations. It uses boto3 with R2 endpoint configuration
-and implements the same security guarantees as the Cloudinary adapters.
+This module provides the unified storage interface for private file operations.
+It uses boto3 with R2 endpoint configuration.
 
 Key security features:
 - Private bucket enforcement (R2 buckets are private by default)
@@ -72,8 +71,7 @@ def _verify_tenant_in_key(tenant_id: UUID, object_key: str, expected_prefix: str
 def _resize_image_if_needed(body: bytes, content_type: str, max_dimension: int = 512, quality: int = 85) -> bytes:
     """Resize image to fit within max_dimension x max_dimension.
 
-    Uses Pillow for server-side transformation (R2 doesn't support
-    on-the-fly transformations like Cloudinary).
+    Uses Pillow for server-side image transformation.
     """
     try:
         image = Image.open(io.BytesIO(body))
@@ -111,8 +109,7 @@ class R2Storage:
     """Unified R2 storage adapter for documents, audio, PDFs, and patient photos.
 
     All operations use tenant-scoped keys and short-lived presigned URLs.
-    Implements the same interface as CloudinaryUploadStorage and
-    CloudinaryPatientPhotoStorage for drop-in replacement.
+    Handles private uploads, documents, audio, PDFs, and patient photos.
     """
 
     def __init__(self) -> None:
@@ -471,12 +468,14 @@ class R2Storage:
         tenant_id: UUID,
         encounter_id: UUID,
         pdf_bytes: bytes,
+        draft_version_id: UUID | None = None,
     ) -> str:
         """Store a generated PDF.
 
         Returns the R2 object key for database storage.
         """
-        object_key = f"{PDF_PREFIX}/{tenant_id}/{encounter_id}"
+        version_suffix = f"/versions/{draft_version_id}" if draft_version_id else ""
+        object_key = f"{PDF_PREFIX}/{tenant_id}/{encounter_id}{version_suffix}"
         try:
             self.client.put_object(
                 Bucket=self.bucket,
@@ -576,7 +575,6 @@ def get_storage() -> R2Storage:
     """Get the configured storage backend.
 
     Returns R2Storage if R2 is configured, otherwise raises StorageUnavailable.
-    Cloudinary adapters are kept separate for migration/dual-read support.
     """
     return R2Storage()
 
