@@ -3,7 +3,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session, joinedload
 
@@ -38,6 +38,7 @@ from app.services.ai.dependencies import get_pipeline_orchestrator
 from app.services.ai.pipeline import PipelineOrchestrator
 from app.services.audit import record_event
 from app.services.pdf import generate_discharge_summary_pdf, get_pdf_download_url
+from app.services.storage import StorageUnavailable
 
 router = APIRouter(prefix="/v1", tags=["encounters"])
 
@@ -603,6 +604,8 @@ def generate_ai_summary(
 )
 def initiate_doctor_review(
     encounter_id: UUID,
+    execution_id: UUID | None = Query(default=None),
+    draft_version_id: UUID | None = Query(default=None),
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_tenant_db),
 ) -> EncounterResponse:
@@ -627,20 +630,60 @@ def initiate_doctor_review(
             detail="Only draft summaries can be sent to doctor review",
         )
 
-    # Find the latest draft version for this encounter
-    latest_version = db.scalar(
-        select(DraftVersion)
-        .where(DraftVersion.encounter_id == encounter_id)
-        .order_by(DraftVersion.version_number.desc())
-        .limit(1)
+    version_query = select(DraftVersion).where(
+        DraftVersion.tenant_id == tenant_id,
+        DraftVersion.encounter_id == encounter_id,
     )
+    if execution_id is not None:
+        version_query = version_query.join(
+            GenerationRun, DraftVersion.generation_id == GenerationRun.id
+        ).where(
+            GenerationRun.tenant_id == tenant_id,
+            GenerationRun.encounter_id == encounter_id,
+            GenerationRun.execution_id == execution_id,
+        )
+    if draft_version_id is not None:
+        version_query = version_query.where(DraftVersion.id == draft_version_id)
+    latest_version = db.scalar(version_query.order_by(DraftVersion.version_number.desc()).limit(1))
     if latest_version is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No draft version found for this encounter",
         )
 
-    # Create doctor review record
+    content = latest_version.content if isinstance(latest_version.content, dict) else {}
+    sections = content.get("sections")
+    has_reviewable_content = bool(
+        content.get("status") == "draft"
+        and content.get("requires_clinician_review") is True
+        and isinstance(sections, dict)
+        and any(isinstance(section, dict) and str(section.get("text", "")).strip() for section in sections.values())
+    )
+    validation = db.scalar(select(ValidationResult).where(
+        ValidationResult.tenant_id == tenant_id,
+        ValidationResult.encounter_id == encounter_id,
+        ValidationResult.generation_run_id == latest_version.generation_id,
+    ))
+    if not has_reviewable_content or validation is None or not validation.can_proceed_to_review:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This draft has not passed validation for doctor review")
+
+    existing_reviews = db.scalars(select(DoctorReview).where(
+        DoctorReview.tenant_id == tenant_id,
+        DoctorReview.encounter_id == encounter_id,
+        DoctorReview.draft_version_id == latest_version.id,
+    ).order_by(DoctorReview.reviewed_at.desc())).all()
+    if summary.status == "in_review":
+        if not existing_reviews:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Review is already in progress for another draft")
+        if latest_version.status == "draft":
+            latest_version.status = "in_review"
+            db.commit()
+        return _response(encounter, db.get(Patient, encounter.patient_id))
+    if latest_version.status not in ("draft", "in_review"):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only a draft version can be sent to doctor review")
+
+    # Create one pending review record for this version. Retrying after a
+    # successful initiation returns the existing in-review state above.
     review = DoctorReview(
         tenant_id=tenant_id,
         encounter_id=encounter_id,
@@ -653,6 +696,7 @@ def initiate_doctor_review(
 
     # Update summary status to in_review
     summary.status = "in_review"
+    latest_version.status = "in_review"
     summary.updated_by_user_id = identity.user.id
 
     record_event(
@@ -679,6 +723,8 @@ def initiate_doctor_review(
 def decide_doctor_review(
     encounter_id: UUID,
     payload: DoctorReviewDecisionRequest,
+    execution_id: UUID | None = Query(default=None),
+    draft_version_id: UUID | None = Query(default=None),
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_tenant_db),
 ) -> EncounterResponse:
@@ -711,18 +757,52 @@ def decide_doctor_review(
             detail="Decision must be 'approved', 'rejected', or 'requested_changes'",
         )
 
-    # Find the latest doctor review for this encounter
-    review = db.scalar(
-        select(DoctorReview)
-        .where(DoctorReview.encounter_id == encounter_id)
-        .order_by(DoctorReview.reviewed_at.desc())
-        .limit(1)
+    review_query = select(DoctorReview).where(
+        DoctorReview.tenant_id == tenant_id,
+        DoctorReview.encounter_id == encounter_id,
     )
+    if draft_version_id is not None:
+        review_query = review_query.where(DoctorReview.draft_version_id == draft_version_id)
+    if execution_id is not None:
+        review_query = review_query.join(
+            DraftVersion, DoctorReview.draft_version_id == DraftVersion.id
+        ).join(GenerationRun, DraftVersion.generation_id == GenerationRun.id).where(
+            DraftVersion.tenant_id == tenant_id,
+            DraftVersion.encounter_id == encounter_id,
+            GenerationRun.tenant_id == tenant_id,
+            GenerationRun.encounter_id == encounter_id,
+            GenerationRun.execution_id == execution_id,
+        )
+    review = db.scalar(review_query.order_by(DoctorReview.reviewed_at.desc()).limit(1))
     if review is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No doctor review found for this encounter",
         )
+
+    reviewed_version = db.scalar(select(DraftVersion).where(
+        DraftVersion.id == review.draft_version_id,
+        DraftVersion.tenant_id == tenant_id,
+        DraftVersion.encounter_id == encounter_id,
+    ))
+    if reviewed_version is None or (draft_version_id is not None and reviewed_version.id != draft_version_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No doctor review found for this draft")
+    if execution_id is not None:
+        matching_execution = db.scalar(select(GenerationRun.id).where(
+            GenerationRun.id == reviewed_version.generation_id,
+            GenerationRun.tenant_id == tenant_id,
+            GenerationRun.encounter_id == encounter_id,
+            GenerationRun.execution_id == execution_id,
+        ))
+        if matching_execution is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No doctor review found for this draft")
+    validation = db.scalar(select(ValidationResult).where(
+        ValidationResult.tenant_id == tenant_id,
+        ValidationResult.encounter_id == encounter_id,
+        ValidationResult.generation_run_id == reviewed_version.generation_id,
+    ))
+    if decision == "approved" and (validation is None or not validation.can_proceed_to_review):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This draft has not passed validation and cannot be approved")
 
     # Update review decision
     review.decision = decision
@@ -731,14 +811,19 @@ def decide_doctor_review(
     # Update summary status based on decision
     if decision == "approved":
         summary.status = "approved"
+        reviewed_version.status = "approved"
+        reviewed_version.approved_by_user_id = identity.user.id
+        reviewed_version.approved_at = datetime.now(timezone.utc)
     elif decision == "rejected":
         # Rejection returns the draft to 'draft' for clinician rework. The
         # decision='rejected' audit record is preserved in doctor_reviews.
         # 'rejected' is not a valid discharge_summary.status (CK constraint),
         # so it must not be written there.
         summary.status = "draft"
+        reviewed_version.status = "draft"
     else:
         summary.status = "draft"
+        reviewed_version.status = "draft"
     summary.updated_by_user_id = identity.user.id
 
     record_event(
@@ -766,6 +851,7 @@ def decide_doctor_review(
 )
 def get_draft_details(
     encounter_id: UUID,
+    execution_id: UUID | None = Query(default=None),
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_tenant_db),
 ) -> DraftDetailsResponse:
@@ -784,12 +870,23 @@ def get_draft_details(
             detail="No discharge summary found for this encounter",
         )
 
-    # Find the latest draft version for this encounter
+    # Resolve an explicitly requested execution through its GenerationRun.
+    # The tenant and encounter predicates make mismatches indistinguishable
+    # from missing drafts and keep the endpoint safe under both RLS and SQLite.
+    version_query = select(DraftVersion).where(
+        DraftVersion.tenant_id == tenant_id,
+        DraftVersion.encounter_id == encounter_id,
+    )
+    if execution_id is not None:
+        version_query = version_query.join(
+            GenerationRun, DraftVersion.generation_id == GenerationRun.id
+        ).where(
+            GenerationRun.tenant_id == tenant_id,
+            GenerationRun.encounter_id == encounter_id,
+            GenerationRun.execution_id == execution_id,
+        )
     latest_version = db.scalar(
-        select(DraftVersion)
-        .where(DraftVersion.encounter_id == encounter_id)
-        .order_by(DraftVersion.version_number.desc())
-        .limit(1)
+        version_query.order_by(DraftVersion.version_number.desc()).limit(1)
     )
     if latest_version is None:
         raise HTTPException(
@@ -798,9 +895,18 @@ def get_draft_details(
         )
 
     # Find the latest validation result
+    generation_run = db.scalar(select(GenerationRun).where(
+        GenerationRun.id == latest_version.generation_id,
+        GenerationRun.tenant_id == tenant_id,
+        GenerationRun.encounter_id == encounter_id,
+    ))
     validation_result = db.scalar(
         select(ValidationResult)
-        .where(ValidationResult.encounter_id == encounter_id)
+        .where(
+            ValidationResult.encounter_id == encounter_id,
+            ValidationResult.tenant_id == tenant_id,
+            ValidationResult.generation_run_id == latest_version.generation_id,
+        )
         .order_by(ValidationResult.created_at.desc())
         .limit(1)
     )
@@ -816,6 +922,7 @@ def get_draft_details(
                 section_key=key,
                 text=section_data.get("text", ""),
                 source_references=list(section_data.get("source_references", [])),
+                evidence_references=section_data.get("evidence_references", []),
                 missing_information=list(section_data.get("missing_information", [])),
                 conflicts=list(section_data.get("conflicts", [])),
             )
@@ -830,13 +937,23 @@ def get_draft_details(
                 "source_references": list(issue.source_references),
                 "section": issue.section,
             })
+    draft_warnings = list(content.get("global_warnings", [])) if isinstance(content, dict) else []
+    if (
+        validation_result is not None
+        and validation_result.status in ("warnings", "info_only")
+        and validation_result.summary
+    ):
+        draft_warnings.append(validation_result.summary)
 
     return DraftDetailsResponse(
         encounter_id=encounter_id,
+        draft_version_id=latest_version.id,
+        execution_id=generation_run.execution_id if generation_run else None,
         summary_status=summary.status,
         version_number=latest_version.version_number,
         sections=section_responses,
         validation_issues=validation_issues,
+        warnings=list(dict.fromkeys(draft_warnings)),
         missing_information=list(content.get("missing_information", [])) if isinstance(content, dict) else [],
         conflicts=list(content.get("conflicts", [])) if isinstance(content, dict) else [],
         requires_clinician_review=True,
@@ -940,6 +1057,7 @@ def generate_pdf(
     encounter_id: UUID,
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_tenant_db),
+    draft_version_id: UUID | None = None,
 ) -> PDFGenerationResponse:
     """Generate a PDF from an approved draft version.
 
@@ -960,55 +1078,96 @@ def generate_pdf(
             detail="Only approved summaries can generate a PDF",
         )
 
-    # Find the latest draft version
-    latest_version = db.scalar(
-        select(DraftVersion)
-        .where(DraftVersion.encounter_id == encounter_id)
-        .order_by(DraftVersion.version_number.desc())
-        .limit(1)
+    version_query = select(DraftVersion).where(
+        DraftVersion.tenant_id == tenant_id,
+        DraftVersion.encounter_id == encounter_id,
+        DraftVersion.status == "approved",
     )
+    if draft_version_id is not None:
+        version_query = version_query.where(DraftVersion.id == draft_version_id)
+    latest_version = db.scalar(version_query.order_by(DraftVersion.version_number.desc()).limit(1).with_for_update())
     if latest_version is None:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No draft version found for this encounter",
+            status_code=status.HTTP_409_CONFLICT,
+            detail="No matching approved draft version found for this encounter",
         )
+
+    draft_content = latest_version.content if isinstance(latest_version.content, dict) else {}
+    draft_sections = draft_content.get("sections")
+    if (
+        latest_version.approved_by_user_id is None
+        or latest_version.approved_at is None
+        or draft_content.get("status") != "draft"
+        or draft_content.get("requires_clinician_review") is not True
+        or not isinstance(draft_sections, dict)
+        or not any(isinstance(section, dict) and str(section.get("text", "")).strip() for section in draft_sections.values())
+    ):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Approved draft content is incomplete")
+    validation = db.scalar(select(ValidationResult).where(
+        ValidationResult.tenant_id == tenant_id,
+        ValidationResult.encounter_id == encounter_id,
+        ValidationResult.generation_run_id == latest_version.generation_id,
+    ))
+    approval_review = db.scalar(select(DoctorReview).where(
+        DoctorReview.tenant_id == tenant_id,
+        DoctorReview.encounter_id == encounter_id,
+        DoctorReview.draft_version_id == latest_version.id,
+        DoctorReview.decision == "approved",
+        DoctorReview.reviewer_user_id == latest_version.approved_by_user_id,
+    ))
+    if validation is None or not validation.can_proceed_to_review or approval_review is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Draft approval or validation could not be verified")
 
     # Check if a completed PDF already exists
     existing_pdf = db.scalar(
         select(GeneratedPDF)
-        .where(GeneratedPDF.encounter_id == encounter_id)
-        .where(GeneratedPDF.status == "completed")
+        .where(
+            GeneratedPDF.tenant_id == tenant_id,
+            GeneratedPDF.encounter_id == encounter_id,
+            GeneratedPDF.draft_version_id == latest_version.id,
+        )
         .order_by(GeneratedPDF.created_at.desc())
         .limit(1)
+        .with_for_update()
     )
-    if existing_pdf is not None:
+    if existing_pdf is not None and existing_pdf.status == "completed":
+        try:
+            existing_download_url = get_pdf_download_url(existing_pdf.storage_key, tenant_id)
+        except StorageUnavailable as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Private PDF download is temporarily unavailable") from exc
         return PDFGenerationResponse(
             encounter_id=encounter_id,
             status="completed",
             generation_date=existing_pdf.generation_date,
-            download_url=get_pdf_download_url(existing_pdf.storage_key, tenant_id),
+            download_url=existing_download_url,
         )
 
-    # Create a new PDF record
-    pdf_record = GeneratedPDF(
-        tenant_id=tenant_id,
-        encounter_id=encounter_id,
-        draft_version_id=latest_version.id,
-        status="pending",
-    )
-    db.add(pdf_record)
-    db.flush()
+    pdf_record = existing_pdf
+    if pdf_record is None:
+        pdf_record = GeneratedPDF(
+            tenant_id=tenant_id,
+            encounter_id=encounter_id,
+            draft_version_id=latest_version.id,
+            storage_key=f"generated-pdfs/{tenant_id}/{encounter_id}/versions/{latest_version.id}",
+            status="pending",
+        )
+        db.add(pdf_record)
+    else:
+        pdf_record.status = "pending"
+        pdf_record.failure_reason = None
+    pdf_record.generation_attempts = (pdf_record.generation_attempts or 0) + 1
+    db.commit()
 
     record_event(
         db,
-        action="encounter.pdf.generated",
+        action="encounter.pdf.generation.initiated",
         resource_type="encounter",
         outcome="success",
         actor_user_id=identity.user.id,
         actor_type="user",
         tenant_id=tenant_id,
         resource_id=encounter_id,
-        reason_code="generation_initiated",
+        reason_code="generation_started",
     )
     db.commit()
 
@@ -1022,20 +1181,52 @@ def generate_pdf(
         db.commit()
         db.refresh(pdf_record)
     except Exception as exc:
+        db.rollback()
+        pdf_record = db.get(GeneratedPDF, pdf_record.id)
         pdf_record.status = "failed"
         pdf_record.failure_reason = str(exc)
+        db.commit()
+        record_event(
+            db,
+            action="encounter.pdf.generated",
+            resource_type="encounter",
+            outcome="failure",
+            actor_user_id=identity.user.id,
+            actor_type="user",
+            tenant_id=tenant_id,
+            resource_id=encounter_id,
+            reason_code="generation_or_storage_failed",
+        )
         db.commit()
         return PDFGenerationResponse(
             encounter_id=encounter_id,
             status="failed",
-            failure_reason=str(exc),
+            failure_reason="PDF generation or private storage failed.",
         )
+
+    record_event(
+        db,
+        action="encounter.pdf.generated",
+        resource_type="encounter",
+        outcome="success",
+        actor_user_id=identity.user.id,
+        actor_type="user",
+        tenant_id=tenant_id,
+        resource_id=encounter_id,
+        reason_code="pdf_generated",
+    )
+    db.commit()
+
+    try:
+        download_url = get_pdf_download_url(pdf_record.storage_key, tenant_id)
+    except StorageUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="PDF was stored but a private download URL could not be prepared") from exc
 
     return PDFGenerationResponse(
         encounter_id=encounter_id,
         status="completed",
         generation_date=pdf_record.generation_date,
-        download_url=get_pdf_download_url(pdf_record.storage_key, tenant_id),
+        download_url=download_url,
     )
 
 
@@ -1048,6 +1239,7 @@ def download_pdf(
     encounter_id: UUID,
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_tenant_db),
+    draft_version_id: UUID | None = None,
 ) -> PDFDownloadResponse:
     """Get a secure download URL for the approved PDF.
 
@@ -1068,18 +1260,56 @@ def download_pdf(
             detail="Only approved summaries have a PDF available",
         )
 
-    pdf_record = db.scalar(
-        select(GeneratedPDF)
-        .where(GeneratedPDF.encounter_id == encounter_id)
-        .where(GeneratedPDF.status == "completed")
-        .order_by(GeneratedPDF.created_at.desc())
-        .limit(1)
+    pdf_query = select(GeneratedPDF).join(
+        DraftVersion, GeneratedPDF.draft_version_id == DraftVersion.id
+    ).where(
+        GeneratedPDF.tenant_id == tenant_id,
+        GeneratedPDF.encounter_id == encounter_id,
+        GeneratedPDF.status == "completed",
+        DraftVersion.tenant_id == tenant_id,
+        DraftVersion.encounter_id == encounter_id,
+        DraftVersion.status == "approved",
     )
+    if draft_version_id is not None:
+        pdf_query = pdf_query.where(GeneratedPDF.draft_version_id == draft_version_id)
+    pdf_record = db.scalar(pdf_query.order_by(GeneratedPDF.created_at.desc()).limit(1))
     if pdf_record is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No completed PDF found for this encounter",
         )
+
+    approved_version = db.scalar(select(DraftVersion).where(
+        DraftVersion.id == pdf_record.draft_version_id,
+        DraftVersion.tenant_id == tenant_id,
+        DraftVersion.encounter_id == encounter_id,
+        DraftVersion.status == "approved",
+        DraftVersion.approved_by_user_id.is_not(None),
+        DraftVersion.approved_at.is_not(None),
+    ))
+    validation = None
+    approval_review = None
+    if approved_version is not None:
+        validation = db.scalar(select(ValidationResult).where(
+            ValidationResult.tenant_id == tenant_id,
+            ValidationResult.encounter_id == encounter_id,
+            ValidationResult.generation_run_id == approved_version.generation_id,
+            ValidationResult.can_proceed_to_review.is_(True),
+        ))
+        approval_review = db.scalar(select(DoctorReview).where(
+            DoctorReview.tenant_id == tenant_id,
+            DoctorReview.encounter_id == encounter_id,
+            DoctorReview.draft_version_id == pdf_record.draft_version_id,
+            DoctorReview.decision == "approved",
+            DoctorReview.reviewer_user_id == approved_version.approved_by_user_id,
+        ))
+    if approved_version is None or validation is None or approval_review is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Approved draft or validation could not be verified")
+
+    try:
+        download_url = get_pdf_download_url(pdf_record.storage_key, tenant_id)
+    except StorageUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Private PDF download is temporarily unavailable") from exc
 
     record_event(
         db,
@@ -1098,9 +1328,7 @@ def download_pdf(
     pdf_record.download_count = (pdf_record.download_count or 0) + 1
     db.commit()
 
-    return PDFDownloadResponse(
-        download_url=get_pdf_download_url(pdf_record.storage_key, tenant_id),
-    )
+    return PDFDownloadResponse(download_url=download_url)
 
 
 @router.patch("/encounters/{encounter_id}", response_model=EncounterResponse)
