@@ -64,6 +64,7 @@ function ReviewPageInner() {
   const [reviewRetry, setReviewRetry] = useState(0);
   const [decisionComplete, setDecisionComplete] = useState(false);
   const [lastDecision, setLastDecision] = useState<"approved" | "rejected" | "requested_changes" | null>(null);
+  const [acknowledgeFindings, setAcknowledgeFindings] = useState(false);
   const reviewReadyRef = useRef(false);
   const reviewErrorRef = useRef<string | null>(null);
 
@@ -71,6 +72,7 @@ function ReviewPageInner() {
   const showErrorToast = useCallback((message: string) => addToast(message, "error"), [addToast]);
 
   const isDoctor = currentUser?.memberships.some((m) => m.role === "doctor") ?? false;
+  const hasValidationFindings = Boolean(draft?.validation_issues.length);
 
   const reviewQuery = (value: DraftDetails) => {
     const query = new URLSearchParams();
@@ -298,7 +300,10 @@ function ReviewPageInner() {
         `/v1/encounters/${encounterId}/doctor-review${draft ? reviewQuery(draft) : ""}`,
         {
         method: "PATCH",
-        body: JSON.stringify({ decision: apiDecision }),
+        body: JSON.stringify({
+          decision: apiDecision,
+          acknowledge_unresolved_findings: decision === "approve" && acknowledgeFindings,
+        }),
         },
       );
       const expectedStatus = decision === "approve" ? "approved" : "draft";
@@ -314,6 +319,7 @@ function ReviewPageInner() {
       setReviewReady(false);
       setLastDecision(apiDecision);
       setConfirmDecision(null);
+      setAcknowledgeFindings(false);
     } catch (error) {
       showErrorToast(error instanceof Error ? error.message : "Review decision could not be recorded.");
     } finally {
@@ -390,7 +396,7 @@ function ReviewPageInner() {
           {/* Validation issues banner */}
           {draft.validation_issues.length > 0 && (
             <div className="intake-feedback intake-feedback-warning" role="status">
-              <strong>Validation Issues:</strong>
+              <strong>Clinical attention flags:</strong> These findings do not prevent review. Edit the draft to resolve them where supported by the source record.
               <ul style={{ marginTop: 8, marginBottom: 0, paddingLeft: 20 }}>
                 {draft.validation_issues.map((issue, idx) => (
                   <li key={idx}>
@@ -494,7 +500,7 @@ function ReviewPageInner() {
                 <button
                   className="primary-button approve-button"
                   type="button"
-                  onClick={() => setConfirmDecision("approve")}
+                  onClick={() => { setAcknowledgeFindings(false); setConfirmDecision("approve"); }}
                   disabled={busy || !reviewReady}
                 >
                   <Icon name="check" size={16} /> Approve Summary
@@ -527,23 +533,38 @@ function ReviewPageInner() {
 
           {/* Confirmation dialog */}
           {confirmDecision && (
-            <div className="confirm-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setConfirmDecision(null); }}>
+            <div className="confirm-backdrop" onMouseDown={(e) => {
+              if (e.target === e.currentTarget) {
+                setConfirmDecision(null);
+                setAcknowledgeFindings(false);
+              }
+            }}>
               <section className="confirm-dialog" role="dialog" aria-modal="true">
                 <div className="confirm-icon warning"><Icon name="shield-alert" size={24} /></div>
-                <button type="button" className="confirm-close" onClick={() => setConfirmDecision(null)} disabled={busy} aria-label="Close">
+                <button type="button" className="confirm-close" onClick={() => { setConfirmDecision(null); setAcknowledgeFindings(false); }} disabled={busy} aria-label="Close">
                   <Icon name="x" size={18} />
                 </button>
                 <h2>Confirm {confirmDecision.replace("_", " ")}</h2>
                 <p>This will {confirmDecision === "approve" ? "approve" : confirmDecision === "reject" ? "reject" : "request changes for"} the discharge summary draft. Approved summaries cannot be edited.</p>
+                {confirmDecision === "approve" && hasValidationFindings && (
+                  <label className="clinical-findings-acknowledgment">
+                    <input
+                      type="checkbox"
+                      checked={acknowledgeFindings}
+                      onChange={(event) => setAcknowledgeFindings(event.target.checked)}
+                    />
+                    I reviewed the unresolved clinical findings above and acknowledge them for this approval.
+                  </label>
+                )}
                 <div className="confirm-actions">
-                  <button className="secondary-button" type="button" onClick={() => setConfirmDecision(null)} disabled={busy}>
+                  <button className="secondary-button" type="button" onClick={() => { setConfirmDecision(null); setAcknowledgeFindings(false); }} disabled={busy}>
                     Cancel
                   </button>
                   <button
                     className="primary-button"
                     type="button"
                     onClick={() => void decideReview(confirmDecision)}
-                    disabled={busy}
+                    disabled={busy || (confirmDecision === "approve" && hasValidationFindings && !acknowledgeFindings)}
                   >
                     {busy ? "Processing…" : "Confirm"}
                   </button>
