@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.services.ai.normalization_contracts import EvidenceReference
+
 
 TemplateType = Literal["standard", "medicine", "surgical", "obstetrics"]
 EncounterStatus = Literal["draft", "in_progress", "completed", "cancelled"]
@@ -104,6 +106,7 @@ class DraftSectionEditResponse(BaseModel):
     section_key: str
     text: str
     source_references: list[str] = Field(default_factory=list)
+    evidence_references: list[EvidenceReference] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)
     conflicts: list[str] = Field(default_factory=list)
 
@@ -120,10 +123,13 @@ class DraftDetailsResponse(BaseModel):
     """Full draft details for doctor review."""
     model_config = {"extra": "forbid"}
     encounter_id: UUID
+    draft_version_id: UUID
+    execution_id: UUID | None = None
     summary_status: Literal["draft", "in_review", "approved"]
     version_number: int
     sections: dict[str, DraftSectionEditResponse] = Field(default_factory=dict)
     validation_issues: list[dict] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)
     conflicts: list[str] = Field(default_factory=list)
     requires_clinician_review: bool = True
