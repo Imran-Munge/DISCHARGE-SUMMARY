@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections import Counter
 from datetime import date, datetime
+import re
 from typing import Literal
 from uuid import UUID
 
@@ -186,7 +188,7 @@ class ValidationService(ValidationServiceInterface):
         # ------------------------------------------------------------------
         status, can_proceed = self._determine_status(issues)
 
-        summary = self._build_summary(status, len(issues))
+        summary = self._build_summary(status, issues)
 
         return ValidationResult(
             encounter_id=normalization_result.encounter_id,
@@ -266,28 +268,35 @@ class ValidationService(ValidationServiceInterface):
     ) -> None:
         """Check a required clinical field."""
         if field_key == "final_diagnosis":
-            if not data.diagnoses:
+            has_confirmed_diagnosis = any(
+                dx.name.status != "unknown"
+                and dx.name.negation not in ("uncertain", "negated")
+                for dx in data.diagnoses
+            )
+            if not has_confirmed_diagnosis:
                 issues.append(
                     ValidationIssue(
                         severity="error",
                         field=field_key,
-                        description=f"Required clinical field missing: {rationale}",
+                        description=(
+                            "No confirmed final diagnosis is documented. "
+                            f"{rationale}"
+                        ),
                         section=self.SECTION_DIAGNOSIS,
                     )
                 )
-            else:
-                for dx in data.diagnoses:
-                    if dx.name.status == "unknown":
-                        source_refs = [sr.source_reference for sr in dx.name.source_references]
-                        issues.append(
-                            ValidationIssue(
-                                severity="error",
-                                field=field_key,
-                                description=f"Diagnosis name missing or conflicting: {rationale}",
-                                source_references=source_refs,
-                                section=self.SECTION_DIAGNOSIS,
-                            )
+            for dx in data.diagnoses:
+                if dx.name.status == "unknown":
+                    source_refs = [sr.source_reference for sr in dx.name.source_references]
+                    issues.append(
+                        ValidationIssue(
+                            severity="error",
+                            field=field_key,
+                            description=f"Diagnosis name missing or conflicting: {rationale}",
+                            source_references=source_refs,
+                            section=self.SECTION_DIAGNOSIS,
                         )
+                    )
 
     def _check_date_ordering(
         self, data: NormalizedClinicalData, issues: list[ValidationIssue]
@@ -329,9 +338,23 @@ class ValidationService(ValidationServiceInterface):
     @staticmethod
     def _parse_date(value: str) -> date:
         """Parse a date string in common formats."""
-        for fmt in ("%m/%d/%Y", "%Y-%m-%d", "%d/%m/%Y"):
+        match = re.match(
+            r"^\s*(\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{4}-\d{2}-\d{2}|"
+            r"\d{1,2}\s+[A-Za-z]+\s+\d{4})\b",
+            value,
+        )
+        date_text = match.group(1) if match else value.strip()
+        for fmt in (
+            "%m/%d/%Y",
+            "%m-%d-%Y",
+            "%Y-%m-%d",
+            "%d/%m/%Y",
+            "%d-%m-%Y",
+            "%d %B %Y",
+            "%d %b %Y",
+        ):
             try:
-                return datetime.strptime(value, fmt).date()
+                return datetime.strptime(date_text, fmt).date()
             except ValueError:
                 continue
         raise ValueError(f"Cannot parse date: {value}")
@@ -496,8 +519,16 @@ class ValidationService(ValidationServiceInterface):
     ) -> None:
         """Check that investigations have units when results are present."""
         for inv in data.investigations:
+            inv_name = inv.name.selected_value or (
+                inv.name.values[0] if inv.name.values else "unknown"
+            )
+            if re.search(
+                r"\b(?:x-ray|ct\s+scan|mri|ultrasound)\b",
+                inv_name,
+                re.IGNORECASE,
+            ):
+                continue
             if inv.result.status == "present" and inv.unit.status in ("unknown", "conflicting"):
-                inv_name = inv.name.selected_value or (inv.name.values[0] if inv.name.values else "unknown")
                 source_refs = [sr.source_reference for sr in inv.unit.source_references]
                 issues.append(
                     ValidationIssue(
@@ -831,7 +862,8 @@ class ValidationService(ValidationServiceInterface):
     ) -> tuple[Literal["valid", "info_only", "warnings", "errors", "critical"], bool]:
         """Determine overall validation status from issues.
 
-        Returns (status, can_proceed_to_review).
+        Returns the clinical severity status and a clinical readiness indicator.
+        The indicator is not a workflow permission.
         """
         severities = [issue.severity for issue in issues]
 
@@ -846,14 +878,32 @@ class ValidationService(ValidationServiceInterface):
         return "valid", True
 
     @staticmethod
-    def _build_summary(status: Literal["valid", "info_only", "warnings", "errors", "critical"], issue_count: int) -> str:
+    def _build_summary(
+        status: Literal["valid", "info_only", "warnings", "errors", "critical"],
+        issues: list[ValidationIssue],
+    ) -> str:
         """Build a human-readable summary of the validation outcome."""
+        counts = Counter(issue.severity for issue in issues)
+        total = len(issues)
         if status == "valid":
             return "Draft passed validation. No issues found."
         if status == "info_only":
-            return f"Draft validated with {issue_count} informational issue(s). Can proceed to review."
+            return f"Draft validated with {counts['info']} informational issue(s). Can proceed to review."
         if status == "warnings":
-            return f"Draft validated with {issue_count} warning(s). Can proceed to review with clinician awareness."
+            return (
+                f"Draft validated with {counts['warning']} warning(s) and "
+                f"{counts['info']} informational issue(s). "
+                "Can proceed to review with clinician awareness."
+            )
         if status == "errors":
-            return f"Draft has {issue_count} error(s). Cannot proceed to review until resolved."
-        return f"Draft has {issue_count} critical issue(s). Cannot proceed to review."
+            return (
+                f"Draft has {total} issue(s): {counts['error']} error(s), "
+                f"{counts['warning']} warning(s), and {counts['info']} informational issue(s). "
+                "Doctor review is available; unresolved findings require explicit acknowledgment for approval."
+            )
+        return (
+            f"Draft has {total} issue(s): {counts['critical']} critical issue(s), "
+            f"{counts['error']} error(s), {counts['warning']} warning(s), and "
+            f"{counts['info']} informational issue(s). Doctor review is available; "
+            "unresolved findings require explicit acknowledgment for approval."
+        )
