@@ -42,8 +42,7 @@ class ValidationResult(BaseModel):
     summary: str = Field(default="", description="Human-readable summary of validation outcome")
     can_proceed_to_review: bool = Field(
         default=False,
-        description="Whether the draft can proceed to clinician review "
-        "(false if any error or critical issues exist)",
+        description="Clinical validation indicator; not a workflow permission or approval decision",
     )
 
 
