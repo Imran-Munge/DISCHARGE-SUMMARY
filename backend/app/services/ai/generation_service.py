@@ -280,22 +280,36 @@ class GenerationService(GenerationServiceInterface):
         missing: list[str] = []
         conflicts: list[str] = []
 
-        if not data.diagnoses:
-            parts.append("No final diagnosis documented.")
+        final_diagnoses = [
+            dx for dx in data.diagnoses
+            if dx.name.negation not in ("uncertain", "negated")
+        ]
+        provisional_diagnoses = [
+            dx for dx in data.diagnoses
+            if dx.name.negation == "uncertain"
+        ]
+        if not final_diagnoses:
+            parts.append("No confirmed final diagnosis documented.")
             missing.append("final diagnosis")
-        else:
-            for dx in data.diagnoses:
-                name_text = self._format_normalized_value(dx.name)
-                code_text = self._format_normalized_value(dx.code)
-                parts.append(f"Diagnosis: {name_text} (Code: {code_text})")
-                source_refs.extend(self._source_refs_from_nv(dx.name))
-                evidence_refs.extend(self._evidence_refs_from_nv(dx.name))
-                source_refs.extend(self._source_refs_from_nv(dx.code))
-                evidence_refs.extend(self._evidence_refs_from_nv(dx.code))
-                if dx.name.status == "conflicting":
-                    conflicts.append("final diagnosis name")
-                if dx.code.status == "conflicting":
-                    conflicts.append("final diagnosis code")
+
+        for dx in final_diagnoses:
+            name_text = self._format_normalized_value(dx.name)
+            code_text = self._format_normalized_value(dx.code)
+            parts.append(f"Diagnosis: {name_text} (Code: {code_text})")
+            source_refs.extend(self._source_refs_from_nv(dx.name))
+            evidence_refs.extend(self._evidence_refs_from_nv(dx.name))
+            source_refs.extend(self._source_refs_from_nv(dx.code))
+            evidence_refs.extend(self._evidence_refs_from_nv(dx.code))
+            if dx.name.status == "conflicting":
+                conflicts.append("final diagnosis name")
+            if dx.code.status == "conflicting":
+                conflicts.append("final diagnosis code")
+
+        for dx in provisional_diagnoses:
+            name_text = self._format_normalized_value(dx.name)
+            parts.append(f"Provisional diagnosis (unconfirmed): {name_text}")
+            source_refs.extend(self._source_refs_from_nv(dx.name))
+            evidence_refs.extend(self._evidence_refs_from_nv(dx.name))
 
         return DraftSection(
             text=" | ".join(parts),
@@ -317,7 +331,10 @@ class GenerationService(GenerationServiceInterface):
             missing.append("clinical history")
         else:
             for entry in data.history:
-                text_val = self._format_normalized_value(entry.text)
+                if entry.text.negation == "negated" and entry.text.selected_value:
+                    text_val = entry.text.selected_value
+                else:
+                    text_val = self._format_normalized_value(entry.text)
                 parts.append(f"{entry.category}: {text_val}")
                 source_refs.extend(self._source_refs_from_nv(entry.text))
                 evidence_refs.extend(self._evidence_refs_from_nv(entry.text))
