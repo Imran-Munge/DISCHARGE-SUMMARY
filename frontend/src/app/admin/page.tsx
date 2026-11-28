@@ -8,6 +8,7 @@ import { Icon } from "../lib/Icon";
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
 type Hospital = { id: string; name: string; status: string; timezone: string };
 type CreatedHospital = { tenant_id: string; name: string; username: string; status: string };
+type WorkspaceAdminAccount = { user_id: string; username: string; email: string | null };
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
@@ -40,6 +41,16 @@ export default function AdminUsersPage() {
   const [selectedHospital, setSelectedHospital] = useState<Hospital | null>(null);
   const [confirmationName, setConfirmationName] = useState("");
   const [statusBusy, setStatusBusy] = useState(false);
+  const [passwordHospital, setPasswordHospital] = useState<Hospital | null>(null);
+  const [passwordAccounts, setPasswordAccounts] = useState<WorkspaceAdminAccount[]>([]);
+  const [passwordAccountId, setPasswordAccountId] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordSuccess, setPasswordSuccess] = useState(false);
+  const [passwordError, setPasswordError] = useState("");
 
   async function loadHospitals() {
     const list = await request<Hospital[]>("/v1/tenants");
@@ -110,6 +121,54 @@ export default function AdminUsersPage() {
     }
   }
 
+  async function openPasswordDialog(hospital: Hospital) {
+    setPasswordHospital(hospital);
+    setPasswordAccounts([]);
+    setPasswordAccountId("");
+    setNewPassword("");
+    setConfirmPassword("");
+    setPasswordSuccess(false);
+    setPasswordError("");
+    try {
+      const accounts = await request<WorkspaceAdminAccount[]>(`/v1/tenants/${hospital.id}/admin-accounts`);
+      setPasswordAccounts(accounts);
+      if (accounts.length === 1) setPasswordAccountId(accounts[0].user_id);
+    } catch (error) {
+      setPasswordError(error instanceof Error ? error.message : "Could not load workspace administrator accounts.");
+    }
+  }
+
+  function closePasswordDialog() {
+    if (passwordBusy) return;
+    setPasswordHospital(null);
+    setPasswordAccounts([]);
+    setPasswordAccountId("");
+    setNewPassword("");
+    setConfirmPassword("");
+    setPasswordSuccess(false);
+    setPasswordError("");
+  }
+
+  async function changeWorkspacePassword(event: FormEvent) {
+    event.preventDefault();
+    if (!passwordHospital || !passwordAccountId || passwordBusy || newPassword.length < 10 || newPassword.length > 72 || newPassword !== confirmPassword) return;
+    setPasswordBusy(true);
+    setPasswordError("");
+    try {
+      await request<void>(`/v1/tenants/${passwordHospital.id}/admin-accounts/${passwordAccountId}/password`, {
+        method: "PUT",
+        body: JSON.stringify({ password: newPassword }),
+      });
+      setPasswordSuccess(true);
+      setNewPassword("");
+      setConfirmPassword("");
+    } catch (error) {
+      setPasswordError(error instanceof Error ? error.message : "Could not change this password.");
+    } finally {
+      setPasswordBusy(false);
+    }
+  }
+
   if (allowed === null) return <main className="management-page"><section className="management-card">Loading admin workspace…</section></main>;
   if (!allowed) return <main className="management-page"><section className="management-card"><h1>Admin access required</h1><p>Sign in with the authorised platform-owner Google account to manage hospital workspaces.</p><Link className="management-primary" href="/login">Return to login</Link></section></main>;
 
@@ -170,6 +229,9 @@ export default function AdminUsersPage() {
                   <span className={"admin-user-status " + (hospital.status === "active" ? "verified" : "pending")}>
                     {hospital.status === "active" ? <><Icon name="check" size={13}/> Active</> : hospital.status === "suspended" ? <><Icon name="pause-circle" size={13}/> Suspended</> : hospital.status}
                   </span>
+                  <button type="button" className="management-secondary admin-password-action" onClick={() => void openPasswordDialog(hospital)}>
+                    Change password
+                  </button>
                   <button
                     type="button"
                     className={"admin-hospital-action " + (hospital.status === "suspended" ? "restore" : "deactivate")}
@@ -217,6 +279,45 @@ export default function AdminUsersPage() {
                 {statusBusy ? "Please wait…" : isDeactivation ? <><Icon name="trash-2" size={16}/> Deactivate hospital</> : <><Icon name="rotate-ccw" size={16}/> Reactivate hospital</>}
               </button>
             </div>
+          </section>
+        </div>
+      )}
+      {passwordHospital && (
+        <div className="admin-confirm-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) closePasswordDialog(); }}>
+          <section className="admin-confirm-dialog admin-password-dialog" role="dialog" aria-modal="true" aria-labelledby="admin-password-title">
+            <button type="button" className="admin-confirm-close" onClick={closePasswordDialog} disabled={passwordBusy} aria-label="Close password dialog"><Icon name="x" size={18}/></button>
+            <p className="eyebrow">WORKSPACE SECURITY</p>
+            <h2 id="admin-password-title">Change administrator password</h2>
+            <p>Set a new password for an administrator in <strong>{passwordHospital.name}</strong>. Existing sessions for that account will be signed out.</p>
+            {passwordError && <p className="admin-password-error" role="alert">{passwordError}</p>}
+            {passwordSuccess ? (
+              <div className="admin-password-success" role="status">
+                <Icon name="check" size={18}/><span>Password changed successfully. The new password can now be used to sign in.</span>
+                <button type="button" className="management-primary" onClick={closePasswordDialog}>Done</button>
+              </div>
+            ) : (
+              <form className="admin-password-form" onSubmit={changeWorkspacePassword}>
+                <label className="admin-confirm-field">Workspace administrator
+                  <select required value={passwordAccountId} onChange={event => setPasswordAccountId(event.target.value)} disabled={passwordBusy || passwordAccounts.length === 0}>
+                    <option value="">{passwordAccounts.length ? "Select an administrator" : "No active administrator accounts"}</option>
+                    {passwordAccounts.map(account => <option key={account.user_id} value={account.user_id}>{account.username}{account.email ? ` · ${account.email}` : ""}</option>)}
+                  </select>
+                </label>
+                <label className="admin-confirm-field">New password (10–72 characters)
+                  <span className="admin-password-input"><input required type={showNewPassword ? "text" : "password"} autoComplete="new-password" minLength={10} maxLength={72} value={newPassword} onChange={event => setNewPassword(event.target.value)} /><button type="button" onClick={() => setShowNewPassword(value => !value)} aria-label={showNewPassword ? "Hide new password" : "Show new password"}>{showNewPassword ? "Hide" : "Show"}</button></span>
+                </label>
+                <label className="admin-confirm-field">Confirm new password
+                  <span className="admin-password-input"><input required type={showConfirmPassword ? "text" : "password"} autoComplete="new-password" minLength={10} maxLength={72} value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} /></span>
+                </label>
+                {confirmPassword && newPassword !== confirmPassword && <p className="admin-password-error" role="alert">Passwords do not match.</p>}
+                <div className="admin-confirm-actions">
+                  <button type="button" className="management-secondary" onClick={closePasswordDialog} disabled={passwordBusy}>Cancel</button>
+                  <button type="submit" className="management-primary" disabled={passwordBusy || !passwordAccountId || newPassword.length < 10 || newPassword.length > 72 || newPassword !== confirmPassword}>
+                    {passwordBusy ? "Changing…" : "Change password"}
+                  </button>
+                </div>
+              </form>
+            )}
           </section>
         </div>
       )}
