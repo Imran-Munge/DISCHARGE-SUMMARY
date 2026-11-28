@@ -343,6 +343,33 @@ class TestGenerationService(unittest.TestCase):
         self.assertIsNone(data.patient_demographics.date_of_birth.selected_value)
         self.assertIsNone(data.diagnoses[0].name.selected_value)
 
+    def test_uncertain_diagnosis_is_not_presented_as_final(self):
+        data = _make_empty_normalized_data()
+        data.diagnoses.append(
+            Diagnosis(
+                name=NormalizedValue(
+                    status="present",
+                    values=["Community-acquired pneumonia"],
+                    selected_value="Community-acquired pneumonia",
+                    negation="uncertain",
+                ),
+                status="present",
+            )
+        )
+        result = NormalizationResult(
+            encounter_id=ENCOUNTER_ID,
+            status="partial",
+            data=data,
+            provider="mock",
+        )
+
+        section = self.service.generate(result).draft.sections["final_diagnosis"]
+
+        self.assertIn("Provisional diagnosis (unconfirmed)", section.text)
+        self.assertIn("Community-acquired pneumonia", section.text)
+        self.assertIn("No confirmed final diagnosis documented.", section.text)
+        self.assertIn("final diagnosis", section.missing_information)
+
     def test_source_reference_preservation(self):
         """Every section with data should preserve source references."""
         data = _make_full_normalized_data()
