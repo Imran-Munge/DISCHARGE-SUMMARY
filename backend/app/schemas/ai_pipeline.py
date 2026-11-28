@@ -45,7 +45,10 @@ class PipelineResponse(BaseModel):
     draft: DraftResponse | None = None
     draft_exists: bool = False
     validation_issues: list[ValidationIssueResponse] = Field(default_factory=list)
-    validation_can_proceed_to_review: bool = False
+    validation_can_proceed_to_review: bool = Field(
+        default=False,
+        description="Clinical validation assessment only; not workflow eligibility.",
+    )
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
     stage_statuses: dict[str, str] = Field(default_factory=dict)
@@ -71,14 +74,20 @@ class PipelineStatusResponse(BaseModel):
     stage_statuses: dict[str, str] = Field(default_factory=dict)
     provider_modes: dict[str, str] = Field(default_factory=dict)
     validation_issues: list[ValidationIssueResponse] = Field(default_factory=list)
-    validation_can_proceed_to_review: bool = False
+    validation_can_proceed_to_review: bool = Field(
+        default=False,
+        description="Clinical validation assessment only; not workflow eligibility.",
+    )
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
     draft_exists: bool = False
     draft_version_id: UUID | None = None
     draft_version_number: int | None = None
     draft_status: Literal["draft", "in_review", "approved", "superseded"] | None = None
-    can_proceed_to_doctor_review: bool = False
+    can_proceed_to_doctor_review: bool = Field(
+        default=False,
+        description="Whether a completed, persisted draft is available for authorized doctor review.",
+    )
     doctor_review_completed: bool = False
     pdf_eligible: bool = False
 
