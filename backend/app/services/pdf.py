@@ -22,6 +22,7 @@ from app.services.storage_factory import get_pdf_storage
 from app.services.r2_storage import R2Storage
 from app.services.validation_acknowledgment import (
     acknowledged_findings,
+    blocking_validation_findings,
     validation_findings,
 )
 from sqlalchemy import select
@@ -78,10 +79,11 @@ def generate_discharge_summary_pdf(
             DoctorReview.decision == "approved",
         ))
         findings = validation_findings(db_session, validation) if validation is not None else []
+        blocking_findings = blocking_validation_findings(findings)
         if (
             validation is None
             or approval_review is None
-            or (findings and not acknowledged_findings(approval_review))
+            or (blocking_findings and not acknowledged_findings(approval_review))
         ):
             raise PDFGenerationError("Draft approval or clinical acknowledgment could not be verified")
 
