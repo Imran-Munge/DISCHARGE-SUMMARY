@@ -55,5 +55,13 @@ def approval_comments(findings: list[dict], comments: str | None) -> str | None:
     return "\n".join(snapshot)
 
 
+def blocking_validation_findings(findings: list[dict]) -> list[dict]:
+    """Return only error/critical findings; INFO and WARNING never block approval or PDF."""
+    return [
+        issue for issue in findings
+        if str(issue.get("severity", "")).lower() in {"error", "critical"}
+    ]
+
+
 def acknowledged_findings(review: DoctorReview) -> bool:
     return bool(review.comments and review.comments.startswith(ACKNOWLEDGMENT_MARKER))
