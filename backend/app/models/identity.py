@@ -389,7 +389,7 @@ class DischargeSummary(UUIDPrimaryKey, Timestamped, Base):
     __tablename__ = "discharge_summaries"
     __table_args__ = (
         CheckConstraint("template_type IN ('standard', 'medicine', 'surgical', 'obstetrics')", name="ck_discharge_summaries_template"),
-        CheckConstraint("status IN ('draft', 'in_review', 'approved')", name="ck_discharge_summaries_status"),
+        CheckConstraint("status IN ('draft', 'in_review', 'approved', 'finalized')", name="ck_discharge_summaries_status"),
         UniqueConstraint("encounter_id", name="uq_discharge_summaries_encounter"),
         UniqueConstraint("tenant_id", "id", name="uq_discharge_summaries_tenant_id"),
         Index("ix_discharge_summaries_tenant_patient", "tenant_id", "patient_id"),
@@ -676,7 +676,7 @@ class DraftVersion(UUIDPrimaryKey, Timestamped, Base):
     __tablename__ = "draft_versions"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('draft', 'in_review', 'approved', 'superseded')",
+            "status IN ('draft', 'in_review', 'approved', 'superseded', 'finalized')",
             name="ck_draft_versions_status",
         ),
         Index("ix_draft_versions_generation", "generation_id"),
@@ -715,6 +715,10 @@ class DraftVersion(UUIDPrimaryKey, Timestamped, Base):
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finalized_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    finalized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     review_comments: Mapped[str | None] = mapped_column(Text)
 
     generation: Mapped[GenerationRun] = relationship(back_populates="versions")
