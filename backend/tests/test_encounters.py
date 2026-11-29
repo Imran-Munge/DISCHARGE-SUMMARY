@@ -763,7 +763,9 @@ class DoctorReviewContractTests(unittest.TestCase):
         ).one()
         self.assertEqual(event.reason_code, "approved_with_unresolved_findings")
 
-    def test_non_doctor_cannot_edit_draft_sections(self):
+    def test_medical_staff_can_edit_draft_sections_for_finalization(self):
+        """Appropriately authorized hospital users can edit draft sections as part of
+        the finalization workflow (doctor review/approval remains doctor-only)."""
         membership = self.db.scalar(select(TenantMembership).where(
             TenantMembership.tenant_id == self.tenant.id,
             TenantMembership.user_id == self.doctor.id,
@@ -775,7 +777,8 @@ class DoctorReviewContractTests(unittest.TestCase):
             json={"text": "Changed text"},
             headers={"Origin": "http://localhost:3000"},
         )
-        self.assertEqual(response.status_code, 403, response.text)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("Changed text", response.json()["text"])
 
     def test_mismatched_draft_or_execution_is_rejected(self):
         self.summary.status = "draft"
