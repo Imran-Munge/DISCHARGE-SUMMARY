@@ -1,10 +1,12 @@
 import logging
+from pathlib import Path
 from typing import Literal, Self
 
 from pydantic import ModelWrapValidatorHandler, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
+BACKEND_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
 
 # Known OpenRouter model identifiers. AI_MODEL is validated against this
@@ -289,7 +291,7 @@ class Settings(BaseSettings):
         return self
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=BACKEND_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
     )
