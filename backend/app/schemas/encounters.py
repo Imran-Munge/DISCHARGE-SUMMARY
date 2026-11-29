@@ -15,7 +15,7 @@ class SummaryResponse(BaseModel):
     id: UUID
     template_type: TemplateType
     clinical_notes: str | None
-    status: Literal["draft", "in_review", "approved"]
+    status: Literal["draft", "in_review", "approved", "finalized"]
     created_at: datetime
     updated_at: datetime
 
@@ -120,13 +120,27 @@ class DoctorReviewDecisionRequest(BaseModel):
     acknowledge_unresolved_findings: bool = False
 
 
+class FinalizeRequest(BaseModel):
+    """Request to finalize a draft discharge summary and trigger PDF generation.
+
+    Finalization is distinct from doctor approval: it records that an
+    appropriately authorized hospital user has confirmed the draft and
+    requested PDF generation. It does not record a doctor identity or a
+    doctor approval decision.
+    """
+
+    model_config = {"extra": "forbid"}
+    acknowledge_unresolved_findings: bool = False
+    comments: str | None = None
+
+
 class DraftDetailsResponse(BaseModel):
     """Full draft details for doctor review."""
     model_config = {"extra": "forbid"}
     encounter_id: UUID
     draft_version_id: UUID
     execution_id: UUID | None = None
-    summary_status: Literal["draft", "in_review", "approved"]
+    summary_status: Literal["draft", "in_review", "approved", "finalized"]
     version_number: int
     sections: dict[str, DraftSectionEditResponse] = Field(default_factory=dict)
     validation_issues: list[dict] = Field(default_factory=list)
