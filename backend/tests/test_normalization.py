@@ -2063,6 +2063,29 @@ class TestIssue6BTemporalExtraction(unittest.TestCase):
             [("pneumonia", "uncertain", "unknown")],
         )
 
+    def test_non_medication_prose_and_headers_are_not_extracted_as_medications(self):
+        """Disclaimers, headings, ward labels, and 'on ...' prose must not become medications."""
+        prose = (
+            "FICTIONAL TEST DATA ONLY — NOT A REAL PATIENT RECORD\n"
+            "Medication details are fictional test entries and must not be used for treatment.\n"
+            "Department: General Medicine\n"
+            "Ward / bed: Ward 3B\n"
+            "Admitted with mild breathlessness on exertion for three days.\n"
+            "On admission: temperature 38.4 C, oxygen saturation 95% on room air.\n"
+            "Medication: Amoxicillin 500mg twice daily.\n"
+        )
+        context = EncounterContext(
+            tenant_id=uuid4(),
+            encounter_id=uuid4(),
+            patient_id=uuid4(),
+            encounter_number="ENC-MED-FILTER",
+            template_type="discharge_summary",
+            transcripts=[prose],
+        )
+        result = MockNormalizationService().normalize(context)
+        med_names = [m.name.selected_value for m in result.data.medications]
+        self.assertEqual(med_names, ["Amoxicillin 500mg twice daily"])
+
 
 if __name__ == "__main__":
     unittest.main()
