@@ -2624,5 +2624,73 @@ class TestPipelineOrchestrator(unittest.TestCase):
         self.assertNotEqual(result.status, "success")
         self.assertIsNone(result.generation_result)
 
+    def test_r2_storage_passes_tenant_id_for_document_extraction(self):
+        """R2Storage.read_private_object receives tenant_id during pipeline extraction."""
+        from app.services.r2_storage import R2Storage
+
+        upload_id = uuid4()
+        pdf_bytes = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF"
+        storage_key = f"discharge-uploads/{self.tenant_id}/{upload_id}"
+        artifact = _make_artifact(
+            upload_id,
+            kind="document",
+            filename="report.pdf",
+            content_type="application/pdf",
+            storage_key=storage_key,
+        )
+        extraction_result = _make_extraction_result(
+            upload_id,
+            filename="report.pdf",
+            content_type="application/pdf",
+            status="success",
+            full_text="Patient Diagnosis: Acute Bronchitis.",
+        )
+        service = PipelineOrchestrator(
+            transcription_service=_make_mock_transcription_service(),
+            document_extractor=_make_mock_extractor({upload_id: extraction_result}),
+            normalization_service=_make_mock_normalization_service(),
+            generation_service=_make_mock_generation_service(),
+            validation_service=_make_mock_validation_service(
+                result=_make_validation_result(self.encounter_id, status="valid", can_proceed_to_review=True)
+            ),
+        )
+
+        mock_r2 = MagicMock(spec=R2Storage)
+        mock_r2.read_private_object.side_effect = (
+            lambda key, ct, tid: pdf_bytes if (key == storage_key and ct == "application/pdf" and tid == self.tenant_id) else b""
+        )
+
+        with patch("app.services.ai.pipeline.build_encounter_context") as mock_build, \
+             patch("app.services.ai.pipeline.get_upload_storage", return_value=mock_r2), \
+             patch("app.services.ai.pipeline.save_document_extraction"), \
+             patch("app.services.ai.pipeline.save_normalization_run"), \
+             patch("app.services.ai.pipeline.save_generation_run"), \
+             patch("app.services.ai.pipeline.save_validation_result"), \
+             patch("app.services.ai.pipeline.save_draft_version"):
+            mock_build.return_value = EncounterContext(
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+                patient_id=uuid4(),
+                encounter_number="ENC-2026-R2",
+                template_type="standard",
+                artifacts=[artifact],
+                transcripts=[],
+                warnings=[],
+            )
+            result = service.process_encounter(
+                db=MagicMock(),
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+            )
+
+        mock_r2.read_private_object.assert_called_once_with(
+            storage_key, "application/pdf", self.tenant_id
+        )
+        self.assertEqual(result.stage_statuses.get("extract_documents"), "success")
+        self.assertEqual(result.stage_statuses.get("normalize"), "success")
+        self.assertEqual(result.stage_statuses.get("generate"), "success")
+        self.assertEqual(result.stage_statuses.get("validate"), "success")
+
+
 if __name__ == "__main__":
     unittest.main()
