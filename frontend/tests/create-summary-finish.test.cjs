@@ -108,11 +108,11 @@ test("empty, mismatched, error, or malformed pipeline responses never count as s
 
 test("processing timeline treats a ready upload as eligible without claiming it was scanned", () => {
   const ready = processingTimeline([{ status: "ready", scan_job_status: null }], "idle", null);
-  const stage = ready.find((item) => item.name === "Document eligibility");
+  const stage = ready.find((item) => item.name === "Document Upload");
   assert.equal(stage.state, "Completed");
-  assert.match(stage.detail, /scanning is disabled/);
+  assert.match(stage.detail, /scanning completed or disabled/);
   const rejected = processingTimeline([{ status: "rejected" }], "idle", null);
-  assert.equal(rejected.find((item) => item.name === "Document eligibility").state, "Failed");
+  assert.equal(rejected.find((item) => item.name === "Document Upload").state, "Failed");
 });
 
 test("pipeline timeline uses backend stage results and labels mock output clearly", () => {
@@ -120,22 +120,22 @@ test("pipeline timeline uses backend stage results and labels mock output clearl
     status: "success",
     draft: { status: "draft" },
     provider_modes: { generation: "mock" },
-    stage_statuses: { extract_documents: "success", ocr: "skipped", normalize: "success", generate_provider: "success", generate: "success", validate: "success" },
+    stage_statuses: { extract_documents: "success", ocr: "skipped", normalize: "success", generate_provider: "success", generate: "success", validate: "success", persist_draft: "success" },
     errors: [], warnings: [],
   });
   assert.equal(timeline.find((stage) => stage.name === "Document Extraction").state, "Completed");
   assert.equal(timeline.find((stage) => stage.name === "OCR Fallback").state, "Skipped");
   assert.equal(timeline.some((stage) => /audio/i.test(stage.name)), false);
   assert.match(timeline.find((stage) => stage.name === "AI Provider").detail, /not real AI output/);
-  assert.equal(timeline.find((stage) => stage.name === "Doctor Review").state, "Waiting");
+  assert.equal(timeline.find((stage) => stage.name === "Doctor Approval").state, "Waiting");
   assert.equal(timeline.find((stage) => stage.name === "PDF Generation").state, "Blocked");
 });
 
 test("legacy quarantined uploads are eligible under disabled scanning without a clean claim", () => {
   const timeline = processingTimeline([{ status: "quarantined", scan_job_status: "queued" }], "idle", null);
-  const stage = timeline.find((item) => item.name === "Document eligibility");
+  const stage = timeline.find((item) => item.name === "Document Upload");
   assert.equal(stage.state, "Completed");
-  assert.match(stage.detail, /scanning is disabled/);
+  assert.match(stage.detail, /scanning disabled|awaiting malware scan completion/);
 });
 
 test("pipeline response represents every PipelineResponse field end to end", () => {
@@ -147,13 +147,13 @@ test("pipeline response represents every PipelineResponse field end to end", () 
     validation_can_proceed_to_review: true,
     warnings: ["Review recommended"],
     errors: [],
-    stage_statuses: { extract_documents: "success", generate_provider: "success", generate: "success", validate: "success" },
+    stage_statuses: { extract_documents: "success", generate_provider: "success", generate: "success", validate: "success", persist_draft: "success" },
     provider_modes: { generation: "mock" },
   };
   assert.doesNotThrow(() => assertPersistedDraft(fullResponse, encounterId));
   const timeline = processingTimeline([{ status: "clean", scan_job_status: "clean" }], "completed", fullResponse);
   assert.equal(timeline.find((stage) => stage.name === "AI Provider").state, "Completed");
-  assert.equal(timeline.find((stage) => stage.name === "Doctor Review").state, "Waiting");
+  assert.equal(timeline.find((stage) => stage.name === "Doctor Approval").state, "Waiting");
 });
 
 test("runAiProcessing handles HTTP 409 without clearing state or auto-retrying", () => {
