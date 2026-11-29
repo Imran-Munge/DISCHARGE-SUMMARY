@@ -57,7 +57,30 @@ function createFinishRunner() {
   };
 }
 
-function processingTimeline(uploads, finishState, response, pdfStatus, doctorReviewCompleted, canProceedToDoctorReview, pdfEligible) {
+function detailEligibility(uploads, response) {
+  const failedUpload = uploads.find((upload) => upload.status === "rejected");
+  if (failedUpload) return "Upload validation rejected this file.";
+  // Check scan status from response stage_statuses or upload scan_job_status
+  const scanStatuses = response?.stage_statuses || {};
+  const extractionState = scanStatuses.extract_documents;
+  // If malware scanning is part of the pipeline, check its state
+  if (extractionState === "blocked" || extractionState === "Waiting") {
+    return "Document eligibility awaiting malware scan completion.";
+  }
+  // Check individual upload scan statuses
+  const uploadsWithScans = uploads.filter((u) => u.scan_job_status !== undefined && u.scan_job_status !== null);
+  if (uploadsWithScans.length > 0) {
+    const allClean = uploadsWithScans.every((u) => u.scan_job_status === "clean");
+    const anyRejected = uploadsWithScans.some((u) => u.scan_job_status === "rejected");
+    if (anyRejected) return "One or more files were rejected by malware scan.";
+    if (!allClean) return "Documents awaiting malware scan completion.";
+    return "All documents cleared by malware scan.";
+  }
+  // No scan data available (scanning disabled or not yet run)
+  return "Private upload validation succeeded; scanning completed or disabled.";
+}
+
+function processingTimeline(uploads, finishState, response, pdfStatus, doctorReviewCompleted, canProceedToDoctorReview, pdfEligible, uploadScanData, scanStageStatuses) {
   pdfStatus = pdfStatus ?? "idle";
   doctorReviewCompleted = doctorReviewCompleted ?? false;
   canProceedToDoctorReview = canProceedToDoctorReview ?? false;
@@ -67,10 +90,11 @@ function processingTimeline(uploads, finishState, response, pdfStatus, doctorRev
   const toStage = (key) => {
     const value = statuses[key];
     if (value === "success") return "Completed";
-    if (value === "running") return "Processing";
+    if (value === "running" || value === "pending" || value === "queued") return "Processing";
     if (value === "failed" || value === "error") return "Failed";
     if (value === "blocked") return "Blocked";
     if (value === "skipped") return "Skipped";
+    if (value === "not_started") return "Waiting";
     return "Waiting";
   };
   const errorDetail = response?.errors?.[0];
@@ -79,7 +103,37 @@ function processingTimeline(uploads, finishState, response, pdfStatus, doctorRev
   const providerState = toStage("generate_provider");
   const mode = response?.provider_modes?.generation;
 
-  const doctorReviewState = doctorReviewCompleted ? "Completed"
+  // Determine scan status from uploads
+  const uploadsWithScans = uploads.filter((u) => u.scan_job_status !== undefined && u.scan_job_status !== null);
+  let scanStageState = "Waiting";
+  let scanStageDetail = "Private upload validation succeeded; scanning completed or disabled.";
+  if (uploadsWithScans.length > 0) {
+    const anyRejected = uploadsWithScans.some((u) => u.scan_job_status === "rejected");
+    const anyRunning = uploadsWithScans.some((u) => u.scan_job_status === "running" || u.scan_job_status === "queued");
+    const allClean = uploadsWithScans.every((u) => u.scan_job_status === "clean");
+    if (anyRejected) {
+      scanStageState = "Failed";
+      scanStageDetail = "One or more files were rejected by malware scan.";
+    } else if (anyRunning) {
+      scanStageState = "Processing";
+      scanStageDetail = "Documents awaiting malware scan completion.";
+    } else if (allClean) {
+      scanStageState = "Completed";
+      scanStageDetail = "All documents cleared by malware scan.";
+    } else {
+      scanStageState = "Waiting";
+      scanStageDetail = "Documents awaiting malware scan completion.";
+    }
+  } else if (uploads.length > 0) {
+    // Uploads exist but no scan data (scanning disabled)
+    scanStageState = "Completed";
+    scanStageDetail = "Private upload validation succeeded; scanning disabled.";
+  } else {
+    scanStageState = "Waiting";
+    scanStageDetail = "No documents uploaded yet.";
+  }
+
+  const doctorApprovalState = doctorReviewCompleted ? "Completed"
     : canProceedToDoctorReview ? "Waiting"
     : response?.draft && ["success", "partial"].includes(response.status)
       ? "Waiting"
@@ -91,14 +145,16 @@ function processingTimeline(uploads, finishState, response, pdfStatus, doctorRev
     : pdfEligible ? "Waiting" : "Blocked";
 
   return [
-    { name: "Document eligibility", state: failedUpload ? "Failed" : uploads.length ? "Completed" : "Waiting", detail: failedUpload ? "Upload validation rejected this file." : "Private upload validation succeeded; malware scanning is disabled." },
+    { name: "Document Upload", state: failedUpload ? "Failed" : uploads.length ? "Completed" : "Waiting", detail: failedUpload ? "Upload validation rejected this file." : detailEligibility(uploads, response) },
+    { name: "Malware Scan", state: scanStageState, detail: scanStageDetail },
     { name: "Document Extraction", state: toStage("extract_documents"), detail: extractionDetail },
     { name: "OCR Fallback", state: toStage("ocr"), detail: statuses.ocr === "skipped" ? "Not needed for selectable-text documents" : undefined },
     { name: "Clinical Normalization", state: toStage("normalize"), detail: statuses.normalize === "error" ? errorDetail : undefined },
     { name: "AI Provider", state: providerState, detail: mode === "mock" ? "Mock provider; this is not real AI output" : mode ? `Provider: ${mode}` : providerState === "Failed" ? errorDetail : undefined },
     { name: "Summary Generation", state: generationState, detail: generationState === "Failed" ? errorDetail : undefined },
     { name: "Validation", state: toStage("validate"), detail: statuses.validate === "error" ? errorDetail : undefined },
-    { name: "Doctor Review", state: doctorReviewState, detail: doctorReviewState === "Waiting" ? "Clinician review and approval are required" : undefined },
+    { name: "Draft Persistence", state: toStage("persist_draft"), detail: statuses.persist_draft === "error" ? errorDetail : undefined },
+    { name: "Doctor Approval", state: doctorApprovalState, detail: doctorApprovalState === "Waiting" ? "Clinician approval is required" : undefined },
     { name: "PDF Generation", state: pdfState, detail: pdfState === "Blocked" ? "Available after clinician approval" : undefined },
   ];
 }
