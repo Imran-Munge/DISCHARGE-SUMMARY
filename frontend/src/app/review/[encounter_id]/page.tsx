@@ -9,6 +9,12 @@ import { Icon } from "../../lib/Icon";
 import { WorkspaceHeader } from "../../lib/WorkspaceHeader";
 import { ToastProvider, useToast } from "../../lib/Toast";
 import { authApi } from "../../lib/auth-api";
+import {
+  SourceReferencesDisclosure,
+  StructuredSectionContent,
+  ValidationFindingsPanel,
+  formatSectionTitle,
+} from "../../lib/draft-presentation";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
@@ -56,7 +62,7 @@ function ReviewPageInner() {
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [editSectionKey, setEditSectionKey] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
-  const [confirmDecision, setConfirmDecision] = useState<"approve" | "reject" | "request_changes" | null>(null);
+  const [confirmDecision, setConfirmDecision] = useState<"reject" | "request_changes" | null>(null);
   const [currentUser, setCurrentUser] = useState<{ memberships: CurrentUserMembership[] } | null>(null);
   const [reviewStarting, setReviewStarting] = useState(false);
   const [reviewReady, setReviewReady] = useState(false);
@@ -64,7 +70,6 @@ function ReviewPageInner() {
   const [reviewRetry, setReviewRetry] = useState(0);
   const [decisionComplete, setDecisionComplete] = useState(false);
   const [lastDecision, setLastDecision] = useState<"approved" | "rejected" | "requested_changes" | null>(null);
-  const [acknowledgeFindings, setAcknowledgeFindings] = useState(false);
   const reviewReadyRef = useRef(false);
   const reviewErrorRef = useRef<string | null>(null);
 
@@ -72,7 +77,6 @@ function ReviewPageInner() {
   const showErrorToast = useCallback((message: string) => addToast(message, "error"), [addToast]);
 
   const isDoctor = currentUser?.memberships.some((m) => m.role === "doctor") ?? false;
-  const hasValidationFindings = Boolean(draft?.validation_issues.length);
 
   const reviewQuery = (value: DraftDetails) => {
     const query = new URLSearchParams();
@@ -139,7 +143,7 @@ function ReviewPageInner() {
       reviewErrorRef.current = null;
       return;
     }
-    if (draft.summary_status !== "draft" || reviewReady) return;
+    if (draft.summary_status !== "draft") return;
 
     let cancelled = false;
     async function initiateReview() {
@@ -176,7 +180,7 @@ function ReviewPageInner() {
     }
     void initiateReview();
     return () => { cancelled = true; };
-  }, [isDoctor, draft, decisionComplete, reviewReady, reviewRetry, encounterId]);
+  }, [isDoctor, draft, decisionComplete, reviewRetry, encounterId]);
   // Sync ref to state
   useEffect(() => {
     setReviewReady(reviewReadyRef.current);
@@ -250,29 +254,79 @@ function ReviewPageInner() {
     }
   }
 
-  async function generatePDF() {
-    if (busy) return;
-    setBusy(true);
+  async function runPdfGeneration(draftVersionId: string): Promise<boolean> {
     setPdfStatus("generating");
     try {
       const result = await requestJson<{ encounter_id: string; status: string; generation_date: string | null; download_url: string | null; failure_reason: string | null }>(
-        `/v1/encounters/${encounterId}/pdf/generate?draft_version_id=${encodeURIComponent(draft!.draft_version_id)}`,
+        `/v1/encounters/${encounterId}/pdf/generate?draft_version_id=${encodeURIComponent(draftVersionId)}`,
         { method: "POST" },
       );
       if (result.status === "completed" && result.download_url) {
         setPdfStatus("ready");
         setPdfUrl(result.download_url);
-        showSuccessToast("PDF generated successfully");
-      } else if (result.status === "failed") {
+        return true;
+      }
+      if (result.status === "failed") {
         setPdfStatus("failed");
         showErrorToast(result.failure_reason || "PDF generation failed.");
-      } else {
-        setPdfStatus("idle");
-        showSuccessToast("PDF generation started.");
+        return false;
       }
+      setPdfStatus("idle");
+      showSuccessToast("PDF generation started.");
+      return true;
     } catch (error) {
       setPdfStatus("failed");
       showErrorToast(error instanceof Error ? error.message : "PDF generation failed.");
+      return false;
+    }
+  }
+
+  async function generatePDF() {
+    if (busy || !draft) return;
+    setBusy(true);
+    try {
+      const ok = await runPdfGeneration(draft.draft_version_id);
+      if (ok) showSuccessToast("PDF generated successfully");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function approveAndGeneratePdf() {
+    if (busy || !draft) return;
+    setBusy(true);
+    try {
+      // Determine if explicit acknowledgment of unresolved findings is needed
+      // Blocking findings are ERROR/CRITICAL; INFO/WARNING are non-blocking
+      const blockingFindings = (draft.validation_issues || [])
+        .filter((issue) => issue.severity === "error" || issue.severity === "critical");
+      const needsAcknowledgment = blockingFindings.length > 0;
+
+      if (draft.summary_status !== "approved") {
+        const result = await requestJson<{ id: string; summary: { status: string } | null }>(
+          `/v1/encounters/${encounterId}/doctor-review${reviewQuery(draft)}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify({
+              decision: "approved",
+              acknowledge_unresolved_findings: needsAcknowledgment,
+            }),
+          },
+        );
+        if (result.id !== encounterId || result.summary?.status !== "approved") {
+          throw new Error("The server did not confirm the requested approval.");
+        }
+        setDraft((current) => (current ? { ...current, summary_status: "approved" } : current));
+        setDecisionComplete(true);
+        setReviewReady(false);
+        setLastDecision("approved");
+      }
+      const generated = await runPdfGeneration(draft.draft_version_id);
+      if (generated) {
+        showSuccessToast("Summary approved and PDF generated");
+      }
+    } catch (error) {
+      showErrorToast(error instanceof Error ? error.message : "Approval could not be recorded.");
     } finally {
       setBusy(false);
     }
@@ -291,22 +345,22 @@ function ReviewPageInner() {
     }
   }
 
-  async function decideReview(decision: "approve" | "reject" | "request_changes") {
+  async function decideReview(decision: "reject" | "request_changes") {
     if (busy) return;
     setBusy(true);
     try {
-      const apiDecision = decision === "approve" ? "approved" : decision === "reject" ? "rejected" : "requested_changes";
+      const apiDecision = decision === "reject" ? "rejected" : "requested_changes";
       const result = await requestJson<{ id: string; summary: { status: string } | null }>(
         `/v1/encounters/${encounterId}/doctor-review${draft ? reviewQuery(draft) : ""}`,
         {
-        method: "PATCH",
-        body: JSON.stringify({
-          decision: apiDecision,
-          acknowledge_unresolved_findings: decision === "approve" && acknowledgeFindings,
-        }),
+          method: "PATCH",
+          body: JSON.stringify({
+            decision: apiDecision,
+            acknowledge_unresolved_findings: false,
+          }),
         },
       );
-      const expectedStatus = decision === "approve" ? "approved" : "draft";
+      const expectedStatus = "draft";
       if (result.id !== encounterId || result.summary?.status !== expectedStatus) {
         throw new Error("The server did not confirm the requested review decision.");
       }
@@ -319,7 +373,6 @@ function ReviewPageInner() {
       setReviewReady(false);
       setLastDecision(apiDecision);
       setConfirmDecision(null);
-      setAcknowledgeFindings(false);
     } catch (error) {
       showErrorToast(error instanceof Error ? error.message : "Review decision could not be recorded.");
     } finally {
@@ -327,18 +380,11 @@ function ReviewPageInner() {
     }
   }
 
-  const severityColor: Record<string, string> = {
-    critical: "#b00020",
-    error: "#d32f2f",
-    warning: "#b35900",
-    info: "#1a5f7a",
-  };
-
   const sections = draft ? Object.entries(draft.sections) : [];
 
   if (loading) {
     return (
-      <main className="patient-workspace">
+      <main className="patient-workspace review-page">
         <WorkspaceHeader active="drafts" />
         <div className="patient-workspace-content">
           <div className="create-summary-redesign">
@@ -357,7 +403,7 @@ function ReviewPageInner() {
 
   if (!draft) {
     return (
-      <main className="patient-workspace">
+      <main className="patient-workspace review-page">
         <WorkspaceHeader active="drafts" />
         <div className="patient-workspace-content">
           <div className="create-summary-redesign">
@@ -375,7 +421,7 @@ function ReviewPageInner() {
   }
 
   return (
-    <main className="patient-workspace">
+    <main className="patient-workspace review-page">
       <WorkspaceHeader active="drafts" />
       <div className="patient-workspace-content">
         <div className="create-summary-redesign">
@@ -394,21 +440,11 @@ function ReviewPageInner() {
           </div>
 
           {/* Validation issues banner */}
-          {draft.validation_issues.length > 0 && (
-            <div className="intake-feedback intake-feedback-warning" role="status">
-              <strong>Clinical attention flags:</strong> These findings do not prevent review. Edit the draft to resolve them where supported by the source record.
-              <ul style={{ marginTop: 8, marginBottom: 0, paddingLeft: 20 }}>
-                {draft.validation_issues.map((issue, idx) => (
-                  <li key={idx}>
-                    <span style={{ color: severityColor[issue.severity] || "#1a5f7a", fontWeight: 600 }}>
-                      [{issue.severity.toUpperCase()}]
-                    </span>{" "}
-                    {issue.field}: {issue.description}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+          <ValidationFindingsPanel
+            issues={draft.validation_issues}
+            title="Clinical attention flags:"
+            subtitle="These findings do not prevent review. Edit the draft to resolve them where supported by the source record."
+          />
           {reviewStarting && <div className="intake-feedback" role="status">Starting doctor review…</div>}
           {reviewError && (
             <div className="intake-feedback intake-feedback-error" role="alert">
@@ -417,6 +453,46 @@ function ReviewPageInner() {
             </div>
           )}
           {lastDecision && <div className="intake-feedback" role="status">Decision recorded: {lastDecision.replace("_", " ")}.</div>}
+
+          {/* Review actions */}
+          {draft.summary_status === "in_review" && isDoctor && (
+            <div className="review-actions">
+              <h3>Doctor Decision</h3>
+              <p>Review the draft sections above. Clicking Approve and Generate PDF records your explicit approval and generates the final PDF.</p>
+              <div className="decision-buttons">
+                <button
+                  className="primary-button approve-button"
+                  type="button"
+                  onClick={() => void approveAndGeneratePdf()}
+                  disabled={busy}
+                >
+                  <Icon name="check" size={16} /> {busy ? "Approving & Generating PDF…" : "Approve and Generate PDF"}
+                </button>
+                <button
+                  className="secondary-button reject-button"
+                  type="button"
+                  onClick={() => setConfirmDecision("reject")}
+                  disabled={busy}
+                >
+                  <Icon name="x" size={16} /> Reject Summary
+                </button>
+                <button
+                  className="secondary-button request-changes-button"
+                  type="button"
+                  onClick={() => setConfirmDecision("request_changes")}
+                  disabled={busy}
+                >
+                  <Icon name="refresh-ccw" size={16} /> Request Changes
+                </button>
+              </div>
+            </div>
+          )}
+          {draft.summary_status !== "approved" && !isDoctor && (
+            <div className="review-actions">
+              <h3>Doctor Decision</h3>
+              <p>Only an authorized doctor can approve, reject, or request changes to this draft. Please contact a clinician to review this summary.</p>
+            </div>
+          )}
 
           {/* Draft sections */}
           <div className="summary-panel">
@@ -433,7 +509,7 @@ function ReviewPageInner() {
               {sections.map(([sectionKey, section]) => (
                 <article key={sectionKey} className="draft-section-card">
                   <div className="draft-section-header">
-                    <h3 className="draft-section-title">{sectionKey.replace(/_/g, " ").toUpperCase()}</h3>
+                    <h3 className="draft-section-title">{formatSectionTitle(sectionKey)}</h3>
                     <div className="draft-section-actions">
                       {editSectionKey === sectionKey ? (
                         <>
@@ -465,7 +541,9 @@ function ReviewPageInner() {
                         placeholder="Section text…"
                       />
                     ) : (
-                      <div className="draft-section-text">{section.text || "<em>No text</em>"}</div>
+                      <div className="draft-section-text">
+                        <StructuredSectionContent sectionKey={sectionKey} text={section.text} />
+                      </div>
                     )}
                     {section.missing_information.length > 0 && (
                       <div className="draft-section-missing">
@@ -477,94 +555,36 @@ function ReviewPageInner() {
                         <strong>Conflicts:</strong> {section.conflicts.join(", ")}
                       </div>
                     )}
-                    {section.source_references.length > 0 && (
-                      <div className="draft-section-refs">
-                        <strong>Source refs:</strong>
-                        {section.source_references.map((ref, i) => (
-                          <span key={i} className="source-ref">{ref}</span>
-                        ))}
-                      </div>
-                    )}
+                    <SourceReferencesDisclosure sourceReferences={section.source_references} />
                   </div>
                 </article>
               ))}
             </div>
           </div>
 
-          {/* Review actions */}
-          {draft.summary_status === "in_review" && isDoctor && reviewReady && (
-            <div className="review-actions">
-              <h3>Doctor Decision</h3>
-              <p>Review the draft sections above and make a decision:</p>
-              <div className="decision-buttons">
-                <button
-                  className="primary-button approve-button"
-                  type="button"
-                  onClick={() => { setAcknowledgeFindings(false); setConfirmDecision("approve"); }}
-                  disabled={busy || !reviewReady}
-                >
-                  <Icon name="check" size={16} /> Approve Summary
-                </button>
-                <button
-                  className="secondary-button reject-button"
-                  type="button"
-                  onClick={() => setConfirmDecision("reject")}
-                  disabled={busy || !reviewReady}
-                >
-                  <Icon name="x" size={16} /> Reject Summary
-                </button>
-                <button
-                  className="secondary-button request-changes-button"
-                  type="button"
-                  onClick={() => setConfirmDecision("request_changes")}
-                  disabled={busy || !reviewReady}
-                >
-                  <Icon name="refresh-ccw" size={16} /> Request Changes
-                </button>
-              </div>
-            </div>
-          )}
-          {draft.summary_status !== "approved" && !isDoctor && (
-            <div className="review-actions">
-              <h3>Doctor Decision</h3>
-              <p>Only an authorized doctor can approve, reject, or request changes to this draft. Please contact a clinician to review this summary.</p>
-            </div>
-          )}
-
-          {/* Confirmation dialog */}
+          {/* Confirmation dialog for reject / request changes */}
           {confirmDecision && (
             <div className="confirm-backdrop" onMouseDown={(e) => {
               if (e.target === e.currentTarget) {
                 setConfirmDecision(null);
-                setAcknowledgeFindings(false);
               }
             }}>
               <section className="confirm-dialog" role="dialog" aria-modal="true">
                 <div className="confirm-icon warning"><Icon name="shield-alert" size={24} /></div>
-                <button type="button" className="confirm-close" onClick={() => { setConfirmDecision(null); setAcknowledgeFindings(false); }} disabled={busy} aria-label="Close">
+                <button type="button" className="confirm-close" onClick={() => setConfirmDecision(null)} disabled={busy} aria-label="Close">
                   <Icon name="x" size={18} />
                 </button>
                 <h2>Confirm {confirmDecision.replace("_", " ")}</h2>
-                <p>This will {confirmDecision === "approve" ? "approve" : confirmDecision === "reject" ? "reject" : "request changes for"} the discharge summary draft. Approved summaries cannot be edited.</p>
-                {confirmDecision === "approve" && hasValidationFindings && (
-                  <label className="clinical-findings-acknowledgment">
-                    <input
-                      type="checkbox"
-                      checked={acknowledgeFindings}
-                      onChange={(event) => setAcknowledgeFindings(event.target.checked)}
-                    />
-                    I reviewed the unresolved clinical findings above and acknowledge them for this approval.
-                  </label>
-                )}
+                <p>This will {confirmDecision === "reject" ? "reject" : "request changes for"} the discharge summary draft and return it to draft status for edits.</p>
                 <div className="confirm-actions">
-                  <button className="secondary-button" type="button" onClick={() => { setConfirmDecision(null); setAcknowledgeFindings(false); }} disabled={busy}>
+                  <button className="secondary-button" type="button" onClick={() => setConfirmDecision(null)} disabled={busy}>
                     Cancel
                   </button>
                   <button
                     className="primary-button"
                     type="button"
                     onClick={() => void decideReview(confirmDecision)}
-                    disabled={busy || (confirmDecision === "approve" && hasValidationFindings && !acknowledgeFindings)}
+                    disabled={busy}
                   >
                     {busy ? "Processing…" : "Confirm"}
                   </button>
@@ -581,7 +601,7 @@ function ReviewPageInner() {
               </header>
               <div className="pdf-section-body">
                 {pdfStatus === "idle" && (
-                  <button className="primary-button" type="button" onClick={generatePDF} disabled={busy}>
+                  <button className="primary-button" type="button" onClick={() => void generatePDF()} disabled={busy}>
                     <Icon name="file-text" size={16} /> Generate PDF
                   </button>
                 )}
@@ -600,9 +620,9 @@ function ReviewPageInner() {
                 )}
                 {pdfStatus === "failed" && (
                   <div className="pdf-failed">
-                    <p className="intake-feedback intake-feedback-error">PDF generation failed. You can retry.</p>
-                    <button className="secondary-button" type="button" onClick={generatePDF} disabled={busy}>
-                      Retry
+                    <p className="intake-feedback intake-feedback-error">Approval was recorded, but PDF generation failed. You can safely retry without duplicating approval.</p>
+                    <button className="secondary-button" type="button" onClick={() => void generatePDF()} disabled={busy}>
+                      Retry PDF Generation
                     </button>
                   </div>
                 )}
