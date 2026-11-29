@@ -15,6 +15,7 @@ from app.core.authz import (
     require_tenant_membership,
 )
 from app.models import (
+    AuditEvent,
     DischargeSummary,
     DoctorReview,
     DraftVersion,
@@ -31,8 +32,8 @@ from app.schemas.ai_pipeline import PipelineResponse, PipelineStatusResponse, ma
 from app.schemas.encounters import (
     DoctorReviewDecisionRequest,
     DraftDetailsResponse, DraftSectionEditRequest, DraftSectionEditResponse,
-    EncounterCreate, EncounterResponse, EncounterUpdate, PDFDownloadResponse,
-    PDFGenerationResponse, SummaryResponse,
+    EncounterCreate, EncounterResponse, EncounterUpdate, FinalizeRequest,
+    PDFDownloadResponse, PDFGenerationResponse, SummaryResponse,
 )
 from app.services.ai.dependencies import get_pipeline_orchestrator
 from app.services.ai.pipeline import PipelineOrchestrator
@@ -42,6 +43,7 @@ from app.services.storage import StorageUnavailable
 from app.services.validation_acknowledgment import (
     acknowledged_findings,
     approval_comments,
+    blocking_validation_findings,
     validation_findings,
 )
 
@@ -442,11 +444,11 @@ def get_pipeline_status(
             overall_status = "success"
 
     draft_exists = draft_version is not None
-    draft_status_val: Literal["draft", "in_review", "approved", "superseded"] | None = (
+    draft_status_val: Literal["draft", "in_review", "approved", "superseded", "finalized"] | None = (
         draft_version.status if draft_version else None  # type: ignore[assignment]
     )
     summary_status = summary.status if summary else None
-    pdf_eligible = bool(summary_status == "approved")
+    pdf_eligible = bool(summary_status in ("approved", "finalized"))
 
     # Validation findings are clinical attention flags, not workflow
     # permissions. Review eligibility depends on the persisted draft and job.
@@ -455,7 +457,14 @@ def get_pipeline_status(
         draft_exists
         and draft_status_val == "draft"
         and latest_validation is not None
-        and summary_status not in ("approved", "in_review")
+        and summary_status not in ("approved", "in_review", "finalized")
+        and execution_valid
+    )
+    can_finalize = bool(
+        draft_exists
+        and draft_status_val in ("draft", "in_review")
+        and latest_validation is not None
+        and summary_status not in ("approved", "finalized")
         and execution_valid
     )
 
@@ -474,6 +483,7 @@ def get_pipeline_status(
         draft_version_number=draft_version.version_number if draft_version else None,
         draft_status=draft_status_val,
         can_proceed_to_doctor_review=can_proceed_to_review,
+        can_finalize=can_finalize,
         doctor_review_completed=doctor_review_completed,
         pdf_eligible=pdf_eligible,
     )
@@ -804,9 +814,10 @@ def decide_doctor_review(
         ValidationResult.generation_run_id == reviewed_version.generation_id,
     ))
     findings = validation_findings(db, validation) if validation is not None else []
+    blocking_findings = blocking_validation_findings(findings)
     if decision == "approved" and validation is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Validation results are unavailable for this draft")
-    if decision == "approved" and findings and not payload.acknowledge_unresolved_findings:
+    if decision == "approved" and blocking_findings and not payload.acknowledge_unresolved_findings:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Explicitly acknowledge the unresolved clinical findings before approving this draft",
@@ -850,6 +861,111 @@ def decide_doctor_review(
         ),
         previous_status="in_review",
         new_status=summary.status,
+    )
+    db.commit()
+    db.refresh(encounter)
+    return _response(encounter, db.get(Patient, encounter.patient_id))
+
+
+@router.post(
+    "/encounters/{encounter_id}/finalize",
+    response_model=EncounterResponse,
+    tags=["encounters"],
+)
+def finalize_summary(
+    encounter_id: UUID,
+    payload: FinalizeRequest,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+) -> EncounterResponse:
+    """Finalize a draft discharge summary and mark it ready for PDF generation.
+
+    Finalization is distinct from doctor approval: it records that an
+    appropriately authorized hospital user has confirmed the draft and
+    requested PDF generation. It does not record a doctor identity or a
+    doctor approval decision, so no false doctor approval is ever created.
+
+    Authorized roles: doctor, medical_staff, hospital_admin (any active member
+    of the owning tenant). Tenant isolation and ownership checks are enforced.
+    Blocking ERROR/CRITICAL clinical findings require explicit acknowledgment.
+    """
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    membership = require_tenant_membership(
+        db, identity, tenant_id, allowed_roles={"doctor", "medical_staff", "hospital_admin"}
+    )
+    encounter = _get(db, encounter_id, tenant_id)
+
+    summary = encounter.summary
+    if summary is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No discharge summary found for this encounter",
+        )
+    # Idempotency: an already-finalized draft is returned without error.
+    if summary.status == "finalized":
+        return _response(encounter, db.get(Patient, encounter.patient_id))
+    if summary.status not in ("draft", "in_review"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only draft or in-review summaries can be finalized",
+        )
+
+    version_query = select(DraftVersion).where(
+        DraftVersion.tenant_id == tenant_id,
+        DraftVersion.encounter_id == encounter_id,
+        DraftVersion.status.in_(("draft", "in_review")),
+    ).order_by(DraftVersion.version_number.desc()).limit(1)
+    latest_version = db.scalar(version_query.with_for_update())
+    if latest_version is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No draft version found for this encounter",
+        )
+
+    generation_run = db.scalar(select(GenerationRun).where(
+        GenerationRun.id == latest_version.generation_id,
+        GenerationRun.tenant_id == tenant_id,
+        GenerationRun.encounter_id == encounter_id,
+    ))
+    validation = db.scalar(select(ValidationResult).where(
+        ValidationResult.tenant_id == tenant_id,
+        ValidationResult.encounter_id == encounter_id,
+        ValidationResult.generation_run_id == latest_version.generation_id,
+    ))
+    findings = validation_findings(db, validation) if validation is not None else []
+    blocking_findings = blocking_validation_findings(findings)
+    if validation is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Validation results are unavailable for this draft",
+        )
+    if blocking_findings and not payload.acknowledge_unresolved_findings:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Explicitly acknowledge the unresolved clinical findings before finalizing this draft",
+        )
+
+    # Idempotency: do not finalize an already-finalized or approved draft.
+    previous_summary_status = summary.status
+    summary.status = "finalized"
+    summary.updated_by_user_id = identity.user.id
+    latest_version.status = "finalized"
+    latest_version.finalized_by_user_id = identity.user.id
+    latest_version.finalized_at = datetime.now(timezone.utc)
+
+    reason_code = "clinical_findings_acknowledged" if blocking_findings else "finalized"
+    record_event(
+        db,
+        action="encounter.summary.finalized",
+        resource_type="encounter",
+        outcome="success",
+        actor_user_id=identity.user.id,
+        actor_type="user",
+        tenant_id=tenant_id,
+        resource_id=encounter_id,
+        reason_code=reason_code,
+        previous_status=previous_summary_status,
+        new_status="finalized",
     )
     db.commit()
     db.refresh(encounter)
@@ -990,7 +1106,9 @@ def edit_draft_section(
     Approved summaries are immutable.
     """
     tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
-    require_tenant_membership(db, identity, tenant_id, allowed_roles={"doctor"})
+    require_tenant_membership(
+        db, identity, tenant_id, allowed_roles={"doctor", "medical_staff", "hospital_admin"}
+    )
     encounter = _get(db, encounter_id, tenant_id)
 
     summary = encounter.summary
@@ -1088,16 +1206,16 @@ def generate_pdf(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No discharge summary found for this encounter",
         )
-    if summary.status != "approved":
+    if summary.status not in ("approved", "finalized"):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Only approved summaries can generate a PDF",
+            detail="Only approved or finalized summaries can generate a PDF",
         )
 
     version_query = select(DraftVersion).where(
         DraftVersion.tenant_id == tenant_id,
         DraftVersion.encounter_id == encounter_id,
-        DraftVersion.status == "approved",
+        DraftVersion.status.in_(("approved", "finalized")),
     )
     if draft_version_id is not None:
         version_query = version_query.where(DraftVersion.id == draft_version_id)
@@ -1110,34 +1228,60 @@ def generate_pdf(
 
     draft_content = latest_version.content if isinstance(latest_version.content, dict) else {}
     draft_sections = draft_content.get("sections")
-    if (
-        latest_version.approved_by_user_id is None
-        or latest_version.approved_at is None
-        or draft_content.get("status") != "draft"
-        or draft_content.get("requires_clinician_review") is not True
-        or not isinstance(draft_sections, dict)
-        or not any(isinstance(section, dict) and str(section.get("text", "")).strip() for section in draft_sections.values())
-    ):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Approved draft content is incomplete")
+    is_finalized = summary.status == "finalized"
+    if is_finalized:
+        if (
+            latest_version.finalized_by_user_id is None
+            or latest_version.finalized_at is None
+            or draft_content.get("status") != "draft"
+            or draft_content.get("requires_clinician_review") is not True
+            or not isinstance(draft_sections, dict)
+            or not any(isinstance(section, dict) and str(section.get("text", "")).strip() for section in draft_sections.values())
+        ):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Finalized draft content is incomplete")
+    else:
+        if (
+            latest_version.approved_by_user_id is None
+            or latest_version.approved_at is None
+            or draft_content.get("status") != "draft"
+            or draft_content.get("requires_clinician_review") is not True
+            or not isinstance(draft_sections, dict)
+            or not any(isinstance(section, dict) and str(section.get("text", "")).strip() for section in draft_sections.values())
+        ):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Approved draft content is incomplete")
     validation = db.scalar(select(ValidationResult).where(
         ValidationResult.tenant_id == tenant_id,
         ValidationResult.encounter_id == encounter_id,
         ValidationResult.generation_run_id == latest_version.generation_id,
     ))
-    approval_review = db.scalar(select(DoctorReview).where(
-        DoctorReview.tenant_id == tenant_id,
-        DoctorReview.encounter_id == encounter_id,
-        DoctorReview.draft_version_id == latest_version.id,
-        DoctorReview.decision == "approved",
-        DoctorReview.reviewer_user_id == latest_version.approved_by_user_id,
-    ))
     findings = validation_findings(db, validation) if validation is not None else []
-    if (
-        validation is None
-        or approval_review is None
-        or (findings and not acknowledged_findings(approval_review))
-    ):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Draft approval or clinical acknowledgment could not be verified")
+    blocking_findings = blocking_validation_findings(findings)
+    if is_finalized:
+        finalization = db.scalar(select(AuditEvent).where(
+            AuditEvent.tenant_id == tenant_id,
+            AuditEvent.resource_id == encounter_id,
+            AuditEvent.action == "encounter.summary.finalized",
+            AuditEvent.outcome == "success",
+        ).order_by(AuditEvent.created_at.desc()).limit(1))
+        ack_ok = (not blocking_findings) or (
+            finalization is not None and finalization.reason_code == "clinical_findings_acknowledged"
+        )
+        if validation is None or finalization is None or not ack_ok:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Finalization or clinical acknowledgment could not be verified")
+    else:
+        approval_review = db.scalar(select(DoctorReview).where(
+            DoctorReview.tenant_id == tenant_id,
+            DoctorReview.encounter_id == encounter_id,
+            DoctorReview.draft_version_id == latest_version.id,
+            DoctorReview.decision == "approved",
+            DoctorReview.reviewer_user_id == latest_version.approved_by_user_id,
+        ))
+        if (
+            validation is None
+            or approval_review is None
+            or (blocking_findings and not acknowledged_findings(approval_review))
+        ):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Draft approval or clinical acknowledgment could not be verified")
 
     # Check if a completed PDF already exists
     existing_pdf = db.scalar(
@@ -1275,10 +1419,10 @@ def download_pdf(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No discharge summary found for this encounter",
         )
-    if summary.status != "approved":
+    if summary.status not in ("approved", "finalized"):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Only approved summaries have a PDF available",
+            detail="Only approved or finalized summaries have a PDF available",
         )
 
     pdf_query = select(GeneratedPDF).join(
@@ -1289,7 +1433,7 @@ def download_pdf(
         GeneratedPDF.status == "completed",
         DraftVersion.tenant_id == tenant_id,
         DraftVersion.encounter_id == encounter_id,
-        DraftVersion.status == "approved",
+        DraftVersion.status.in_(("approved", "finalized")),
     )
     if draft_version_id is not None:
         pdf_query = pdf_query.where(GeneratedPDF.draft_version_id == draft_version_id)
@@ -1300,37 +1444,60 @@ def download_pdf(
             detail="No completed PDF found for this encounter",
         )
 
-    approved_version = db.scalar(select(DraftVersion).where(
+    is_finalized = summary.status == "finalized"
+    verified_version = db.scalar(select(DraftVersion).where(
         DraftVersion.id == pdf_record.draft_version_id,
         DraftVersion.tenant_id == tenant_id,
         DraftVersion.encounter_id == encounter_id,
-        DraftVersion.status == "approved",
-        DraftVersion.approved_by_user_id.is_not(None),
-        DraftVersion.approved_at.is_not(None),
+        DraftVersion.status == ("finalized" if is_finalized else "approved"),
+        (DraftVersion.finalized_by_user_id if is_finalized else DraftVersion.approved_by_user_id).is_not(None),
+        (DraftVersion.finalized_at if is_finalized else DraftVersion.approved_at).is_not(None),
     ))
     validation = None
     approval_review = None
-    if approved_version is not None:
+    finalization = None
+    if verified_version is not None:
         validation = db.scalar(select(ValidationResult).where(
             ValidationResult.tenant_id == tenant_id,
             ValidationResult.encounter_id == encounter_id,
-            ValidationResult.generation_run_id == approved_version.generation_id,
+            ValidationResult.generation_run_id == verified_version.generation_id,
         ))
-        approval_review = db.scalar(select(DoctorReview).where(
-            DoctorReview.tenant_id == tenant_id,
-            DoctorReview.encounter_id == encounter_id,
-            DoctorReview.draft_version_id == pdf_record.draft_version_id,
-            DoctorReview.decision == "approved",
-            DoctorReview.reviewer_user_id == approved_version.approved_by_user_id,
-        ))
+        if is_finalized:
+            finalization = db.scalar(select(AuditEvent).where(
+                AuditEvent.tenant_id == tenant_id,
+                AuditEvent.resource_id == encounter_id,
+                AuditEvent.action == "encounter.summary.finalized",
+                AuditEvent.outcome == "success",
+            ).order_by(AuditEvent.created_at.desc()).limit(1))
+        else:
+            approval_review = db.scalar(select(DoctorReview).where(
+                DoctorReview.tenant_id == tenant_id,
+                DoctorReview.encounter_id == encounter_id,
+                DoctorReview.draft_version_id == pdf_record.draft_version_id,
+                DoctorReview.decision == "approved",
+                DoctorReview.reviewer_user_id == verified_version.approved_by_user_id,
+            ))
     findings = validation_findings(db, validation) if validation is not None else []
-    if (
-        approved_version is None
-        or validation is None
-        or approval_review is None
-        or (findings and not acknowledged_findings(approval_review))
-    ):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Approved draft or clinical acknowledgment could not be verified")
+    blocking_findings = blocking_validation_findings(findings)
+    if is_finalized:
+        ack_ok = (not blocking_findings) or (
+            finalization is not None and finalization.reason_code == "clinical_findings_acknowledged"
+        )
+        if (
+            validation is None
+            or verified_version is None
+            or finalization is None
+            or not ack_ok
+        ):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Finalization or clinical acknowledgment could not be verified")
+    else:
+        if (
+            verified_version is None
+            or validation is None
+            or approval_review is None
+            or (blocking_findings and not acknowledged_findings(approval_review))
+        ):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Draft approval or clinical acknowledgment could not be verified")
 
     try:
         download_url = get_pdf_download_url(pdf_record.storage_key, tenant_id)
