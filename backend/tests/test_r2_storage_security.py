@@ -10,6 +10,7 @@ import base64
 import hashlib
 import io
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
@@ -18,8 +19,13 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 from PIL import Image
 
-from app.core.config import settings
-from app.services.r2_storage import R2Storage, _verify_tenant_in_key, _resize_image_if_needed
+from app.core.config import Settings, settings
+from app.services.r2_storage import (
+    R2Storage,
+    _resize_image_if_needed,
+    _verify_tenant_in_key,
+    is_r2_configured,
+)
 from app.services.storage import InvalidUpload, StorageUnavailable
 
 
@@ -31,14 +37,49 @@ UPLOAD_ID = uuid4()
 class TestR2StorageInitialization(unittest.TestCase):
     """Tests for R2 storage initialization and configuration."""
 
+    def test_settings_load_backend_env_independent_of_working_directory(self):
+        expected_env_file = Path(__file__).resolve().parents[1] / ".env"
+        self.assertEqual(Settings.model_config["env_file"], expected_env_file)
+
     def test_missing_config_raises_unavailable(self):
         """R2Storage raises StorageUnavailable when config is missing."""
         with patch.object(settings, "CLOUDFLARE_R2_ACCOUNT_ID", ""), \
              patch.object(settings, "CLOUDFLARE_R2_ACCESS_KEY_ID", "key"), \
              patch.object(settings, "CLOUDFLARE_R2_SECRET_ACCESS_KEY", "secret"), \
-             patch.object(settings, "CLOUDFLARE_R2_BUCKET_NAME", "bucket"):
+             patch.object(settings, "CLOUDFLARE_R2_BUCKET_NAME", "bucket"), \
+             patch.object(settings, "CLOUDFLARE_R2_ENDPOINT_URL", ""):
             with self.assertRaises(StorageUnavailable):
                 R2Storage()
+
+    def test_account_id_is_derived_from_configured_r2_endpoint(self):
+        endpoint = "https://account-123.r2.cloudflarestorage.com"
+        with patch.object(settings, "CLOUDFLARE_R2_ACCOUNT_ID", ""), \
+             patch.object(settings, "CLOUDFLARE_R2_ACCESS_KEY_ID", "access-id"), \
+             patch.object(settings, "CLOUDFLARE_R2_SECRET_ACCESS_KEY", "secret-value"), \
+             patch.object(settings, "CLOUDFLARE_R2_BUCKET_NAME", "discharge-summary-storage"), \
+             patch.object(settings, "CLOUDFLARE_R2_ENDPOINT_URL", endpoint), \
+             patch("app.services.r2_storage.boto3.client") as boto_client:
+            storage = R2Storage()
+            self.assertTrue(is_r2_configured())
+
+        self.assertEqual(storage.account_id, "account-123")
+        self.assertEqual(boto_client.call_args.kwargs["endpoint_url"], endpoint)
+
+    def test_mismatched_account_and_endpoint_fail_closed(self):
+        with patch.object(settings, "CLOUDFLARE_R2_ACCOUNT_ID", "account-one"), \
+             patch.object(settings, "CLOUDFLARE_R2_ACCESS_KEY_ID", "access-id"), \
+             patch.object(settings, "CLOUDFLARE_R2_SECRET_ACCESS_KEY", "secret-value"), \
+             patch.object(settings, "CLOUDFLARE_R2_BUCKET_NAME", "discharge-summary-storage"), \
+             patch.object(
+                 settings,
+                 "CLOUDFLARE_R2_ENDPOINT_URL",
+                 "https://account-two.r2.cloudflarestorage.com",
+             ), \
+             patch("app.services.r2_storage.boto3.client") as boto_client:
+            self.assertFalse(is_r2_configured())
+            with self.assertRaises(StorageUnavailable):
+                R2Storage()
+        boto_client.assert_not_called()
 
     def test_placeholder_values_rejected(self):
         """Placeholder values in config are rejected by is_r2_configured."""
