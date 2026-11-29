@@ -92,7 +92,7 @@ class MockNormalizationService(NormalizationServiceInterface):
             re.IGNORECASE,
         ),
         "medication": re.compile(
-            r"\b(?:medication|medicine|prescribed|take|takes|patient takes|patient is on|on)\s*:?\s*([^\n.]+)",
+            r"\b(?P<trigger>medication|medicine|prescribed|patient\s+takes|patient\s+is\s+on|takes|take)\b(?P<sep>[ \t]*:[ \t]*|[ \t]+)(?P<value>[^\n.]+)",
             re.IGNORECASE,
         ),
         "allergy": re.compile(
@@ -1424,12 +1424,66 @@ class MockNormalizationService(NormalizationServiceInterface):
                     )
                     data.allergies.append(allergy)
 
+    _MEDICATION_NON_DRUG_PHRASES = (
+        "not a real",
+        "fictional",
+        "simulated",
+        "test entries",
+        "must not be used",
+        "for testing",
+        "administration record",
+        "medication list",
+        "medication chart",
+        "ward / bed",
+        "ward/bed",
+        "outpatient clinic",
+        "room air",
+        "exertion",
+        "not documented",
+    )
+    _MEDICATION_CUE_RE = re.compile(
+        r"\b(?:\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|l|iu|units?|%)|"
+        r"tablet|tablets|capsule|capsules|syrup|injection|infusion|drops|inhaler|cream|ointment|patch|"
+        r"oral|orally|iv|im|sc|bd|od|tds|qid|daily|twice|once|hourly)\b",
+        re.IGNORECASE,
+    )
+    _MEDICATION_PROSE_RE = re.compile(
+        r"\b(?:are|is|were|was|must|should|recorded|described|listed|assigned|coordinated|entries|entry)\b",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def _is_valid_medication_candidate(
+        cls, trigger: str, has_colon: bool, value: str
+    ) -> bool:
+        """Filter out non-medication prose, headers, and disclaimers."""
+        cleaned = value.strip()
+        if len(cleaned) < 2 or len(cleaned) > 160:
+            return False
+        lowered = cleaned.lower()
+        if any(phrase in lowered for phrase in cls._MEDICATION_NON_DRUG_PHRASES):
+            return False
+        if not has_colon and trigger.lower() in {"medication", "medicine"}:
+            # Unlabeled "medication ..." / "medicine ..." in running text is usually
+            # a heading, department name, or prose unless it carries a dosing cue
+            # and does not read like a descriptive sentence.
+            if cls._MEDICATION_PROSE_RE.search(cleaned):
+                return False
+            if not cls._MEDICATION_CUE_RE.search(cleaned):
+                return False
+        return True
+
     def _extract_medications(
         self, data: NormalizedClinicalData, sources: list[tuple[str, str]],
         evidence_by_ref: dict[str, EvidenceSourceInfo] | None, warnings: list[str]
     ) -> None:
         for source_ref, text in sources:
             for m in self._PATTERNS["medication"].finditer(text):
+                trigger = m.group("trigger")
+                has_colon = ":" in m.group("sep")
+                candidate = m.group("value").strip()
+                if not self._is_valid_medication_candidate(trigger, has_colon, candidate):
+                    continue
                 supporting_text = m.group(0)
                 ev_ref = self._make_evidence_reference(
                     source_ref, supporting_text, evidence_by_ref
@@ -1439,8 +1493,8 @@ class MockNormalizationService(NormalizationServiceInterface):
                 med = Medication(
                     name=NormalizedValue(
                         status="present",
-                        values=[m.group(1).strip()],
-                        selected_value=m.group(1).strip(),
+                        values=[candidate],
+                        selected_value=candidate,
                         source_references=[
                             SourceReference(
                                 source_reference=source_ref,
