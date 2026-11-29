@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.services.ai.contracts import EncounterContext, EvidenceSourceInfo, GenerationResult
 from app.services.ai.document_extractor import DocumentExtractorService
-from app.services.ai.extraction_contracts import DocumentExtractionResult
+from app.services.ai.extraction_contracts import DocumentExtractionResult, ExtractionStatus
 from app.services.ai.extraction_mapper import map_extraction_result
 from app.services.ai.extraction_schema import DischargeSummaryExtraction
 from app.services.ai.generation_service import GenerationService
@@ -41,11 +41,84 @@ from app.services.r2_storage import R2Storage
 from app.services.storage import InvalidUpload, StorageUnavailable
 
 
+def _classify_extraction_failure(
+    extraction_result: DocumentExtractionResult,
+    ocr_available: bool,
+    ocr_failed: bool,
+) -> str:
+    """Classify the reason document extraction failed.
+
+    Returns a short classification string used for diagnostic reporting.
+    Does not expose patient data, text, or internal paths.
+    """
+    status = extraction_result.status
+    errors = extraction_result.errors or []
+    warnings = extraction_result.warnings or []
+
+    # Priority 1: Status-based classification (terminal statuses)
+    if status == "corrupted":
+        return "corrupted_pdf"
+    if status == "unsupported":
+        # Check for encryption vs page limit vs other unsupported features
+        if any("password" in w.lower() or "encrypt" in w.lower() for w in warnings):
+            return "encrypted_pdf"
+        if any("page" in w.lower() and "limit" in w.lower() for w in warnings):
+            return "oversized_pdf"
+        return "unsupported_format"
+    if status == "timeout":
+        return "extraction_timeout"
+    if status == "empty":
+        # Priority: OCR availability/failure determines root cause for scanned/image-only PDFs
+        # Check if OCR was attempted but failed
+        if ocr_failed:
+            return "ocr_failure"
+        # If OCR is unavailable (not installed), classify specifically for scanned PDFs
+        if not ocr_available:
+            return "ocr_unavailable"
+        # Check if this is truly empty (no pages at all) vs scanned content
+        if any("no pages" in w.lower() for w in warnings):
+            return "empty_document"
+        # OCR was available but not applied - native extraction failed on what appears to be scanned content
+        return "native_extraction_failure"
+    if status == "error":
+        # Check error messages for specific failure types
+        error_lower = " ".join(errors).lower()
+        if "timed out" in error_lower or "timeout" in error_lower:
+            return "extraction_timeout"
+        if "OCR" in " ".join(warnings).upper() and ("unavailable" in error_lower or "not installed" in error_lower):
+            return "ocr_unavailable"
+        return "extraction_error"
+
+    # Priority 2: Text-based classification (status='success' but no usable text)
+    full_text = (extraction_result.full_text or "").strip()
+    if not full_text:
+        # Check page-level text
+        if extraction_result.pages:
+            has_any_text = any((p.text or "").strip() for p in extraction_result.pages)
+            if not has_any_text:
+                if ocr_failed:
+                    return "ocr_failure"
+                # Check if OCR was attempted
+                ocr_applied = any(p.ocr_applied for p in extraction_result.pages)
+                if ocr_applied:
+                    return "ocr_execution_failure"
+                if not ocr_available:
+                    return "ocr_unavailable"
+                return "native_extraction_failure"
+        if not ocr_available:
+            return "ocr_unavailable"
+        return "ocr_execution_failure"
+
+    # Should not reach here if full_text is present
+    return "extraction_unclassified"
+
+
 def _read_storage_with_retry(
     storage,
     storage_key: str,
     content_type: str,
     *,
+    tenant_id: UUID | None = None,
     max_retries: int | None = None,
     base_seconds: float | None = None,
     max_seconds: float | None = None,
@@ -83,6 +156,8 @@ def _read_storage_with_retry(
     last_exc: Exception | None = None
     for attempt in range(max_retries + 1):
         try:
+            if tenant_id is not None:
+                return storage.read_private_object(storage_key, content_type, tenant_id)
             return storage.read_private_object(storage_key, content_type)
         except InvalidUpload:
             # Permanent error: do not retry.
@@ -284,6 +359,7 @@ class PipelineOrchestrator:
                             storage,
                             artifact.storage_key,
                             artifact.content_type,
+                            tenant_id=context.tenant_id,
                         )
                     else:
                         body = _read_storage_with_retry(
@@ -318,6 +394,8 @@ class PipelineOrchestrator:
                     ocr_failed = True
                 ocr_failed = ocr_failed or ocr_unavailable
 
+                document_extraction_results[artifact.upload_id] = extraction_result
+
                 if extraction_result.status in ("corrupted", "unsupported", "error", "empty", "timeout"):
                     details = extraction_result.errors or ["No extraction details were provided."]
                     result.warnings.extend(
@@ -343,8 +421,6 @@ class PipelineOrchestrator:
                     )
                     document_extraction_failed = True
                     continue
-
-                document_extraction_results[artifact.upload_id] = extraction_result
 
                 if extraction_result.pages:
                     document_page_sources[artifact.upload_id] = [
@@ -477,6 +553,7 @@ class PipelineOrchestrator:
                             storage,
                             artifact.storage_key,
                             artifact.content_type,
+                            tenant_id=context.tenant_id,
                         )
                     else:
                         audio_body = _read_storage_with_retry(
@@ -536,21 +613,35 @@ class PipelineOrchestrator:
             result.status = "error"
             # Build a descriptive error message based on what failed
             error_parts: list[str] = ["No clean source could be extracted or transcribed; normalization and generation were not started."]
-            
-            # Report if document extraction specifically failed
-            if document_extraction_failed:
+
+            # Determine the extraction failure mode using the actual extraction results
+            # (detailed page-level data needed for accurate classification)
+            extraction_failure_reason = None
+            if document_extraction_failed and document_extraction_results:
+                # Use the first failed extraction result for classification
+                for failed_result in document_extraction_results.values():
+                    if failed_result.status in ("corrupted", "unsupported", "error", "empty", "timeout"):
+                        extraction_failure_reason = _classify_extraction_failure(
+                            extraction_result=failed_result,
+                            ocr_available=not ocr_unavailable,
+                            ocr_failed=ocr_failed,
+                        )
+                        break
+
+            # Report the classified failure reason (no patient data or text exposed)
+            if document_extraction_failed and extraction_failure_reason:
                 error_parts.insert(
                     1,
-                    f"Document extraction {'failed' if not extraction_failure_reasons else '; ' + '; '.join(extraction_failure_reasons)}"
+                    f"Document extraction {extraction_failure_reason}."
                 )
-            
+
             # Report if OCR is unavailable
             if ocr_unavailable:
                 error_parts.insert(
                     2,
                     "Tesseract OCR is unavailable. Install tesseract-ocr on the backend and retry."
                 )
-            
+
             result.errors.append(" ".join(error_parts))
             result.stage_statuses.update({"normalize": "blocked", "generate": "blocked", "validate": "blocked"})
             result.stage_statuses["generate_provider"] = "blocked"
@@ -937,6 +1028,40 @@ class PipelineOrchestrator:
                 increment_retry=True,
             )
             raise
+
+
+def _derive_extraction_failure_reason(
+    *,
+    document_extraction_failed: bool,
+    ocr_unavailable: bool,
+    ocr_failed: bool,
+    ocr_attempted: bool,
+    document_extraction_results: dict[UUID, DocumentExtractionResult],
+) -> str | None:
+    """Derive a short, safe failure reason string from pipeline state.
+
+    This function uses the pipeline's internal tracking (not the extraction
+    result contents) to produce a classification that the frontend can display
+    without exposing patient data, document text, or internal paths.
+    """
+    if not document_extraction_failed and not ocr_unavailable and not ocr_failed:
+        return None
+
+    # OCR unavailable takes priority - scanned PDFs cannot be processed without Tesseract
+    if ocr_unavailable:
+        return "ocr_unavailable"
+
+    # OCR was attempted but failed (engine error, timeout, etc.)
+    if ocr_failed:
+        return "ocr_execution_failure"
+
+    # OCR was attempted but didn't produce usable results (empty output)
+    if ocr_attempted and not ocr_failed:
+        return "ocr_execution_failure"
+
+    # No OCR issues tracked — the failure is in native text extraction
+    # (PDF had no extractable text, or extraction raised an exception)
+    return "native_extraction_failure"
 
 
 def _fallback_normalization_from_extraction(
