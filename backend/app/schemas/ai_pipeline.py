@@ -83,10 +83,14 @@ class PipelineStatusResponse(BaseModel):
     draft_exists: bool = False
     draft_version_id: UUID | None = None
     draft_version_number: int | None = None
-    draft_status: Literal["draft", "in_review", "approved", "superseded"] | None = None
+    draft_status: Literal["draft", "in_review", "approved", "superseded", "finalized"] | None = None
     can_proceed_to_doctor_review: bool = Field(
         default=False,
         description="Whether a completed, persisted draft is available for authorized doctor review.",
+    )
+    can_finalize: bool = Field(
+        default=False,
+        description="Whether the persisted draft is eligible for finalization and PDF generation by an authorized hospital user.",
     )
     doctor_review_completed: bool = False
     pdf_eligible: bool = False
