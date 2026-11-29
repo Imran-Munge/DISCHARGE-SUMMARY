@@ -115,19 +115,20 @@ test("failed upload keeps the reservation so retry does not create a duplicate",
   assert.equal(reservationCount, 1);
 });
 
-test("Create Summary keeps the three-step top navigation and removes Additional Notes", () => {
+test("Create Summary keeps the five-step top navigation with correct order", () => {
   const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
-  assert.match(page, /const steps = \["Patient & Encounter", "Documents", "Doctor Review"\]/);
+  // Verify the corrected workflow order: Patient & Encounter → Documents → Summary Generation → Doctor Approval → Download PDF
+  assert.match(page, /const steps = \["Patient & Encounter", "Documents", "Summary Generation", "Doctor Approval", "Download PDF"\]/);
   assert.match(page, /steps\.map\(\(label, index\) =>/);
-  assert.match(page, /Continue to Doctor Review/);
+  assert.match(page, /Continue to Summary Generation/);
   assert.doesNotMatch(page, /Additional notes|setNotes|clinical_notes|summary-notes-field/);
   assert.doesNotMatch(page, /Audio & Notes|audioInputRef|MediaRecorder|audioQueue|audioUploads|<audio/i);
 });
 
-test("Progress panel lists four steps and tracks Summary Generation state", () => {
+test("Progress panel lists five steps and tracks Summary Generation state", () => {
   const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
   const css = fs.readFileSync(path.join(__dirname, "../src/app/globals.css"), "utf8");
-  assert.match(page, /const progressSteps = \[\.\.\.steps, "Summary Generation"\]/);
+  assert.match(page, /const progressSteps = steps/);
   assert.match(page, /Step \{progressStep\} of \{progressSteps\.length\}/);
   assert.match(page, /summaryGenerationState === "in_progress" \? "In progress/);
   assert.match(page, /summaryGenerationState === "completed" \? "Completed · persisted draft is ready"/);
