@@ -20,6 +20,7 @@ import io
 import logging
 import time
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import boto3
@@ -36,6 +37,7 @@ logger = logging.getLogger(__name__)
 PATIENT_PHOTO_TYPES = {"image/jpeg", "image/png", "image/webp"}
 PATIENT_PHOTO_MAX_BYTES = 5 * 1024 * 1024
 FORMAT_TO_CONTENT_TYPE = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
+_R2_ENDPOINT_SUFFIX = ".r2.cloudflarestorage.com"
 
 # Object key prefixes for tenant isolation
 UPLOAD_PREFIX = "discharge-uploads"
@@ -66,6 +68,40 @@ def _verify_tenant_in_key(tenant_id: UUID, object_key: str, expected_prefix: str
     expected_start = f"{expected_prefix}/{tenant_id}/"
     if not object_key.startswith(expected_start):
         raise StorageUnavailable("Object key does not match tenant scope")
+
+
+def _account_id_from_endpoint(endpoint_url: str) -> str | None:
+    """Extract the account ID only from a canonical HTTPS R2 endpoint."""
+    try:
+        parsed = urlsplit(endpoint_url)
+        port = parsed.port
+    except ValueError:
+        return None
+    hostname = parsed.hostname or ""
+    if (
+        parsed.scheme != "https"
+        or parsed.username is not None
+        or parsed.password is not None
+        or port is not None
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+        or not hostname.endswith(_R2_ENDPOINT_SUFFIX)
+    ):
+        return None
+    account_id = hostname[:-len(_R2_ENDPOINT_SUFFIX)]
+    return account_id if account_id and "." not in account_id else None
+
+
+def _configured_account_id() -> str | None:
+    configured_id = (settings.CLOUDFLARE_R2_ACCOUNT_ID or "").strip()
+    endpoint = (settings.CLOUDFLARE_R2_ENDPOINT_URL or "").strip()
+    endpoint_id = _account_id_from_endpoint(endpoint) if endpoint else None
+    if configured_id:
+        if endpoint and endpoint_id != configured_id:
+            return None
+        return configured_id
+    return endpoint_id
 
 
 def _resize_image_if_needed(body: bytes, content_type: str, max_dimension: int = 512, quality: int = 85) -> bytes:
@@ -119,19 +155,20 @@ class R2Storage:
             StorageUnavailable: If R2 is not configured.
         """
         # Check if R2 is configured
-        if not all((
-            settings.CLOUDFLARE_R2_ACCOUNT_ID,
-            settings.CLOUDFLARE_R2_ACCESS_KEY_ID,
-            settings.CLOUDFLARE_R2_SECRET_ACCESS_KEY,
-            settings.CLOUDFLARE_R2_BUCKET_NAME,
-        )):
+        account_id = _configured_account_id()
+        if (
+            not account_id
+            or not settings.CLOUDFLARE_R2_ACCESS_KEY_ID
+            or not settings.CLOUDFLARE_R2_SECRET_ACCESS_KEY
+            or not settings.CLOUDFLARE_R2_BUCKET_NAME
+        ):
             raise StorageUnavailable("R2 storage is not configured")
 
         self.bucket = settings.CLOUDFLARE_R2_BUCKET_NAME
-        self.account_id = settings.CLOUDFLARE_R2_ACCOUNT_ID
+        self.account_id = account_id
 
         # Configure boto3 client for R2
-        endpoint_url = settings.CLOUDFLARE_R2_ENDPOINT_URL
+        endpoint_url = (settings.CLOUDFLARE_R2_ENDPOINT_URL or "").strip()
         if not endpoint_url:
             endpoint_url = f"https://{self.account_id}.r2.cloudflarestorage.com"
 
@@ -584,7 +621,7 @@ def is_r2_configured() -> bool:
 
     Ignores placeholder/test values that might be in .env.example or test configs.
     """
-    account_id = (settings.CLOUDFLARE_R2_ACCOUNT_ID or "").strip()
+    account_id = _configured_account_id()
     access_key = (settings.CLOUDFLARE_R2_ACCESS_KEY_ID or "").strip()
     secret_key = (settings.CLOUDFLARE_R2_SECRET_ACCESS_KEY or "").strip()
     bucket_name = (settings.CLOUDFLARE_R2_BUCKET_NAME or "").strip()
