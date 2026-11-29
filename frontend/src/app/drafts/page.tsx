@@ -181,8 +181,33 @@ function DraftsPageInner() {
     }
   }
 
-  function formatDate(dateString: string): string {
-    return new Date(dateString).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  function formatDraftTimestamp(dateString: string): { day: string; date: string; time: string } {
+    const date = new Date(dateString);
+    // Handle null, undefined, or empty timestamps gracefully
+    if (!dateString || isNaN(date.getTime())) {
+      return { day: "Unknown", date: "—", time: "—" };
+    }
+    // DAY: full weekday name only, e.g. "Sunday"
+    const day = date.toLocaleDateString("en-GB", {
+      weekday: "long",
+      timeZone: "Asia/Kolkata",
+    });
+    // DATE: full date without weekday, e.g. "29 November 2026"
+    const dateOnly = date.toLocaleDateString("en-GB", {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      timeZone: "Asia/Kolkata",
+    });
+    // TIME: 24-hour HH:mm:ss, Asia/Kolkata timezone (IST suffix removed per Phase 4.6.1.4)
+    const time = date.toLocaleTimeString("en-GB", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+      timeZone: "Asia/Kolkata",
+    });
+    return { day, date: dateOnly, time };
   }
 
   function getStatusBadge(status: string) {
@@ -236,10 +261,11 @@ function DraftsPageInner() {
             <table className="drafts-table">
               <thead>
                 <tr>
-                  <th scope="col">Patient</th>
-                  <th scope="col">Encounter</th>
-                  <th scope="col">Saved</th>
-                  <th scope="col">Status</th>
+                  <th scope="col" style={{ width: '20%' }}>Patient</th>
+                  <th scope="col" style={{ width: '19%' }}>Encounter</th>
+                  <th scope="col" style={{ width: '11%' }}>DAY</th>
+                  <th scope="col" style={{ width: '17%' }}>DATE</th>
+                  <th scope="col" style={{ width: '12%' }}>TIME</th>
                   <th scope="col"></th>
                 </tr>
               </thead>
@@ -253,8 +279,9 @@ function DraftsPageInner() {
                       </div>
                     </td>
                     <td><strong>{draft.encounter_number}</strong></td>
-                    <td>{formatDate(draft.updated_at)}</td>
-                    <td>{getStatusBadge(draft.summary?.status || draft.status)}</td>
+                    <td>{formatDraftTimestamp(draft.updated_at).day}</td>
+                    <td>{formatDraftTimestamp(draft.updated_at).date}</td>
+                    <td>{formatDraftTimestamp(draft.updated_at).time}</td>
                     <td>
                       <div className="draft-actions">
                         <button
