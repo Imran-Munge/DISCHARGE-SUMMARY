@@ -19,7 +19,7 @@ PATIENT_PHOTO_MAX_BYTES = 5 * 1024 * 1024  # 5 MB max
 from botocore.exceptions import BotoCoreError, ClientError
 
 from app.core.config import settings
-from app.services.r2_storage import R2Storage, is_r2_configured
+from app.services.r2_storage import R2Storage, is_r2_configured as _is_r2_configured
 from app.services.storage import InvalidUpload, StorageUnavailable
 
 # Object key prefixes for tenant isolation
@@ -100,8 +100,9 @@ def get_storage() -> R2Storage:
     Returns R2Storage if R2 is configured, otherwise raises StorageUnavailable.
     """
     if not is_r2_configured():
-        raise StorageUnavailable("R2 storage is not configured. Set CLOUDFLARE_R2_ACCOUNT_ID, "
-                                  "CLOUDFLARE_R2_ACCESS_KEY_ID, CLOUDFLARE_R2_SECRET_ACCESS_KEY, "
+        raise StorageUnavailable("R2 storage is not configured. Set CLOUDFLARE_R2_ACCOUNT_ID "
+                                  "or CLOUDFLARE_R2_ENDPOINT_URL, CLOUDFLARE_R2_ACCESS_KEY_ID, "
+                                  "CLOUDFLARE_R2_SECRET_ACCESS_KEY, "
                                   "and CLOUDFLARE_R2_BUCKET_NAME environment variables.")
     # Return cached instance if available, otherwise create new
     if "default" not in _storage_cache:
@@ -139,20 +140,7 @@ def is_r2_configured() -> bool:
 
     Ignores placeholder/test values that might be in .env or test configs.
     """
-    account_id = (settings.CLOUDFLARE_R2_ACCOUNT_ID or "").strip()
-    access_key = (settings.CLOUDFLARE_R2_ACCESS_KEY_ID or "").strip()
-    secret_key = (settings.CLOUDFLARE_R2_SECRET_ACCESS_KEY or "").strip()
-    bucket_name = (settings.CLOUDFLARE_R2_BUCKET_NAME or "").strip()
-
-    # Check for placeholder values
-    placeholder_indicators = ("your_", "placeholder", "test-", "example", "dummy", "fake")
-    for val in (account_id, access_key, secret_key, bucket_name):
-        if not val:
-            return False
-        if any(indicator in val.lower() for indicator in placeholder_indicators):
-            return False
-
-    return True
+    return _is_r2_configured()
 
 
 def _validate_file_signature(content_type: str, body: bytes) -> None:
@@ -307,9 +295,8 @@ def create_pdf_download_url(storage_key: str, tenant_id: UUID | None = None) -> 
 # Factory dispatch (kept for API compatibility, but always returns R2)
 # =========================================================================
 
-# All storage functions now use R2 exclusively. The factory pattern is maintained
-# for API compatibility, but is_r2_configured() always returns True when this
-# module is imported, and get_storage() raises if R2 is not configured.
+# All storage functions use R2 exclusively. The factory pattern is retained
+# for API compatibility, and storage access fails closed when R2 is unconfigured.
 
 
 # Re-export exceptions for backward compatibility
