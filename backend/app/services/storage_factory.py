@@ -26,6 +26,7 @@ from app.services.storage import InvalidUpload, StorageUnavailable
 UPLOAD_PREFIX = "discharge-uploads"
 PATIENT_PHOTO_PREFIX = "patient-photos"
 PDF_PREFIX = "generated-pdfs"
+WORD_PREFIX = "generated-words"
 HOSPITAL_LOGO_PREFIX = "hospital-logos"
 
 
@@ -291,6 +292,25 @@ def create_pdf_download_url(storage_key: str, tenant_id: UUID | None = None) -> 
     return storage.create_pdf_download_url(storage_key, tenant_id)
 
 
+def store_word(
+    tenant_id: UUID,
+    encounter_id: UUID,
+    word_bytes: bytes,
+    draft_version_id: UUID | None = None,
+) -> str:
+    """Store a generated Word document using the R2 backend."""
+    storage = get_storage()
+    return storage.store_word(tenant_id, encounter_id, word_bytes, draft_version_id=draft_version_id)
+
+
+def create_word_download_url(storage_key: str, tenant_id: UUID | None = None) -> str:
+    """Generate a Word download URL using the R2 backend."""
+    storage = get_storage()
+    if tenant_id is None:
+        raise StorageUnavailable("Tenant ID required for R2 storage URL generation")
+    return storage.create_word_download_url(storage_key, tenant_id)
+
+
 # =========================================================================
 # Factory dispatch (kept for API compatibility, but always returns R2)
 # =========================================================================
@@ -319,4 +339,6 @@ __all__ = [
     "delete_patient_photo",
     "store_pdf",
     "create_pdf_download_url",
+    "store_word",
+    "create_word_download_url",
 ]
