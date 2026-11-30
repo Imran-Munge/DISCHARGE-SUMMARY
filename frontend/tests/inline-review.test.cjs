@@ -75,9 +75,11 @@ test("finalizeAndGeneratePdf finalizes via POST /finalize with conditional ackno
 });
 
 test("download page shows the success heading and uses the authorized download endpoint", () => {
-  assert.match(downloadPage, /Discharge Summary Generated Successfully/);
+  assert.match(downloadPage, /Your Discharge Summary is Ready/);
+  assert.match(downloadPage, /Choose your preferred format to download/);
   assert.match(downloadPage, /pdf\/download/);
   assert.match(downloadPage, /Download PDF/);
+  assert.match(downloadPage, /Download Word/);
   assert.match(downloadPage, /window\.location\.href = result\.download_url/);
   assert.doesNotMatch(downloadPage, /r2\.cloudflarestorage\.com/);
 });
