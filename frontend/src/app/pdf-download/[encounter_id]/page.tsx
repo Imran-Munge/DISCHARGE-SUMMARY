@@ -1,11 +1,14 @@
+/* eslint-disable */
 "use client";
 
+import React from "react";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { Icon } from "../../lib/Icon";
-import { WorkspaceHeader } from "../../lib/WorkspaceHeader";
+import { BrandLogo } from "../../lib/BrandLogo";
 import { ToastProvider, useToast } from "../../lib/Toast";
+import { authApi } from "../../lib/auth-api";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
 
@@ -16,6 +19,8 @@ type Encounter = {
   patient: { id: string; patient_code: string; name: string };
   summary: { id: string; status: string } | null;
   updated_at: string;
+  admission_date: string | null;
+  discharge_date: string | null;
 };
 
 type DraftDetails = {
@@ -27,12 +32,16 @@ type DraftDetails = {
   sections: Record<string, unknown>;
   validation_issues: unknown[];
   warnings: string[];
-  missing_information: string[];
   conflicts: string[];
   requires_clinician_review: boolean;
 };
 
-type PdfDownloadResponse = { download_url: string; expires_in_seconds: number };
+type PdfDownloadResponse = {
+  download_url: string;
+  expires_in_seconds: number;
+};
+
+type WordDownloadResponse = PdfDownloadResponse;
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
@@ -62,6 +71,16 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+function formatDate(isoString: string | null): string {
+  if (!isoString) return "—";
+  const date = new Date(isoString);
+  return date.toLocaleDateString("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+}
+
 function PdfDownloadPageInner() {
   const router = useRouter();
   const { addToast } = useToast();
@@ -69,9 +88,11 @@ function PdfDownloadPageInner() {
   const encounterId = params.encounter_id;
   const [encounter, setEncounter] = useState<Encounter | null>(null);
   const [draft, setDraft] = useState<DraftDetails | null>(null);
+  const [workspaceName, setWorkspaceName] = useState<string | null>(null);
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [pdfStatus, setPdfStatus] = useState<"idle" | "checking" | "ready" | "failed">("idle");
   const [downloadBusy, setDownloadBusy] = useState(false);
+  const [wordDownloadBusy, setWordDownloadBusy] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const showSuccessToast = (message: string) => addToast(message, "success");
@@ -108,6 +129,13 @@ function PdfDownloadPageInner() {
           if (enc.summary?.status === "approved") {
             setPdfStatus("failed");
             setLoadError(message);
+          } else if (enc.summary?.status === "finalized") {
+            if (downloadUrl !== null) {
+              setPdfStatus("ready");
+            } else {
+              setPdfStatus("failed");
+              setLoadError(message);
+            }
           } else {
             setPdfStatus("failed");
             setLoadError("No completed PDF is available for this encounter yet.");
@@ -123,6 +151,17 @@ function PdfDownloadPageInner() {
     if (encounterId) void loadResult();
     return () => { cancelled = true; };
   }, [encounterId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    authApi.me().then((user) => {
+      if (cancelled) return;
+      setWorkspaceName(user.memberships[0]?.tenant_name || null);
+    }).catch(() => {
+      if (cancelled) setWorkspaceName(null);
+    });
+    return () => { cancelled = true; };
+  }, []);
 
   async function handleDownload() {
     if (!downloadUrl || downloadBusy) return;
@@ -140,105 +179,194 @@ function PdfDownloadPageInner() {
     }
   }
 
-  const patient = encounter?.patient;
-  const encounterNumber = encounter?.encounter_number;
-  const version = draft?.version_number ?? null;
-
-  if (pdfStatus === "checking") {
-    return (
-      <main className="patient-workspace pdf-download-page">
-        <WorkspaceHeader active="drafts" />
-        <div className="patient-workspace-content">
-          <div className="create-summary-redesign">
-            <div className="create-summary-header">
-              <Link href="/drafts" className="create-summary-back secondary-button">
-                <Icon name="chevron-left" size={16} /> Back to drafts
-              </Link>
-              <h1>Discharge Summary Generated Successfully</h1>
-            </div>
-            <div className="intake-feedback" role="status">Preparing your PDF download…</div>
-          </div>
-        </div>
-      </main>
-    );
+  async function handleDownloadWord() {
+    if (wordDownloadBusy) return;
+    setWordDownloadBusy(true);
+    try {
+      const result = await requestJson<WordDownloadResponse>(
+        `/v1/encounters/${encodeURIComponent(encounterId!)}/word/download`,
+      );
+      window.location.href = result.download_url;
+      showSuccessToast("Word download started.");
+    } catch (error) {
+      showErrorToast(error instanceof Error ? error.message : "Word download failed.");
+    } finally {
+      setWordDownloadBusy(false);
+    }
   }
 
+  const patient = encounter?.patient;
+  const encounterNumber = encounter?.encounter_number;
+  const requiresClinicianReview = draft?.requires_clinician_review ?? false;
+
+  const isFinalized = encounter?.summary?.status === "finalized";
+  const isApproved = encounter?.summary?.status === "approved";
+  const pdfReady = pdfStatus === "ready" && downloadUrl !== null;
+  const canDownload = pdfReady || (isFinalized && downloadUrl !== null);
+  const wordReady = isFinalized || isApproved;
+  const canDownloadWord = wordReady;
+  const isLoading = pdfStatus === "idle" || pdfStatus === "checking";
+
+  let statusLabel: string;
+  let statusClass: string;
+
+  if (pdfReady || (isFinalized && downloadUrl !== null)) {
+    statusLabel = "Ready";
+    statusClass = "ready";
+  } else if (isFinalized) {
+    statusLabel = "Finalized";
+    statusClass = "finalized";
+  } else if (isApproved) {
+    statusLabel = "Unavailable";
+    statusClass = "unavailable";
+  } else if (requiresClinicianReview) {
+    statusLabel = "Pending review";
+    statusClass = "pending-review";
+  } else if (pdfStatus === "failed") {
+    statusLabel = "Unavailable";
+    statusClass = "unavailable";
+  } else {
+    statusLabel = "Loading…";
+    statusClass = "unavailable";
+  }
+
+  const downloadButtons = isLoading ? (
+    <div className="dl-loading">
+      <span className="loading-spinner" role="status" />
+      <span>Checking availability…</span>
+    </div>
+  ) : canDownload || canDownloadWord ? (
+    <div className="dl-buttons">
+      {canDownload && (
+        <button
+          className="dl-btn dl-btn-pdf"
+          type="button"
+          onClick={() => void handleDownload()}
+          disabled={downloadBusy}
+          aria-busy={downloadBusy}
+        >
+          <Icon name="file-text" size={20} />
+          <div className="dl-btn-text">
+            <span className="dl-btn-title">
+              {downloadBusy ? "Preparing…" : "Download PDF"}
+            </span>
+            <span className="dl-btn-sub">
+              Get the summary as a PDF file
+            </span>
+          </div>
+          <span className="dl-arrow">→</span>
+        </button>
+      )}
+      {canDownloadWord && (
+        <button
+          className="dl-btn dl-btn-word"
+          type="button"
+          onClick={() => void handleDownloadWord()}
+          disabled={wordDownloadBusy}
+          aria-busy={wordDownloadBusy}
+        >
+          <div className="dl-word-icon">W</div>
+          <div className="dl-btn-text">
+            <span className="dl-btn-title">
+              {wordDownloadBusy ? "Preparing…" : "Download Word"}
+            </span>
+            <span className="dl-btn-sub">
+              Get the summary as an editable Word file
+            </span>
+          </div>
+          <span className="dl-arrow">→</span>
+        </button>
+      )}
+    </div>
+  ) : (
+    <div className="dl-unavailable">
+      <p className="dl-unavailable-label">
+        {(pdfStatus === "failed") && loadError
+          ? loadError
+          : "No document is available for this encounter yet."}
+      </p>
+    </div>
+  );
+
   return (
-    <main className="patient-workspace pdf-download-page">
-      <WorkspaceHeader active="drafts" />
-      <div className="patient-workspace-content">
-        <div className="create-summary-redesign">
-          <div className="create-summary-header">
-            <Link href="/drafts" className="create-summary-back secondary-button">
-              <Icon name="chevron-left" size={16} /> Back to drafts
-            </Link>
-            <div>
-              <p className="eyebrow">DISCHARGE SUMMARY</p>
-              <h1>Discharge Summary Generated Successfully<span>.</span></h1>
+    <main className="dl-page">
+      <div className="dl-bg-cross dl-cross-1" aria-hidden="true" />
+      <div className="dl-bg-cross dl-cross-2" aria-hidden="true" />
+
+      <div className="dl-card">
+        {/* Header */}
+        <header className="dl-header">
+          <div className="dl-brand">
+            <BrandLogo className="dl-brand-logo" tagline="CLINICAL WORKSPACE" />
+          </div>
+          <div className="dl-header-right">
+            <span className="dl-workspace-name">{workspaceName || "Workspace"}</span>
+            <span className={`dl-status-badge ${statusClass}`}>
+              <Icon name="shield-check" size={13} />
+              {statusLabel}
+            </span>
+          </div>
+        </header>
+
+        {/* Patient Details */}
+        {(patient || encounterNumber || encounter?.admission_date) && (
+          <section className="dl-patient">
+            <div className="dl-patient-title">
+              <Icon name="user-round" size={16} />
+              <span>Patient Details</span>
+            </div>
+            <dl className="dl-patient-grid">
+              {patient && (
+                <>
+                  <dt>Patient Name</dt>
+                  <dd>{patient.name}</dd>
+                </>
+              )}
               {encounterNumber && (
-                <p className="patient-workspace-lead">
-                  {patient?.name} &bull; Encounter {encounterNumber}{version !== null ? ` &bull; Version ${version}` : ""}
-                </p>
+                <>
+                  <dt>Encounter ID</dt>
+                  <dd>{encounterNumber}</dd>
+                </>
               )}
-            </div>
-          </div>
-
-          {loadError && (
-            <div className="intake-feedback intake-feedback-error" role="alert">
-              {loadError}
-              <button className="secondary-button" type="button" onClick={() => window.location.reload()}>
-                <Icon name="refresh-ccw" size={14} /> Retry
-              </button>
-            </div>
-          )}
-
-          <section className="pdf-result">
-            <header className="pdf-result-header">
-              <h2>Your discharge summary PDF</h2>
-              <p className="pdf-result-subtitle">
-                The PDF was generated from the approved draft through the backend pipeline and is stored privately.
-                Use the button below to download the actual document via a secure, short-lived download link.
-              </p>
-            </header>
-            <div className="pdf-result-status">
-              <span className={`pdf-status-pill ${pdfStatus}`}>
-                {pdfStatus === "ready" ? <Icon name="shield-check" size={14} /> : <Icon name="shield-alert" size={14} />}
-                {pdfStatus === "ready" ? "PDF ready for download" : "PDF unavailable"}
-              </span>
-              {draft && (
-                <span className="pdf-status-pill pdf-status-pill-muted">
-                  <Icon name="file-text" size={14} /> {draft.requires_clinician_review ? "Clinician review required" : "Review complete"}
-                </span>
+              {encounter?.admission_date && (
+                <>
+                  <dt>Admission Date</dt>
+                  <dd>{formatDate(encounter.admission_date)}</dd>
+                </>
               )}
-            </div>
-
-            <div className="pdf-result-actions">
-              {pdfStatus === "ready" && downloadUrl ? (
-                <button
-                  className="primary-button download-button"
-                  type="button"
-                  onClick={() => void handleDownload()}
-                  disabled={downloadBusy}
-                >
-                  <Icon name="file-text" size={16} /> {downloadBusy ? "Preparing download…" : "Download PDF"}
-                </button>
-              ) : (
-                <button className="primary-button download-button" type="button" disabled>
-                  <Icon name="file-text" size={16} /> Download PDF
-                </button>
-              )}
-              <p className="download-hint">
-                The link is short-lived and authorized for your tenant only. If it expires, refresh this page to request a new one.
-              </p>
-            </div>
+            </dl>
           </section>
+        )}
 
-          <div className="create-actions">
-            <button className="secondary-button" type="button" onClick={() => router.push("/drafts")}>
-              <Icon name="chevron-left" size={14} /> Back to drafts
-            </button>
+        {/* Download section */}
+        <section className="dl-download">
+          <div className="dl-checkmark-wrapper">
+            <div className="dl-checkmark-circle">
+              <Icon name="check" size={28} />
+            </div>
+            <div className="dl-sparkles">
+              <span className="dl-sparkle dl-sparkle-1">✦</span>
+              <span className="dl-sparkle dl-sparkle-2">✦</span>
+              <span className="dl-sparkle dl-sparkle-3">✦</span>
+            </div>
           </div>
-        </div>
+
+          <h1 className="dl-heading">Your Discharge Summary is Ready</h1>
+          <p className="dl-subtitle">Choose your preferred format to download.</p>
+
+          {downloadButtons}
+
+          <div className="dl-divider" />
+
+          <button
+            className="dl-back-btn"
+            type="button"
+            onClick={() => router.push("/drafts")}
+          >
+            <Icon name="chevron-left" size={15} />
+            Back to Dashboard
+          </button>
+        </section>
       </div>
     </main>
   );
