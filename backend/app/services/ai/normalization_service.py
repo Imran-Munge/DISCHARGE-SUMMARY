@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
-from datetime import date
+from datetime import date, datetime
 from uuid import UUID
 
 from app.services.ai.contracts import EncounterContext, EvidenceSourceInfo
@@ -87,6 +87,27 @@ class MockNormalizationService(NormalizationServiceInterface):
         "mrn": re.compile(r"\b(?:MRN|medical record number)\s*:?\s*([A-Z0-9-]+)\b", re.IGNORECASE),
         "gender_male": re.compile(r"\b(?:male|man)\b", re.IGNORECASE),
         "gender_female": re.compile(r"\b(?:female|woman)\b", re.IGNORECASE),
+        "age_years": re.compile(
+            r"\b(?:age)\s*:?\s*(\d{1,3})\s*(?:years?|yrs?)\b",
+            re.IGNORECASE,
+        ),
+        "age_hyphenated": re.compile(
+            r"\b(\d{1,3})\s*[- ](?:year[- ]old|yr[- ]old)\b",
+            re.IGNORECASE,
+        ),
+        "age_months": re.compile(
+            r"\b(?:age)\s*:?\s*(\d{1,3})\s*(?:months?|mos?)\b",
+            re.IGNORECASE,
+        ),
+        "age_days": re.compile(
+            r"\b(?:age)\s*:?\s*(\d{1,3})\s*(?:days?)\b",
+            re.IGNORECASE,
+        ),
+        "ipd_number": re.compile(
+            r"\b(?:IPD\s*(?:No|Number|number)|inpatient\s*(?:No|Number|number)|admission\s*(?:No|Number|number))\s*:?\s*"
+            r"([A-Z0-9][A-Z0-9/\-]*[A-Z0-9]|[A-Z0-9])\b",
+            re.IGNORECASE,
+        ),
         "diagnosis": re.compile(
             r"\b(?:diagnosis|diagnoses|diagnosed with|admitting diagnosis|patient presents with|patient suffers from|patient denies|patient\s+may\s+have|patient has(?! no)|patient\s+(?:\w+\s+)?(?:has|suffers from|is diagnosed with|denies|reports|complains of))\s*:?\s*([^\n.]+)",
             re.IGNORECASE,
@@ -359,6 +380,8 @@ class MockNormalizationService(NormalizationServiceInterface):
         # Extract demographics from all sources
         self._extract_demographics(data, text_sources, evidence_by_ref, warnings)
         self._extract_encounter_dates(data, text_sources, evidence_by_ref, warnings)
+        # Age calculation needs both DOB (from demographics) and admission date
+        self._calculate_age_from_dob(data)
         self._extract_allergies(data, text_sources, evidence_by_ref, warnings)
         self._extract_diagnoses(data, diagnosis_sources, evidence_by_ref, warnings)
         self._extract_history(data, text_sources, evidence_by_ref, warnings)
@@ -750,17 +773,24 @@ class MockNormalizationService(NormalizationServiceInterface):
             return None
 
         medication = Medication(name=name, status="present")
-        dose_match = re.search(
-            r"\b\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|units?|%)\b",
-            row.medicine.value or "",
-            re.IGNORECASE,
-        )
-        if dose_match:
-            dosage_field = row.medicine.model_copy(
-                update={"value": dose_match.group(0)}
+
+        # Separate strength (per-unit concentration) from administered dose.
+        # The medicine field may contain e.g. "Paracetamol 500mg" where 500mg
+        # is the strength, not the administered dose.
+        details = self._parse_medication_details(row.medicine.value or "")
+        if details["strength"] is not None:
+            strength_field = row.medicine.model_copy(
+                update={"value": details["strength"]}
+            )
+            medication.strength = self._normalized_value_from_mapped_field(
+                strength_field, upload_id, warnings
+            ) or NormalizedValue(status="unknown")
+        if details["dose"] is not None:
+            dose_field = row.medicine.model_copy(
+                update={"value": details["dose"]}
             )
             medication.dosage = self._normalized_value_from_mapped_field(
-                dosage_field, upload_id, warnings
+                dose_field, upload_id, warnings
             ) or NormalizedValue(status="unknown")
 
         medication.route = self._normalized_value_from_mapped_field(
@@ -885,6 +915,39 @@ class MockNormalizationService(NormalizationServiceInterface):
                     demo.medical_record_number, m.group(1), source_ref, m.group(0), evidence_by_ref
                 )
 
+            # IPD number (separate from MRN/UHID)
+            m = self._PATTERNS["ipd_number"].search(text)
+            if m:
+                self._add_value(
+                    demo.ipd_number, m.group(1), source_ref, m.group(0), evidence_by_ref
+                )
+
+            # Explicitly documented age
+            m = self._PATTERNS["age_years"].search(text)
+            if m:
+                self._add_value(
+                    demo.age, f"{m.group(1)} years", source_ref, m.group(0), evidence_by_ref
+                )
+                continue
+            m = self._PATTERNS["age_months"].search(text)
+            if m:
+                self._add_value(
+                    demo.age, f"{m.group(1)} months", source_ref, m.group(0), evidence_by_ref
+                )
+                continue
+            m = self._PATTERNS["age_days"].search(text)
+            if m:
+                self._add_value(
+                    demo.age, f"{m.group(1)} days", source_ref, m.group(0), evidence_by_ref
+                )
+                continue
+            m = self._PATTERNS["age_hyphenated"].search(text)
+            if m:
+                self._add_value(
+                    demo.age, f"{m.group(1)} years", source_ref, m.group(0), evidence_by_ref
+                )
+                continue
+
             # Gender
             m = self._PATTERNS["gender_male"].search(text)
             if m:
@@ -895,6 +958,120 @@ class MockNormalizationService(NormalizationServiceInterface):
                     self._add_value(
                         demo.gender, "female", source_ref, m.group(0), evidence_by_ref
                     )
+
+    def _calculate_age_from_dob(self, data: NormalizedClinicalData) -> None:
+        """Calculate patient age from date of birth and admission date.
+
+        Uses the admission date as the reference date (never the current date),
+        since historical encounters must not use today's date. Only calculates
+        when both DOB and a valid admission date are available and parseable.
+
+        If no explicit age is documented, records the calculated age.
+        If an explicit age is documented, compares with the calculated age and
+        preserves any conflict (does not overwrite the explicit value).
+        """
+        from datetime import date, datetime
+
+        demo = data.patient_demographics
+        dates = data.encounter_dates
+
+        dob_str = demo.date_of_birth.selected_value
+        adm_str = dates.admission_date.selected_value
+        if not dob_str or not adm_str:
+            return
+
+        dob = self._parse_date(dob_str)
+        adm = self._parse_date(adm_str)
+        if dob is None or adm is None:
+            return
+
+        # Calculate age at admission date
+        age_years = adm.year - dob.year
+        if (adm.month, adm.day) < (dob.month, dob.day):
+            age_years -= 1
+
+        if age_years < 0 or age_years > 150:
+            # Implausible age - do not record
+            return
+
+        calculated_value = f"{age_years} years"
+
+        if demo.age.status == "unknown":
+            # No explicit age - record calculated age with both source
+            # evidence references preserved. The calculation is a
+            # deterministic derivation, not an OCR-extracted value, so it
+            # is never claimed to have appeared in the source document.
+            source_refs = []
+            for sr in demo.date_of_birth.source_references:
+                source_refs.append(sr.source_reference)
+            for sr in dates.admission_date.source_references:
+                source_refs.append(sr.source_reference)
+
+            raw_text = f"Calculated from DOB ({demo.date_of_birth.selected_value}) and admission date ({dates.admission_date.selected_value})"
+
+            self._add_value(
+                demo.age, calculated_value,
+                source_refs[0] if source_refs else "calculated",
+                raw_text,
+                None,
+                status_override="present",
+            )
+
+            # Add the second source reference (the one not used as primary
+            # in _add_value) so both DOB and admission date provenance are
+            # retained for the calculated age.
+            if len(source_refs) > 1:
+                primary_source = source_refs[0]
+                secondary_source = source_refs[1]
+                secondary_raw_text = raw_text
+                demo.age.source_references.append(
+                    SourceReference(
+                        source_reference=secondary_source,
+                        raw_text=secondary_raw_text[:200],
+                    )
+                )
+                secondary_evidence_ref = self._make_evidence_reference(
+                    secondary_source, secondary_raw_text, None
+                )
+                if secondary_evidence_ref not in demo.age.evidence_references:
+                    demo.age.evidence_references.append(secondary_evidence_ref)
+        else:
+            # Explicit age exists - compare for conflict
+            try:
+                explicit_years = int(str(demo.age.selected_value).split()[0])
+                if abs(explicit_years - age_years) > 1:
+                    # Conflict: mark age as conflicting and add the calculated
+                    # value as an alternative
+                    demo.age.status = "conflicting"
+                    demo.age.selected_value = None
+                    if calculated_value not in demo.age.values:
+                        demo.age.values.append(calculated_value)
+            except (ValueError, AttributeError, TypeError):
+                pass
+
+    @staticmethod
+    def _parse_date(date_str: str) -> date | None:
+        """Parse a date string in common formats.
+
+        India-first convention: DD/MM/YYYY is tried before MM/DD/YYYY so
+        that ambiguous numeric dates (e.g. 01/02/1980) default to
+        day-first interpretation. Unambiguous dates where the day exceeds
+        12 (e.g. 02/13/1980) fall through to month-first parsing.
+        ISO 8601 dates (YYYY-MM-DD) are preserved.
+        """
+        formats = [
+            "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y",
+            "%m/%d/%Y", "%m-%d-%Y",
+            "%Y-%m-%d",
+            "%d %B %Y", "%d %b %Y",
+            "%B %d, %Y", "%b %d, %Y",
+        ]
+        for fmt in formats:
+            try:
+                return datetime.strptime(date_str.strip(), fmt).date()
+            except ValueError:
+                continue
+        return None
 
     def _extract_encounter_dates(
         self, data: NormalizedClinicalData, sources: list[tuple[str, str]],
@@ -1473,6 +1650,95 @@ class MockNormalizationService(NormalizationServiceInterface):
                 return False
         return True
 
+    # ------------------------------------------------------------------
+    # Medication strength vs administered dose parsing
+    # ------------------------------------------------------------------
+
+    _STRENGTH_RE = re.compile(
+        r"\b(U-\d+|\d[\d,]*(?:\.\d+)?\s*units/ml|\d[\d,]*(?:\.\d+)?\s*(mg|mcg|g|ml|iu|%))\b",
+        re.IGNORECASE,
+    )
+    _DOSE_RE = re.compile(
+        r"\b(one|two|three|four|five|six|seven|eight|nine|ten|\d[\d,]*(?:\.\d+)?)\s*"
+        r"(units?|tablet|capsule|pill)s?\b",
+        re.IGNORECASE,
+    )
+    _ROUTE_RE = re.compile(
+        r"\b(oral|orally|iv|im|sc|subcutaneously|topically|inhaled|nebulized|pr|per rectum)\b",
+        re.IGNORECASE,
+    )
+    _FREQUENCY_RE = re.compile(
+        r"\b(once\s+weekly|twice\s+weekly|three\s+times\s+daily|twice\s+daily|"
+        r"once\s+daily|thrice\s+daily|once|twice|thrice|daily|"
+        r"every\s+\d+\s*(?:hours?|days?)|q\d+h|as\s*needed|prn|"
+        r"at\s*night|after\s*meals|before\s*meals|with\s*food|without\s*food)\b",
+        re.IGNORECASE,
+    )
+
+    def _parse_medication_details(
+        self, candidate: str
+    ) -> dict[str, str | None]:
+        """Parse a medication candidate string into name, strength, dose, route, frequency.
+
+        Strength (per-unit concentration) is deliberately kept separate from
+        administered dose (quantity taken at once).  Strength is never used
+        to infer a dose, and no dose is assumed when none is documented.
+
+        Returns a dict with keys: name, strength, dose, route, frequency.
+        All values are None when not found.
+        """
+        text = candidate.strip()
+        result: dict[str, str | None] = {
+            "name": text,
+            "strength": None,
+            "dose": None,
+            "route": None,
+            "frequency": None,
+        }
+
+        strength_match = self._STRENGTH_RE.search(text)
+        # Use finditer for doses so we can skip sub-matches that overlap
+        # with the strength match (e.g. "100 units" within "100 units/mL").
+        dose_matches = [
+            m for m in self._DOSE_RE.finditer(text)
+            if not (strength_match and m.start() == strength_match.start())
+        ]
+        dose_match = dose_matches[0] if dose_matches else None
+
+        # Determine the name: text before the first strength/dose match.
+        first_match = None
+        if strength_match and dose_match:
+            first_match = (
+                strength_match
+                if strength_match.start() < dose_match.start()
+                else dose_match
+            )
+        elif strength_match:
+            first_match = strength_match
+        elif dose_match:
+            first_match = dose_match
+
+        if first_match is not None:
+            result["name"] = text[: first_match.start()].strip(" ,;:.-") or text
+
+        if strength_match is not None:
+            result["strength"] = strength_match.group(0).strip()
+
+        if dose_match is not None:
+            result["dose"] = dose_match.group(0).strip()
+
+        # Route and frequency are searched in the full candidate text so
+        # they are found regardless of position relative to strength/dose.
+        route_match = self._ROUTE_RE.search(text)
+        if route_match is not None:
+            result["route"] = route_match.group(0).strip()
+
+        freq_match = self._FREQUENCY_RE.search(text)
+        if freq_match is not None:
+            result["frequency"] = freq_match.group(0).strip()
+
+        return result
+
     def _extract_medications(
         self, data: NormalizedClinicalData, sources: list[tuple[str, str]],
         evidence_by_ref: dict[str, EvidenceSourceInfo] | None, warnings: list[str]
@@ -1507,6 +1773,69 @@ class MockNormalizationService(NormalizationServiceInterface):
                     ),
                     status="present",
                 )
+                # Parse strength vs administered dose separately; never
+                # infer dose from strength.
+                details = self._parse_medication_details(candidate)
+                if details["strength"] is not None:
+                    med.strength = NormalizedValue(
+                        status="present",
+                        values=[details["strength"]],
+                        selected_value=details["strength"],
+                        source_references=[
+                            SourceReference(
+                                source_reference=source_ref,
+                                raw_text=supporting_text,
+                            )
+                        ],
+                        evidence_references=[ev_ref],
+                        negation=negation,
+                        temporality=temporality,
+                    )
+                if details["dose"] is not None:
+                    med.dosage = NormalizedValue(
+                        status="present",
+                        values=[details["dose"]],
+                        selected_value=details["dose"],
+                        source_references=[
+                            SourceReference(
+                                source_reference=source_ref,
+                                raw_text=supporting_text,
+                            )
+                        ],
+                        evidence_references=[ev_ref],
+                        negation=negation,
+                        temporality=temporality,
+                    )
+                if details["route"] is not None:
+                    med.route = NormalizedValue(
+                        status="present",
+                        values=[details["route"]],
+                        selected_value=details["route"],
+                        source_references=[
+                            SourceReference(
+                                source_reference=source_ref,
+                                raw_text=supporting_text,
+                            )
+                        ],
+                        evidence_references=[ev_ref],
+                        negation=negation,
+                        temporality=temporality,
+                    )
+                if details["frequency"] is not None:
+                    med.frequency = NormalizedValue(
+                        status="present",
+                        values=[details["frequency"]],
+                        selected_value=details["frequency"],
+                        source_references=[
+                            SourceReference(
+                                source_reference=source_ref,
+                                raw_text=supporting_text,
+                            )
+                        ],
+                        evidence_references=[ev_ref],
+                        negation=negation,
+                        temporality=temporality,
+                    )
                 data.medications.append(med)
 
     def _extract_negation_indicated_conditions(
@@ -1643,10 +1972,14 @@ class MockNormalizationService(NormalizationServiceInterface):
             data.missing_fields.append("patient_demographics.name")
         if data.patient_demographics.date_of_birth.status == "unknown":
             data.missing_fields.append("patient_demographics.date_of_birth")
+        if data.patient_demographics.age.status == "unknown":
+            data.missing_fields.append("patient_demographics.age")
         if data.patient_demographics.gender.status == "unknown":
             data.missing_fields.append("patient_demographics.gender")
         if data.patient_demographics.medical_record_number.status == "unknown":
             data.missing_fields.append("patient_demographics.medical_record_number")
+        if data.patient_demographics.ipd_number.status == "unknown":
+            data.missing_fields.append("patient_demographics.ipd_number")
 
         # Check encounter dates
         if data.encounter_dates.admission_date.status == "unknown":
@@ -1658,8 +1991,10 @@ class MockNormalizationService(NormalizationServiceInterface):
         for field_name, nv in [
             ("patient_demographics.name", data.patient_demographics.name),
             ("patient_demographics.date_of_birth", data.patient_demographics.date_of_birth),
+            ("patient_demographics.age", data.patient_demographics.age),
             ("patient_demographics.gender", data.patient_demographics.gender),
             ("patient_demographics.medical_record_number", data.patient_demographics.medical_record_number),
+            ("patient_demographics.ipd_number", data.patient_demographics.ipd_number),
             ("encounter_dates.admission_date", data.encounter_dates.admission_date),
             ("encounter_dates.discharge_date", data.encounter_dates.discharge_date),
         ]:
