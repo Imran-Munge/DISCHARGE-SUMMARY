@@ -27,9 +27,10 @@ test("supported raster images receive a local preview and unsupported formats do
   const urls = { createObjectURL(file) { const url = `blob:${file.name}`; created.push(url); return url; } };
   assert.equal(createImagePreview({ name: "scan.png", type: "image/png" }, urls), "blob:scan.png");
   assert.equal(createImagePreview({ name: "photo.jpeg", type: "" }, urls), "blob:photo.jpeg");
-  assert.equal(createImagePreview({ name: "scan.tiff", type: "image/tiff" }, urls), undefined);
+  assert.equal(createImagePreview({ name: "scan.tiff", type: "image/tiff" }, urls), "blob:scan.tiff");
+  assert.equal(createImagePreview({ name: "photo.webp", type: "image/webp" }, urls), "blob:photo.webp");
   assert.equal(createImagePreview({ name: "notes.docx", type: "" }, urls), undefined);
-  assert.deepEqual(created, ["blob:scan.png", "blob:photo.jpeg"]);
+  assert.deepEqual(created, ["blob:scan.png", "blob:photo.jpeg", "blob:scan.tiff", "blob:photo.webp"]);
 });
 
 test("a second supported document replaces the current selection; remove leaves other queue items alone", () => {
@@ -152,4 +153,33 @@ test("Progress checklist wraps labels and descriptions without stale fourth-step
   assert.doesNotMatch(page, /Step 4 of 4|Audio & notes|Review and save draft/);
   assert.match(css, /\.summary-details-checklist li \.step-text\s*\{[^}]*flex-direction:\s*column;[\s\S]*?overflow-wrap:\s*anywhere;/);
   assert.match(css, /\.summary-details-checklist li \.step-text em\s*\{[^}]*line-height:\s*1\.45;/);
+});
+
+test("Multiple files are queued together with per-file thumbnail, progress, status and remove", () => {
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+  // The one-file-at-a-time restriction is removed: every selected file is queued.
+  assert.doesNotMatch(page, /Choose one document at a time/);
+  assert.match(page, /Array\.from\(fileList\)/);
+  assert.match(page, /setQueuedFiles\(\(current\)\s*=>\s*\[\.\.\.current, selected\]\)/);
+  // Duplicate prevention by name and size.
+  assert.match(page, /item\.file\.name === candidate\.name && item\.file\.size === candidate\.size/);
+  assert.match(page, /already queued/);
+  // Every queued file renders its own card with thumbnail, filename, progress, status and remove.
+  assert.match(page, /summary-selected-document/);
+  assert.match(page, /summary-image-preview/);
+  assert.match(page, /<img src=\{item\.previewUrl\}/);
+  assert.match(page, /<strong>\{item\.file\.name\}<\/strong>/);
+  assert.match(page, /<progress aria-label=\{`Uploading \$\{item\.file\.name\}`\}/);
+  assert.match(page, /summary-file-status/);
+  assert.match(page, /aria-label={`Remove \$\{item\.file\.name\}`}/);
+  // Per-item replace targets the clicked item, not always the first.
+  assert.match(page, /setReplaceTargetId\(item\.id\)/);
+  assert.match(page, /replaceQueued\(replaceTargetId \|\| "", event\.target\.files\?\.\[0\]\)/);
+});
+
+test("Image preview covers JPEG, PNG, TIFF and WEBP and falls back for documents", () => {
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+  assert.match(page, /image\/tiff/);
+  assert.match(page, /image\/webp/);
+  assert.match(page, /accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg,.tif,.tiff,.webp/);
 });
