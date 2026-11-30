@@ -6,8 +6,8 @@ function createPdfPreview(file, urlApi = URL) {
 
 function createImagePreview(file, urlApi = URL) {
   const extension = file?.name?.split(".").pop()?.toLowerCase();
-  const supportedTypes = ["image/jpeg", "image/png", "image/webp"];
-  const supportedExtensions = ["jpg", "jpeg", "png", "webp"];
+  const supportedTypes = ["image/jpeg", "image/png", "image/webp", "image/tiff"];
+  const supportedExtensions = ["jpg", "jpeg", "png", "webp", "tif", "tiff"];
   return file && (supportedTypes.includes(file.type) || supportedExtensions.includes(extension))
     ? urlApi.createObjectURL(file)
     : undefined;
