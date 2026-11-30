@@ -10,6 +10,7 @@ from datetime import date, datetime
 from typing import Literal, Optional
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
+from typing import get_args, get_type_hints
 
 
 # ---------------------------------------------------------------------------
@@ -228,6 +229,8 @@ class PDFTemplateData(BaseModel):
     hospital_name: str = "The Millennium Multispeciality Hospital & Diagnostic Center"
     hospital_address: str = "9, Ulwe, Navi Mumbai, Maharashtra - 410206"
     hospital_phone: str = "9004070463"
+    hospital_logo: Optional[bytes] = Field(default=None, description="Hospital logo image bytes (JPEG/PNG)")
+    hospital_emblem: Optional[bytes] = Field(default=None, description="Hospital emblem image bytes (JPEG/PNG)")
 
     # Patient details
     uhid: str = ""
