@@ -53,7 +53,9 @@ class ValidationResult(BaseModel):
 REQUIRED_PATIENT_FIELDS = [
     ("patient_demographics.name", "Patient name is required for identification and record matching."),
     ("patient_demographics.date_of_birth", "Date of birth is required for age-based clinical decisions and record matching."),
+    ("patient_demographics.age", "Age is required for age-based clinical decisions and dosing calculations."),
     ("patient_demographics.medical_record_number", "MRN is required for patient record linkage across encounters."),
+    ("patient_demographics.ipd_number", "IPD number is required for inpatient record linkage."),
 ]
 
 REQUIRED_ENCOUNTER_FIELDS = [
@@ -65,8 +67,11 @@ REQUIRED_CLINICAL_FIELDS = [
     ("final_diagnosis", "A final diagnosis is required for a discharge summary to be clinically actionable."),
 ]
 
-# Medication sub-fields that are required when a medication is present
+# Medication sub-fields that are required when a medication is present.
+# Strength (per-unit concentration) and dosage (administered amount) are
+# independent: strength is never accepted as proof of dosage.
 REQUIRED_MEDICATION_SUBFIELDS = [
+    ("strength", "Medication strength per unit is required for safe administration."),
     ("dosage", "Medication dosage is required for safe administration."),
     ("route", "Administration route is required for safe medication delivery."),
     ("frequency", "Dosing frequency is required for safe medication scheduling."),
