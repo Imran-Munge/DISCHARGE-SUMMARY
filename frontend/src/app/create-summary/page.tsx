@@ -302,6 +302,30 @@ function InlineReviewSection({
     setEditText("");
   };
 
+  const draftSections = aiResponse?.draft?.sections ?? draftDetails?.sections ?? {};
+  const hasDraft = Boolean(
+    aiResponse?.draft ||
+      (draftDetails && Object.keys(draftSections).length > 0),
+  );
+
+  let disableReason: string | null = null;
+  if (busy) {
+    disableReason = "Finalizing the draft and generating the PDF. Please wait.";
+  } else if (!canFinalize) {
+    disableReason = "The backend has not yet confirmed that this draft is eligible for finalization.";
+  } else if (summaryStatus === "approved" || summaryStatus === "finalized") {
+    disableReason = "This draft has already been finalized and cannot be regenerated.";
+  } else if (!hasDraft) {
+    disableReason = "No draft is available to finalize.";
+  }
+
+  const buttonDisabled =
+    busy ||
+    !canFinalize ||
+    summaryStatus === "approved" ||
+    summaryStatus === "finalized" ||
+    !hasDraft;
+
   return (
     <div className="inline-review-section">
       {/* A. Draft information */}
@@ -401,17 +425,16 @@ function InlineReviewSection({
           className="primary-button approve-button"
           type="button"
           onClick={() => void onGeneratePdf()}
-          disabled={
-            busy ||
-            !canFinalize ||
-            summaryStatus === "approved" ||
-            summaryStatus === "finalized" ||
-            !aiResponse?.draft
-          }
+          disabled={buttonDisabled}
+          aria-disabled={buttonDisabled || undefined}
+          title={disableReason ?? undefined}
         >
           <Icon name="file-text" size={16} />
           {busy ? "Generating PDF…" : "Generate PDF"}
         </button>
+        {buttonDisabled && disableReason && (
+          <p className="approval-hint">{disableReason}</p>
+        )}
       </div>
     </div>
   );
@@ -585,9 +608,29 @@ function CreateSummaryPageInner() {
     }
     const executionId = forExecutionId || status.execution_id;
     const draft = await loadDraftDetails(executionId);
-    if (!isReviewablePersistedDraft(status, draft, encounter.id)) {
+    if (!draft || !isReviewablePersistedDraft(status, draft, encounter.id)) {
       throw new Error("A valid persisted draft could not be confirmed. You can retry from this page.");
     }
+    setDraftDetails(draft);
+    // Rehydrate the AI response from the persisted draft so the inline draft
+    // and the primary action button render without depending on aiResponse being
+    // set by a fresh generation run.
+    setAiResponse({
+      encounter_id: draft.encounter_id,
+      execution_id: draft.execution_id,
+      status: "success",
+      draft: {
+        status: "draft",
+        sections: draft.sections,
+        requires_clinician_review: draft.requires_clinician_review as true,
+      },
+      validation_issues: draft.validation_issues,
+      validation_can_proceed_to_review: true,
+      warnings: draft.warnings,
+      errors: [],
+      stage_statuses: {},
+      provider_modes: {},
+    });
     setSummaryGenerationState("completed");
     // Do NOT auto-navigate to review page - navigation is handled by
     // the intentional "Review Generated Summary" button click.
@@ -1063,12 +1106,12 @@ async function runAiProcessing() {
     if (result) {
       const persisted = result.result as AiSummaryResponse;
       setAiResponse(persisted);
-      // Poll the authoritative pipeline status until the job reaches a
-      // terminal state so the UI (and any backend error messages) reflect
-      // the real result of the synchronous POST.
-      // Do NOT auto-navigate to review page - navigation is handled by
-      // the intentional "Review Generated Summary" button click.
-      // Instead, mark generation as completed and show the review button
+      // Refresh the authoritative pipeline status now that generation has
+      // completed, so finalization eligibility (canFinalize) reflects the
+      // backend immediately instead of waiting for the next poll tick. This
+      // keeps the primary action button reliably clickable as soon as the draft
+      // is available, without relying on the periodic pipeline poller.
+      await loadPipelineStatus(encounter.id);
       setSummaryGenerationState("completed");
       setGenerationCompleted(true);
     }
@@ -1569,7 +1612,7 @@ return (
                     })}
                   </ol>
                   </div>
-                  {generationCompleted && aiResponse?.draft && encounter ? (
+                  {generationCompleted && encounter && (aiResponse?.draft || draftDetails) ? (
                     <>
                       <InlineReviewSection
                         aiResponse={aiResponse}
