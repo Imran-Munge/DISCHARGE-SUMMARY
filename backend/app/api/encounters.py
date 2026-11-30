@@ -38,8 +38,9 @@ from app.schemas.encounters import (
 from app.services.ai.dependencies import get_pipeline_orchestrator
 from app.services.ai.pipeline import PipelineOrchestrator
 from app.services.audit import record_event
-from app.services.pdf import generate_discharge_summary_pdf, get_pdf_download_url
+from app.services.pdf import generate_discharge_summary_pdf, generate_discharge_summary_docx, get_pdf_download_url
 from app.services.storage import StorageUnavailable
+from app.services.storage_factory import create_word_download_url, store_word
 from app.services.validation_acknowledgment import (
     acknowledged_findings,
     approval_comments,
@@ -1519,6 +1520,165 @@ def download_pdf(
 
     # Increment download count
     pdf_record.download_count = (pdf_record.download_count or 0) + 1
+    db.commit()
+
+    return PDFDownloadResponse(download_url=download_url)
+
+
+@router.get(
+    "/encounters/{encounter_id}/word/download",
+    response_model=PDFDownloadResponse,
+    tags=["encounters"],
+)
+def download_word(
+    encounter_id: UUID,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+    draft_version_id: UUID | None = None,
+) -> PDFDownloadResponse:
+    """Get a secure download URL for the discharge summary as a Word document.
+
+    Only approved or finalized summaries with a completed PDF can be downloaded
+    as Word. The Word document is generated on demand from the same draft data.
+    """
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    encounter = _get(db, encounter_id, tenant_id)
+
+    summary = encounter.summary
+    if summary is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No discharge summary found for this encounter",
+        )
+    if summary.status not in ("approved", "finalized"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only approved or finalized summaries have a Word document available",
+        )
+
+    # Find the latest approved/finalized draft version (same validation as PDF)
+    version_query = select(DraftVersion).where(
+        DraftVersion.tenant_id == tenant_id,
+        DraftVersion.encounter_id == encounter_id,
+        DraftVersion.status.in_(("approved", "finalized")),
+    )
+    if draft_version_id is not None:
+        version_query = version_query.where(DraftVersion.id == draft_version_id)
+    latest_version = db.scalar(version_query.order_by(DraftVersion.version_number.desc()).limit(1))
+    if latest_version is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No matching draft version found for this encounter",
+        )
+
+    # Validate draft content completeness
+    draft_content = latest_version.content if isinstance(latest_version.content, dict) else {}
+    draft_sections = draft_content.get("sections")
+    is_finalized = summary.status == "finalized"
+    if is_finalized:
+        if (
+            latest_version.finalized_by_user_id is None
+            or latest_version.finalized_at is None
+            or draft_content.get("status") != "draft"
+            or draft_content.get("requires_clinician_review") is not True
+            or not isinstance(draft_sections, dict)
+            or not any(isinstance(section, dict) and str(section.get("text", "")).strip() for section in draft_sections.values())
+        ):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Finalized draft content is incomplete")
+    else:
+        if (
+            latest_version.approved_by_user_id is None
+            or latest_version.approved_at is None
+            or draft_content.get("status") != "draft"
+            or draft_content.get("requires_clinician_review") is not True
+            or not isinstance(draft_sections, dict)
+            or not any(isinstance(section, dict) and str(section.get("text", "")).strip() for section in draft_sections.values())
+        ):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Approved draft content is incomplete")
+
+    # Validate clinical findings
+    validation = db.scalar(select(ValidationResult).where(
+        ValidationResult.tenant_id == tenant_id,
+        ValidationResult.encounter_id == encounter_id,
+        ValidationResult.generation_run_id == latest_version.generation_id,
+    ))
+    findings = validation_findings(db, validation) if validation is not None else []
+    blocking_findings = blocking_validation_findings(findings)
+    if is_finalized:
+        finalization = db.scalar(select(AuditEvent).where(
+            AuditEvent.tenant_id == tenant_id,
+            AuditEvent.resource_id == encounter_id,
+            AuditEvent.action == "encounter.summary.finalized",
+            AuditEvent.outcome == "success",
+        ).order_by(AuditEvent.created_at.desc()).limit(1))
+        ack_ok = (not blocking_findings) or (
+            finalization is not None and finalization.reason_code == "clinical_findings_acknowledged"
+        )
+        if validation is None or finalization is None or not ack_ok:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Finalization or clinical acknowledgment could not be verified")
+    else:
+        approval_review = db.scalar(select(DoctorReview).where(
+            DoctorReview.tenant_id == tenant_id,
+            DoctorReview.encounter_id == encounter_id,
+            DoctorReview.draft_version_id == latest_version.id,
+            DoctorReview.decision == "approved",
+            DoctorReview.reviewer_user_id == latest_version.approved_by_user_id,
+        ))
+        if (
+            validation is None
+            or approval_review is None
+            or (blocking_findings and not acknowledged_findings(approval_review))
+        ):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Draft approval or clinical acknowledgment could not be verified")
+
+    # Generate Word document from draft data
+    try:
+        word_bytes = generate_discharge_summary_docx(
+            db_session=db,
+            encounter=encounter,
+            draft_version=latest_version,
+        )
+    except Exception as exc:
+        record_event(
+            db,
+            action="encounter.word.generated",
+            resource_type="encounter",
+            outcome="failure",
+            actor_user_id=identity.user.id,
+            actor_type="user",
+            tenant_id=tenant_id,
+            resource_id=encounter_id,
+            reason_code="generation_failed",
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Word document generation failed.",
+        ) from exc
+
+    # Store in R2
+    try:
+        storage_key = store_word(
+            tenant_id=tenant_id,
+            encounter_id=encounter_id,
+            word_bytes=word_bytes,
+            draft_version_id=latest_version.id,
+        )
+        download_url = create_word_download_url(storage_key, tenant_id)
+    except StorageUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Word document storage temporarily unavailable") from exc
+
+    record_event(
+        db,
+        action="encounter.word.downloaded",
+        resource_type="encounter",
+        outcome="success",
+        actor_user_id=identity.user.id,
+        actor_type="user",
+        tenant_id=tenant_id,
+        resource_id=encounter_id,
+        reason_code="word_downloaded",
+    )
     db.commit()
 
     return PDFDownloadResponse(download_url=download_url)
