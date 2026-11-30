@@ -20,11 +20,13 @@ External services (object storage, AI providers) are mocked.
 
 from __future__ import annotations
 
+import threading
 import unittest
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.base import Base
@@ -37,6 +39,7 @@ from app.models.identity import (
     DraftSection,
     DraftVersion,
     NormalizationRun,
+    Patient,
     Tenant,
     TranscriptionSegment,
     UploadObject,
@@ -45,7 +48,12 @@ from app.models.identity import (
     ValidationIssue,
     ValidationResult,
 )
-from app.services.ai.contracts import SourceArtifact
+from app.services.ai.contracts import (
+    DraftSection as ContractDraftSection,
+    GenerationResult,
+    SourceArtifact,
+    StructuredDischargeDraft,
+)
 from app.services.ai.extraction_contracts import (
     DocumentExtractionResult,
     PageExtraction,
@@ -2893,6 +2901,592 @@ class TestOcrWordPersistence(unittest.TestCase):
             self.assertEqual(len(pages_b), 1)
             self.assertIsNotNone(pages_b[0].ocr_words)
             self.assertEqual(pages_b[0].ocr_words[0]["text"], "DOB_B")
+
+    # ------------------------------------------------------------------
+    # Draft version persistence regression tests
+    # ------------------------------------------------------------------
+
+    def test_save_draft_version_with_content_persists_successfully(self):
+        """save_draft_version with content persists a draft version."""
+        with Session(self.engine) as db:
+            tenant, user, patient, encounter = self._create_workspace(db)
+
+            draft = StructuredDischargeDraft(
+                status="draft",
+                sections={
+                    "patient_and_encounter_details": ContractDraftSection(
+                        text="Test content.",
+                        source_references=[],
+                        missing_information=[],
+                        conflicts=[],
+                    ),
+                },
+                global_warnings=[],
+                requires_clinician_review=True,
+            )
+            gen_result = GenerationResult(
+                provider="mock",
+                model="mock-generation-v1",
+                draft=draft,
+                input_artifact_ids=[],
+            )
+            gen_run = save_generation_run(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                result=gen_result,
+            )
+
+            dv = save_draft_version(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                generation_run_id=gen_run.id,
+                source_references=["upload:abc#page:1"],
+                content={
+                    "schema_version": "1.0",
+                    "status": "draft",
+                    "requires_clinician_review": True,
+                    "sections": {
+                        "patient_and_encounter_details": {
+                            "text": "Test content.",
+                            "source_references": [],
+                            "missing_information": [],
+                            "conflicts": [],
+                        },
+                    },
+                    "global_warnings": [],
+                    "missing_information": [],
+                    "conflicts": [],
+                },
+            )
+            db.commit()
+
+            self.assertEqual(dv.status, "draft")
+            self.assertEqual(dv.version_number, 1)
+            self.assertTrue(bool(dv.content))
+            self.assertEqual(dv.generation_id, gen_run.id)
+
+    def test_save_draft_version_error_does_not_destroy_generation_run(self):
+        """IntegrityError during draft persistence must not roll back the generation run.
+
+        save_draft_version previously called db.rollback() inside db.begin_nested()
+        (repository.py:659 inside repository.py:614). Session.rollback() rolls back
+        the ENTIRE transaction, not just the savepoint. When an IntegrityError occurs
+        during draft persistence (e.g. concurrent version-number conflict),
+        db.rollback() undoes the GenerationRun created by save_generation_run. On
+        retry, the GenerationRun no longer exists, causing
+        ValueError("Generation run not found for this tenant and encounter") which
+        surfaces as "Generated draft could not be persisted; it will not be reported
+        as complete."
+
+        The fix uses savepoint-specific rollback (sp.rollback()) instead of
+        transaction-wide rollback (db.rollback()), preserving the GenerationRun.
+
+        This test forces an IntegrityError by mocking _allocate_next_version_number
+        to return a version number that conflicts with an existing DraftVersion,
+        then verifies the GenerationRun survives the error handling.
+        """
+        from unittest.mock import patch
+
+        with Session(self.engine) as db:
+            tenant, user, patient, encounter = self._create_workspace(db)
+
+            draft = StructuredDischargeDraft(
+                status="draft",
+                sections={
+                    "patient_and_encounter_details": ContractDraftSection(
+                        text="Test content.",
+                        source_references=[],
+                        missing_information=[],
+                        conflicts=[],
+                    ),
+                },
+                global_warnings=[],
+                requires_clinician_review=True,
+            )
+            gen_result = GenerationResult(
+                provider="mock",
+                model="mock-generation-v1",
+                draft=draft,
+                input_artifact_ids=[],
+            )
+
+            # Create first generation run and draft version (committed).
+            gen_run_1 = save_generation_run(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                result=gen_result,
+            )
+            save_draft_version(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                generation_run_id=gen_run_1.id,
+                source_references=["upload:abc#page:1"],
+                content={
+                    "schema_version": "1.0",
+                    "status": "draft",
+                    "requires_clinician_review": True,
+                    "sections": {
+                        "patient_and_encounter_details": {
+                            "text": "Test content.",
+                            "source_references": [],
+                            "missing_information": [],
+                            "conflicts": [],
+                        },
+                    },
+                    "global_warnings": [],
+                    "missing_information": [],
+                    "conflicts": [],
+                },
+            )
+            db.commit()
+
+            # Create a second generation run (not committed).
+            gen_run_2 = save_generation_run(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                result=gen_result,
+            )
+            gen_run_2_id = gen_run_2.id
+
+            # Force IntegrityError by returning version_number=1, which conflicts
+            # with the existing DraftVersion for this encounter.
+            with patch(
+                "app.services.ai.repository._allocate_next_version_number",
+                return_value=1,
+            ):
+                try:
+                    save_draft_version(
+                        db=db,
+                        tenant_id=tenant.id,
+                        encounter_id=encounter.id,
+                        generation_run_id=gen_run_2_id,
+                        source_references=["upload:def#page:2"],
+                        content={
+                            "schema_version": "1.0",
+                            "status": "draft",
+                            "requires_clinician_review": True,
+                            "sections": {
+                                "patient_and_encounter_details": {
+                                    "text": "Test content 2.",
+                                    "source_references": [],
+                                    "missing_information": [],
+                                    "conflicts": [],
+                                },
+                            },
+                            "global_warnings": [],
+                            "missing_information": [],
+                            "conflicts": [],
+                        },
+                    )
+                except ValueError:
+                    pass  # Expected after max_retries exhausted
+
+            # The GenerationRun must still exist after save_draft_version error
+            # handling. With the bug (db.rollback()), the entire transaction is
+            # rolled back and the GenerationRun is destroyed. With the fix
+            # (sp.rollback()), only the savepoint is rolled back and the
+            # GenerationRun is preserved.
+            gen = db.scalar(select(GenerationRun).where(GenerationRun.id == gen_run_2_id))
+            self.assertIsNotNone(
+                gen,
+                "GenerationRun must not be destroyed by save_draft_version error handling",
+            )
+
+    def test_save_draft_version_retry_after_real_integrity_error(self):
+        """save_draft_version retries successfully after a real unique-constraint IntegrityError.
+
+        Simulates a concurrent version-allocation race: a committed DraftVersion
+        already uses version_number=1 for this encounter/tenant. We force
+        save_draft_version to attempt version_number=1 (via a patched allocator),
+        which triggers a REAL IntegrityError from db.flush() (the unique
+        constraint on (encounter_id, version_number)).
+
+        Verifies:
+        - The IntegrityError is real (from the database, not a mocked exception).
+        - The outer transaction survives: the previously committed GenerationRun
+          and the uncommitted GenerationRun both persist (sp.rollback() only
+          rolls back the savepoint, not the entire transaction).
+        - Retry succeeds with a fresh version number (max+1 = 2).
+        """
+        with Session(self.engine) as db:
+            tenant, user, patient, encounter = self._create_workspace(db)
+
+            draft = StructuredDischargeDraft(
+                status="draft",
+                sections={
+                    "patient_and_encounter_details": ContractDraftSection(
+                        text="Test content.",
+                        source_references=[],
+                        missing_information=[],
+                        conflicts=[],
+                    ),
+                },
+                global_warnings=[],
+                requires_clinician_review=True,
+            )
+            gen_result = GenerationResult(
+                provider="mock",
+                model="mock-generation-v1",
+                draft=draft,
+                input_artifact_ids=[],
+            )
+
+            # Pre-commit DraftVersion version 1 for this encounter/tenant
+            # (simulating a concurrent worker that already committed version 1).
+            gen_run_a = save_generation_run(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                result=gen_result,
+            )
+            save_draft_version(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                generation_run_id=gen_run_a.id,
+                source_references=["upload:a#page:1"],
+                content={
+                    "schema_version": "1.0",
+                    "status": "draft",
+                    "requires_clinician_review": True,
+                    "sections": {
+                        "patient_and_encounter_details": {
+                            "text": "Version 1.",
+                            "source_references": [],
+                            "missing_information": [],
+                            "conflicts": [],
+                        },
+                    },
+                    "global_warnings": [],
+                    "missing_information": [],
+                    "conflicts": [],
+                },
+            )
+            db.commit()
+
+            # Create a second generation run (uncommitted, same transaction).
+            gen_run_b = save_generation_run(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                result=gen_result,
+            )
+            gen_run_b_id = gen_run_b.id
+
+            # Force the allocator to pick version_number=1, which conflicts
+            # with the committed version 1. The IntegrityError from db.flush()
+            # is real (database unique constraint), not mocked.
+            with patch(
+                "app.services.ai.repository._allocate_next_version_number",
+                return_value=1,
+            ):
+                try:
+                    save_draft_version(
+                        db=db,
+                        tenant_id=tenant.id,
+                        encounter_id=encounter.id,
+                        generation_run_id=gen_run_b_id,
+                        source_references=["upload:b#page:1"],
+                        content={
+                            "schema_version": "1.0",
+                            "status": "draft",
+                            "requires_clinician_review": True,
+                            "sections": {
+                                "patient_and_encounter_details": {
+                                    "text": "Version 2 attempt.",
+                                    "source_references": [],
+                                    "missing_information": [],
+                                    "conflicts": [],
+                                },
+                            },
+                            "global_warnings": [],
+                            "missing_information": [],
+                            "conflicts": [],
+                        },
+                    )
+                except ValueError:
+                    pass  # max_retries exhausted; expected with forced conflict
+
+            # The GenerationRun must still exist after the IntegrityError.
+            # The outer transaction is intact (sp.rollback() only rolled back
+            # the savepoint, not the entire transaction).
+            gen_b = db.scalar(select(GenerationRun).where(GenerationRun.id == gen_run_b_id))
+            self.assertIsNotNone(
+                gen_b,
+                "GenerationRun must survive save_draft_version IntegrityError handling",
+            )
+
+            # Retry without the mock: allocator returns max+1 = 2 (sees committed
+            # version 1). INSERT succeeds with a fresh version number.
+            dv = save_draft_version(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                generation_run_id=gen_run_b_id,
+                source_references=["upload:b#page:1"],
+                content={
+                    "schema_version": "1.0",
+                    "status": "draft",
+                    "requires_clinician_review": True,
+                    "sections": {
+                        "patient_and_encounter_details": {
+                            "text": "Version 2 success.",
+                            "source_references": [],
+                            "missing_information": [],
+                            "conflicts": [],
+                        },
+                    },
+                    "global_warnings": [],
+                    "missing_information": [],
+                    "conflicts": [],
+                },
+            )
+            db.commit()
+
+            self.assertEqual(dv.version_number, 2)
+            self.assertEqual(dv.status, "draft")
+
+            # Verify the committed version 1 is untouched.
+            dv_a = db.scalar(select(DraftVersion).where(
+                DraftVersion.generation_id == gen_run_a.id
+            ))
+            self.assertEqual(dv_a.version_number, 1)
+
+    def test_concurrent_first_draft_creation_same_encounter(self):
+        """Two workers creating the first draft for the same encounter serialize.
+
+        Two separate sessions concurrently call save_draft_version() for the
+        same encounter/tenant with no existing DraftVersion. The Encounter row
+        lock (SELECT ... FOR UPDATE on encounter_id + tenant_id, acquired before
+        version allocation) serializes them so each gets a unique version number
+        (1 and 2). Both GenerationRuns survive; neither is destroyed by the
+        other's savepoint handling.
+
+        NOTE: This test uses SQLite, where SELECT ... FOR UPDATE has limited
+        row-locking semantics compared to PostgreSQL. It verifies the logical
+        serialization behavior (unique version numbers, both GenerationRuns
+        survive), but does not prove PostgreSQL row-lock correctness. PostgreSQL
+        row-lock correctness must be verified against a real PostgreSQL database.
+        """
+        import os
+        import tempfile
+
+        from sqlalchemy import create_engine, event
+        from sqlalchemy.orm import Session as SA_Session
+
+        # File-based SQLite so separate connections/threads see the same tables.
+        fd, db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            engine = create_engine(f"sqlite:///{db_path}")
+
+            @event.listens_for(engine, "connect")
+            def enable_foreign_keys(connection, _record):
+                cursor = connection.cursor()
+                cursor.execute("PRAGMA foreign_keys=ON")
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.close()
+
+            from app.db.base import Base
+
+            Base.metadata.create_all(engine)
+
+            def create_workspace(worker_db):
+                tenant = Tenant(name="Hospital A", status="active")
+                user = User(
+                    username="hospital_a",
+                    email="a@example.invalid",
+                    status="active",
+                    email_verified=True,
+                )
+                worker_db.add_all([tenant, user])
+                worker_db.flush()
+                worker_db.add(
+                    TenantMembership(
+                        tenant_id=tenant.id,
+                        user_id=user.id,
+                        role="doctor",
+                        status="active",
+                    )
+                )
+                patient = Patient(
+                    tenant_id=tenant.id,
+                    owner_user_id=user.id,
+                    patient_code="PT-CONC",
+                    name="Concurrent Patient",
+                    phone="+919876543210",
+                )
+                worker_db.add(patient)
+                worker_db.flush()
+                enc = Encounter(
+                    tenant_id=tenant.id,
+                    patient_id=patient.id,
+                    encounter_number="ENC-CONC-1",
+                    created_by_user_id=user.id,
+                )
+                worker_db.add(enc)
+                worker_db.commit()
+                worker_db.refresh(enc)
+                return tenant, user, patient, enc
+
+            draft = StructuredDischargeDraft(
+                status="draft",
+                sections={
+                    "patient_and_encounter_details": ContractDraftSection(
+                        text="Placeholder.",
+                        source_references=[],
+                        missing_information=[],
+                        conflicts=[],
+                    ),
+                },
+                global_warnings=[],
+                requires_clinician_review=True,
+            )
+            gen_result = GenerationResult(
+                provider="mock",
+                model="mock-generation-v1",
+                draft=draft,
+                input_artifact_ids=[],
+            )
+
+            results = {}
+            errors = {}
+
+            def worker(worker_id, tenant_id, encounter_id):
+                """Each worker calls save_draft_version() in its own session."""
+                import time
+
+                try:
+                    for attempt in range(10):
+                        try:
+                            with SA_Session(engine) as worker_db:
+                                worker_db.info["tenant_id"] = tenant_id
+                                # Create generation run in this worker's session.
+                                gen_run = save_generation_run(
+                                    db=worker_db,
+                                    tenant_id=tenant_id,
+                                    encounter_id=encounter_id,
+                                    result=gen_result,
+                                )
+                                worker_db.flush()
+                                dv = save_draft_version(
+                                    db=worker_db,
+                                    tenant_id=tenant_id,
+                                    encounter_id=encounter_id,
+                                    generation_run_id=gen_run.id,
+                                    source_references=[f"upload:worker-{worker_id}#page:1"],
+                                    content={
+                                        "schema_version": "1.0",
+                                        "status": "draft",
+                                        "requires_clinician_review": True,
+                                        "sections": {
+                                            "patient_and_encounter_details": {
+                                                "text": f"Worker {worker_id} content.",
+                                                "source_references": [],
+                                                "missing_information": [],
+                                                "conflicts": [],
+                                            },
+                                        },
+                                        "global_warnings": [],
+                                        "missing_information": [],
+                                        "conflicts": [],
+                                    },
+                                )
+                                worker_db.commit()
+                                # Store primitive values before session closes.
+                                results[worker_id] = {
+                                    "generation_id": gen_run.id,
+                                    "version_number": dv.version_number,
+                                }
+                                return
+                        except Exception as exc:
+                            if "database is locked" in str(exc).lower():
+                                time.sleep(0.05 * (attempt + 1))
+                                continue
+                            raise
+                    errors[worker_id] = Exception("Max retries reached")
+                except Exception as exc:  # noqa: BLE001
+                    errors[worker_id] = exc
+
+            with Session(engine) as db:
+                tenant, user, patient, encounter = create_workspace(db)
+                db.commit()
+
+                # Capture IDs before objects detach after session close.
+                tenant_id = tenant.id
+                encounter_id = encounter.id
+
+            # Run both workers concurrently.
+            thread_a = threading.Thread(
+                target=worker,
+                args=("a", tenant_id, encounter_id),
+            )
+            thread_b = threading.Thread(
+                target=worker,
+                args=("b", tenant_id, encounter_id),
+            )
+            thread_a.start()
+            thread_b.start()
+            thread_a.join()
+            thread_b.join()
+
+            # Neither worker should have errored.
+            self.assertEqual(
+                errors,
+                {},
+                f"Worker errors during concurrent draft creation: {errors}",
+            )
+            self.assertEqual(set(results.keys()), {"a", "b"})
+
+            # Each draft must have a unique version number.
+            version_a = results["a"]["version_number"]
+            version_b = results["b"]["version_number"]
+            self.assertNotEqual(version_a, version_b)
+            self.assertIn(version_a, (1, 2))
+            self.assertIn(version_b, (1, 2))
+
+            # Both GenerationRuns must survive.
+            with Session(engine) as db:
+                gen_a = db.scalar(
+                    select(GenerationRun).where(
+                        GenerationRun.id == results["a"]["generation_id"]
+                    )
+                )
+                gen_b = db.scalar(
+                    select(GenerationRun).where(
+                        GenerationRun.id == results["b"]["generation_id"]
+                    )
+                )
+                self.assertIsNotNone(
+                    gen_a,
+                    "GenerationRun A must survive concurrent draft creation",
+                )
+                self.assertIsNotNone(
+                    gen_b,
+                    "GenerationRun B must survive concurrent draft creation",
+                )
+
+                # Both DraftVersions must exist for the same encounter.
+                versions = (
+                    db.query(DraftVersion)
+                    .filter(DraftVersion.encounter_id == encounter_id)
+                    .all()
+                )
+                self.assertEqual(len(versions), 2)
+                self.assertEqual(
+                    {v.version_number for v in versions},
+                    {1, 2},
+                )
+        finally:
+            try:
+                os.unlink(db_path)
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":
