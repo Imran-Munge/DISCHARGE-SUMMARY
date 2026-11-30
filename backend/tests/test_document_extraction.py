@@ -1207,7 +1207,7 @@ class TestImagePreprocessing(unittest.TestCase):
     def test_preprocess_contrast(self):
         """Contrast enhancement should be applied without error."""
         img = make_low_contrast_image()
-        processed, metadata = preprocess_image(img, deskew=False, threshold=False)
+        processed, metadata = preprocess_image(img, deskew=False, threshold=False, resolution_normalization=False)
 
         self.assertIn("contrast", metadata.steps)
         self.assertEqual(processed.size, img.size)  # dimension-preserving
@@ -1215,7 +1215,7 @@ class TestImagePreprocessing(unittest.TestCase):
     def test_preprocess_noise_reduction(self):
         """Noise reduction should be applied without error."""
         img = make_noisy_image()
-        processed, metadata = preprocess_image(img, deskew=False, threshold=False)
+        processed, metadata = preprocess_image(img, deskew=False, threshold=False, resolution_normalization=False)
 
         self.assertIn("noise_reduction", metadata.steps)
         self.assertEqual(processed.size, img.size)  # dimension-preserving
@@ -1233,7 +1233,7 @@ class TestImagePreprocessing(unittest.TestCase):
     def test_preprocess_threshold(self):
         """Adaptive thresholding should be applied without error."""
         img = make_low_contrast_image()
-        processed, metadata = preprocess_image(img, deskew=False, noise_reduction=False)
+        processed, metadata = preprocess_image(img, deskew=False, noise_reduction=False, resolution_normalization=False)
 
         self.assertIn("threshold", metadata.steps)
         self.assertEqual(processed.size, img.size)  # dimension-preserving
