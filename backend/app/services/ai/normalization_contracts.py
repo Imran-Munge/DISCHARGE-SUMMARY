@@ -180,10 +180,18 @@ class PatientDemographics(BaseModel):
     date_of_birth: NormalizedValue = Field(
         default_factory=lambda: NormalizedValue(status="unknown")
     )
+    age: NormalizedValue = Field(
+        default_factory=lambda: NormalizedValue(status="unknown"),
+        description="Documented or calculated patient age",
+    )
     gender: NormalizedValue = Field(default_factory=lambda: NormalizedValue(status="unknown"))
     medical_record_number: NormalizedValue = Field(
         default_factory=lambda: NormalizedValue(status="unknown"),
         description="MRN or patient identifier",
+    )
+    ipd_number: NormalizedValue = Field(
+        default_factory=lambda: NormalizedValue(status="unknown"),
+        description="Inpatient department number, separate from MRN/UHID",
     )
 
 
@@ -290,6 +298,10 @@ class Medication(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     name: NormalizedValue = Field(default_factory=lambda: NormalizedValue(status="unknown"))
+    strength: NormalizedValue = Field(
+        default_factory=lambda: NormalizedValue(status="unknown"),
+        description="Medication strength per unit (e.g. 500mg per tablet)",
+    )
     dosage: NormalizedValue = Field(default_factory=lambda: NormalizedValue(status="unknown"))
     route: NormalizedValue = Field(default_factory=lambda: NormalizedValue(status="unknown"))
     frequency: NormalizedValue = Field(default_factory=lambda: NormalizedValue(status="unknown"))
