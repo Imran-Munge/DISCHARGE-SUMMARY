@@ -68,6 +68,8 @@ def _make_complete_normalized_data() -> NormalizedClinicalData:
     data.patient_demographics.date_of_birth = _make_nv("present", ["01/15/1980"], "01/15/1980", [sr])
     data.patient_demographics.gender = _make_nv("present", ["male"], "male", [sr])
     data.patient_demographics.medical_record_number = _make_nv("present", ["MRN-12345"], "MRN-12345", [sr])
+    data.patient_demographics.age = _make_nv("present", ["45 years"], "45 years", [sr])
+    data.patient_demographics.ipd_number = _make_nv("present", ["IPD-2024-001"], "IPD-2024-001", [sr])
 
     # Encounter dates
     data.encounter_dates.admission_date = _make_nv("present", ["03/10/2026"], "03/10/2026", [sr])
@@ -132,14 +134,13 @@ def _make_complete_normalized_data() -> NormalizedClinicalData:
     data.medications.append(
         Medication(
             name=_make_nv("present", ["Amoxicillin"], "Amoxicillin", [sr]),
-            dosage=_make_nv("present", ["500mg"], "500mg", [sr]),
+            strength=_make_nv("present", ["500mg"], "500mg", [sr]),
+            dosage=_make_nv("present", ["1 tablet"], "1 tablet", [sr]),
             route=_make_nv("present", ["oral"], "oral", [sr]),
             frequency=_make_nv("present", ["twice daily"], "twice daily", [sr]),
             status="present",
         )
     )
-
-    # Allergies
     data.allergies.append(
         Allergy(
             allergen=_make_nv("present", ["Penicillin"], "Penicillin", [sr]),
