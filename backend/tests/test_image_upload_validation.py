@@ -35,6 +35,22 @@ SUPPORTED_IMAGE_TYPES = [
 ]
 
 
+class _FakeStorage:
+    """Controlled fake storage for upload-validation tests.
+
+    Performs real signature validation (delegating to
+    ``app.services.upload_validation.validate_file_signature``) without
+    requiring Cloudflare R2 credentials or network access. This lets
+    ``validate_upload`` exercise size, checksum and signature checks in CI
+    where R2 is not configured.
+    """
+
+    def _validate_file_signature(self, content_type: str, body: bytes) -> None:
+        from app.services.upload_validation import validate_file_signature
+
+        validate_file_signature(content_type, body)
+
+
 def image_bytes(fmt: str) -> bytes:
     buffer = BytesIO()
     Image.new("RGB", (20, 20), "white").save(buffer, format=fmt)
@@ -77,6 +93,19 @@ class TestImageSignatureValidation(unittest.TestCase):
 
 
 class TestImageValidationThroughUploadPath(unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        # Route validate_upload to a controlled fake storage so signature,
+        # size and checksum validation run without Cloudflare R2 credentials.
+        self._storage_patcher = patch(
+            "app.services.storage_factory.get_storage", return_value=_FakeStorage()
+        )
+        self._storage_patcher.start()
+
+    def tearDown(self):
+        self._storage_patcher.stop()
+        super().tearDown()
+
     def test_validate_upload_accepts_valid_images(self):
         for content_type, fmt in SUPPORTED_IMAGE_TYPES:
             body = image_bytes(fmt)
