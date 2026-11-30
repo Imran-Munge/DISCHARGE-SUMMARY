@@ -60,13 +60,17 @@ test("Audio upload success triggers success toast", () => {
 
 test("Toast does not show on file selection or preview", () => {
   const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
-  // Verify that showSuccessToast is only called in uploadFile after successful upload, not in selectDocument or addFiles
-  const selectDocumentMatch = page.match(/function selectDocument\(/);
+  // Files are queued directly in addFiles; showSuccessToast is only called in uploadFile after a successful upload.
+  const addFilesMatch = page.match(/function addFiles\(/);
   const uploadFileMatch = page.match(/async function uploadFile\(/);
-  assert.ok(selectDocumentMatch, "selectDocument function should exist");
+  assert.ok(addFilesMatch, "addFiles function should exist");
   assert.ok(uploadFileMatch, "uploadFile function should exist");
 
-  // Check that showSuccessToast is called inside uploadFile (after successful upload)
+  const addFilesSection = page.slice(addFilesMatch.index);
+  const addFilesEnd = addFilesSection.indexOf("\n  }");
+  const addFilesBody = addFilesSection.slice(0, addFilesEnd > 0 ? addFilesEnd : addFilesSection.length);
+  assert.doesNotMatch(addFilesBody, /showSuccessToast/, "addFiles should not show a success toast");
+
   const uploadFileSection = page.slice(uploadFileMatch.index);
   const uploadFileEnd = uploadFileSection.indexOf("\n  }");
   const uploadFileBody = uploadFileSection.slice(0, uploadFileEnd > 0 ? uploadFileEnd : uploadFileSection.length);
