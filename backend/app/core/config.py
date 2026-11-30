@@ -203,6 +203,26 @@ class Settings(BaseSettings):
     OCR_PREPROCESS_CONTRAST_CUTOFF: float = 1.0
     OCR_PREPROCESS_NOISE_FILTER_SIZE: int = 3
 
+    # Resolution normalization: upscale small images so small medical text
+    # is legible to Tesseract. Only applied when the image width or height
+    # falls below the minimum dimension.
+    OCR_PREPROCESS_RESOLUTION_NORMALIZATION: bool = True
+    OCR_PREPROCESS_MIN_WIDTH: int = 1600
+    OCR_PREPROCESS_MIN_HEIGHT: int = 1200
+
+    # Large image safety cap: downscale images whose longest side exceeds
+    # this limit to avoid excessive memory/CPU use during OCR.
+    OCR_PREPROCESS_MAX_DIMENSION: int = 2000
+
+    # Shadow / uneven illumination removal: normalizes lighting across the
+    # page so that shadows (e.g. from phone photographs) do not obscure text.
+    OCR_PREPROCESS_SHADOW_REMOVAL: bool = True
+    OCR_PREPROCESS_SHADOW_BLUR_RADIUS: int = 35
+
+    # Automatic orientation detection using Tesseract OSD. Applied when
+    # EXIF orientation and deskew do not resolve a rotated document.
+    OCR_PREPROCESS_OSD_ORIENTATION: bool = True
+
     # OCR language configuration (Tesseract language codes, comma-separated)
     # Default: English only. Add "hin" for Hindi when tesseract-ocr-hin is installed.
     OCR_LANGUAGES: str = "eng"
