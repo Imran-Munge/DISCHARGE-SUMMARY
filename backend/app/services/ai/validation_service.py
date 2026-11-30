@@ -214,7 +214,9 @@ class ValidationService(ValidationServiceInterface):
         field_map = {
             "patient_demographics.name": demo.name,
             "patient_demographics.date_of_birth": demo.date_of_birth,
+            "patient_demographics.age": demo.age,
             "patient_demographics.medical_record_number": demo.medical_record_number,
+            "patient_demographics.ipd_number": demo.ipd_number,
         }
         nv = field_map.get(field_key)
         if nv is None:
@@ -453,11 +455,18 @@ class ValidationService(ValidationServiceInterface):
     def _check_medication_subfields(
         self, data: NormalizedClinicalData, issues: list[ValidationIssue]
     ) -> None:
-        """Check that medications have dosage, route, and frequency."""
+        """Check that medications have strength, dosage, route, and frequency.
+
+        Strength (per-unit concentration) and dosage (administered amount) are
+        independently required.  Strength is never accepted as proof of
+        dosage: a medication with strength but no documented dose still
+        produces a missing-dosage warning.
+        """
         for med in data.medications:
             med_name = med.name.selected_value or (med.name.values[0] if med.name.values else "unknown")
             for subfield, rationale in REQUIRED_MEDICATION_SUBFIELDS:
                 nv_map = {
+                    "strength": med.strength,
                     "dosage": med.dosage,
                     "route": med.route,
                     "frequency": med.frequency,
@@ -746,8 +755,90 @@ class ValidationService(ValidationServiceInterface):
         demo = data.patient_demographics
         _check_normalized_value("patient_demographics.name", demo.name, self.SECTION_PATIENT_ENCOUNTER)
         _check_normalized_value("patient_demographics.date_of_birth", demo.date_of_birth, self.SECTION_PATIENT_ENCOUNTER)
+        _check_normalized_value("patient_demographics.age", demo.age, self.SECTION_PATIENT_ENCOUNTER)
         _check_normalized_value("patient_demographics.gender", demo.gender, self.SECTION_PATIENT_ENCOUNTER)
         _check_normalized_value("patient_demographics.medical_record_number", demo.medical_record_number, self.SECTION_PATIENT_ENCOUNTER)
+        _check_normalized_value("patient_demographics.ipd_number", demo.ipd_number, self.SECTION_PATIENT_ENCOUNTER)
+
+        # Validate age plausibility and explicit-vs-derived conflicts
+        age_nv = demo.age
+        if age_nv.status == "present" and age_nv.selected_value:
+            try:
+                age_val = int(str(age_nv.selected_value).split()[0])
+                if age_val < 0 or age_val > 150:
+                    issues.append(
+                        ValidationIssue(
+                            severity="warning",
+                            field="patient_demographics.age",
+                            description=(
+                                f"Implausible age value '{age_nv.selected_value}' - "
+                                f"age outside plausible range (0-150)."
+                            ),
+                            source_references=[
+                                sr.source_reference for sr in age_nv.source_references
+                            ],
+                            section=self.SECTION_PATIENT_ENCOUNTER,
+                        )
+                    )
+            except (ValueError, AttributeError):
+                pass
+
+        # Check explicit age vs DOB-derived age conflict
+        dates = data.encounter_dates
+        if (
+            age_nv.status == "present"
+            and demo.date_of_birth.status == "present"
+            and dates.admission_date.status == "present"
+        ):
+            try:
+                from datetime import datetime as _dt
+                dob = _dt.strptime(demo.date_of_birth.selected_value.strip(), "%d/%m/%Y").date()
+                adm = _dt.strptime(dates.admission_date.selected_value.strip(), "%d/%m/%Y").date()
+                derived_years = adm.year - dob.year
+                if (adm.month, adm.day) < (dob.month, dob.day):
+                    derived_years -= 1
+                explicit_years = int(str(age_nv.selected_value).split()[0])
+                if abs(explicit_years - derived_years) > 1:
+                    issues.append(
+                        ValidationIssue(
+                            severity="warning",
+                            field="patient_demographics.age",
+                            description=(
+                                f"Explicitly documented age ({explicit_years} years) conflicts "
+                                f"with DOB-derived age ({derived_years} years). "
+                                f"Review for accuracy."
+                            ),
+                            source_references=[
+                                sr.source_reference for sr in age_nv.source_references
+                            ],
+                            section=self.SECTION_PATIENT_ENCOUNTER,
+                        )
+                    )
+            except (ValueError, AttributeError):
+                pass
+
+        # Check IPD number not conflated with MRN
+        if (
+            demo.ipd_number.status == "present"
+            and demo.medical_record_number.status == "present"
+            and demo.ipd_number.selected_value
+            and demo.medical_record_number.selected_value
+            and demo.ipd_number.selected_value == demo.medical_record_number.selected_value
+        ):
+            issues.append(
+                ValidationIssue(
+                    severity="warning",
+                    field="patient_demographics.ipd_number",
+                    description=(
+                        "IPD number matches MRN value - possible field conflation. "
+                        "IPD number and MRN should be distinct identifiers."
+                    ),
+                    source_references=[
+                        sr.source_reference for sr in demo.ipd_number.source_references
+                    ],
+                    section=self.SECTION_PATIENT_ENCOUNTER,
+                )
+            )
 
         for dx in data.diagnoses:
             _check_normalized_value(f"final_diagnosis.name[{dx.name.selected_value or 'unknown'}]", dx.name, self.SECTION_DIAGNOSIS)
@@ -820,8 +911,90 @@ class ValidationService(ValidationServiceInterface):
         demo = data.patient_demographics
         _check_normalized_value("patient_demographics.name", demo.name, self.SECTION_PATIENT_ENCOUNTER)
         _check_normalized_value("patient_demographics.date_of_birth", demo.date_of_birth, self.SECTION_PATIENT_ENCOUNTER)
+        _check_normalized_value("patient_demographics.age", demo.age, self.SECTION_PATIENT_ENCOUNTER)
         _check_normalized_value("patient_demographics.gender", demo.gender, self.SECTION_PATIENT_ENCOUNTER)
         _check_normalized_value("patient_demographics.medical_record_number", demo.medical_record_number, self.SECTION_PATIENT_ENCOUNTER)
+        _check_normalized_value("patient_demographics.ipd_number", demo.ipd_number, self.SECTION_PATIENT_ENCOUNTER)
+
+        # Validate age plausibility and explicit-vs-derived conflicts
+        age_nv = demo.age
+        if age_nv.status == "present" and age_nv.selected_value:
+            try:
+                age_val = int(str(age_nv.selected_value).split()[0])
+                if age_val < 0 or age_val > 150:
+                    issues.append(
+                        ValidationIssue(
+                            severity="warning",
+                            field="patient_demographics.age",
+                            description=(
+                                f"Implausible age value '{age_nv.selected_value}' - "
+                                f"age outside plausible range (0-150)."
+                            ),
+                            source_references=[
+                                sr.source_reference for sr in age_nv.source_references
+                            ],
+                            section=self.SECTION_PATIENT_ENCOUNTER,
+                        )
+                    )
+            except (ValueError, AttributeError):
+                pass
+
+        # Check explicit age vs DOB-derived age conflict
+        dates = data.encounter_dates
+        if (
+            age_nv.status == "present"
+            and demo.date_of_birth.status == "present"
+            and dates.admission_date.status == "present"
+        ):
+            try:
+                from datetime import datetime as _dt
+                dob = _dt.strptime(demo.date_of_birth.selected_value.strip(), "%d/%m/%Y").date()
+                adm = _dt.strptime(dates.admission_date.selected_value.strip(), "%d/%m/%Y").date()
+                derived_years = adm.year - dob.year
+                if (adm.month, adm.day) < (dob.month, dob.day):
+                    derived_years -= 1
+                explicit_years = int(str(age_nv.selected_value).split()[0])
+                if abs(explicit_years - derived_years) > 1:
+                    issues.append(
+                        ValidationIssue(
+                            severity="warning",
+                            field="patient_demographics.age",
+                            description=(
+                                f"Explicitly documented age ({explicit_years} years) conflicts "
+                                f"with DOB-derived age ({derived_years} years). "
+                                f"Review for accuracy."
+                            ),
+                            source_references=[
+                                sr.source_reference for sr in age_nv.source_references
+                            ],
+                            section=self.SECTION_PATIENT_ENCOUNTER,
+                        )
+                    )
+            except (ValueError, AttributeError):
+                pass
+
+        # Check IPD number not conflated with MRN
+        if (
+            demo.ipd_number.status == "present"
+            and demo.medical_record_number.status == "present"
+            and demo.ipd_number.selected_value
+            and demo.medical_record_number.selected_value
+            and demo.ipd_number.selected_value == demo.medical_record_number.selected_value
+        ):
+            issues.append(
+                ValidationIssue(
+                    severity="warning",
+                    field="patient_demographics.ipd_number",
+                    description=(
+                        "IPD number matches MRN value - possible field conflation. "
+                        "IPD number and MRN should be distinct identifiers."
+                    ),
+                    source_references=[
+                        sr.source_reference for sr in demo.ipd_number.source_references
+                    ],
+                    section=self.SECTION_PATIENT_ENCOUNTER,
+                )
+            )
 
         for dx in data.diagnoses:
             _check_normalized_value(f"final_diagnosis.name[{dx.name.selected_value or 'unknown'}]", dx.name, self.SECTION_DIAGNOSIS)
