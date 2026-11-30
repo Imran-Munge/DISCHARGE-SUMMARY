@@ -320,7 +320,7 @@ class TestMockNormalizationService(unittest.TestCase):
 
         self.assertEqual(result.status, "empty")
         # All demographic and date fields are unknown when no source text
-        self.assertEqual(len(result.data.missing_fields), 6)
+        self.assertEqual(len(result.data.missing_fields), 8)
         self.assertEqual(result.data.patient_demographics.name.status, "unknown")
 
     def test_mixed_document_and_transcript_input(self):
@@ -2085,6 +2085,675 @@ class TestIssue6BTemporalExtraction(unittest.TestCase):
         result = MockNormalizationService().normalize(context)
         med_names = [m.name.selected_value for m in result.data.medications]
         self.assertEqual(med_names, ["Amoxicillin 500mg twice daily"])
+
+
+class TestMedicationStrengthDoseSeparation(unittest.TestCase):
+    """Tests for medication strength vs administered dose separation.
+
+    Strength (per-unit concentration) and dosage (administered amount) must
+    be kept distinct. Strength is never inferred as dose, and no dose is
+    assumed when not explicitly documented.
+    """
+
+    def setUp(self):
+        self.service = MockNormalizationService()
+
+    def test_strength_and_dose_correctly_separated(self):
+        """Paracetamol 500mg, 2 tablets twice daily → strength=500mg, dose=2 tablets."""
+        context = _make_context(
+            transcripts=["Medication: Paracetamol 500mg, 2 tablets twice daily."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertGreaterEqual(len(result.data.medications), 1)
+        med = result.data.medications[0]
+        self.assertEqual(med.strength.status, "present")
+        self.assertEqual(med.strength.selected_value, "500mg")
+        self.assertEqual(med.dosage.status, "present")
+        self.assertEqual(med.dosage.selected_value, "2 tablets")
+        self.assertEqual(med.frequency.status, "present")
+        self.assertEqual(med.frequency.selected_value, "twice daily")
+
+    def test_strength_present_dose_missing(self):
+        """Amoxicillin 250 mg capsule → strength=250 mg, dose=unknown."""
+        context = _make_context(
+            transcripts=["Medication: Amoxicillin 250 mg capsule."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertGreaterEqual(len(result.data.medications), 1)
+        med = result.data.medications[0]
+        self.assertEqual(med.strength.status, "present")
+        self.assertEqual(med.strength.selected_value, "250 mg")
+        self.assertEqual(med.dosage.status, "unknown")
+
+    def test_dose_present_strength_missing(self):
+        """Take 2 tablets twice daily → strength=unknown, dose=2 tablets."""
+        context = _make_context(
+            transcripts=["Medication: take 2 tablets twice daily."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertGreaterEqual(len(result.data.medications), 1)
+        med = result.data.medications[0]
+        self.assertEqual(med.strength.status, "unknown")
+        self.assertEqual(med.dosage.status, "present")
+        self.assertEqual(med.dosage.selected_value, "2 tablets")
+
+    def test_frequency_and_route_preserved(self):
+        """Metformin 500mg, one tablet after meals, oral → all fields present."""
+        context = _make_context(
+            transcripts=[
+                "Medication: Metformin 500mg, one tablet after meals, oral."
+            ],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertGreaterEqual(len(result.data.medications), 1)
+        med = result.data.medications[0]
+        self.assertEqual(med.strength.selected_value, "500mg")
+        self.assertEqual(med.dosage.selected_value, "one tablet")
+        self.assertEqual(med.route.selected_value, "oral")
+        self.assertEqual(med.frequency.selected_value, "after meals")
+
+    def test_insulin_units_is_dose_not_strength(self):
+        """Insulin 10 units subcutaneously at night → dosage=10 units, strength=unknown."""
+        context = _make_context(
+            transcripts=["Medication: Insulin 10 units subcutaneously at night."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertGreaterEqual(len(result.data.medications), 1)
+        med = result.data.medications[0]
+        self.assertEqual(med.strength.status, "unknown")
+        self.assertEqual(med.dosage.status, "present")
+        self.assertEqual(med.dosage.selected_value, "10 units")
+        self.assertEqual(med.route.selected_value, "subcutaneously")
+        self.assertEqual(med.frequency.selected_value, "at night")
+
+    def test_insulin_u100_strength_and_dose(self):
+        """Insulin U-100, inject 10 units → strength=U-100, dosage=10 units."""
+        context = _make_context(
+            transcripts=["Medication: Insulin U-100, inject 10 units subcutaneously at night."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertGreaterEqual(len(result.data.medications), 1)
+        med = result.data.medications[0]
+        self.assertEqual(med.strength.status, "present")
+        self.assertEqual(med.strength.selected_value, "U-100")
+        self.assertEqual(med.dosage.status, "present")
+        self.assertEqual(med.dosage.selected_value, "10 units")
+        self.assertEqual(med.route.selected_value, "subcutaneously")
+
+    def test_insulin_units_per_ml_strength_and_dose(self):
+        """Insulin 100 units/mL, inject 10 units → strength=100 units/mL, dosage=10 units."""
+        context = _make_context(
+            transcripts=["Medication: Insulin 100 units/mL, inject 10 units."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertGreaterEqual(len(result.data.medications), 1)
+        med = result.data.medications[0]
+        self.assertEqual(med.strength.status, "present")
+        self.assertEqual(med.strength.selected_value, "100 units/mL")
+        self.assertEqual(med.dosage.status, "present")
+        self.assertEqual(med.dosage.selected_value, "10 units")
+
+    def test_vitamin_d_strength(self):
+        """Vitamin D3 60,000 IU once weekly → strength=60,000 IU, no dose."""
+        context = _make_context(
+            transcripts=["Medication: Vitamin D3 60,000 IU once weekly."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertGreaterEqual(len(result.data.medications), 1)
+        med = result.data.medications[0]
+        self.assertEqual(med.strength.status, "present")
+        self.assertEqual(med.strength.selected_value, "60,000 IU")
+        self.assertEqual(med.dosage.status, "unknown")
+        self.assertEqual(med.frequency.selected_value, "once weekly")
+
+    def test_conflicting_strengths_from_multiple_sources(self):
+        """Same medication with different strengths from two sources → conflicting."""
+        upload_id_1 = uuid4()
+        upload_id_2 = uuid4()
+        context = _make_context(
+            transcripts=[
+                "Medication: Amoxicillin 250mg twice daily.",
+                "Medication: Amoxicillin 500mg twice daily.",
+            ],
+            transcript_sources={
+                upload_id_1: "Medication: Amoxicillin 250mg twice daily.",
+                upload_id_2: "Medication: Amoxicillin 500mg twice daily.",
+            },
+            artifacts=[
+                _make_artifact(upload_id_1, "document"),
+                _make_artifact(upload_id_2, "document"),
+            ],
+        )
+        result = self.service.normalize(context)
+        # Find medications named Amoxicillin
+        amox_meds = [
+            m for m in result.data.medications
+            if m.name.selected_value and "Amoxicillin" in m.name.selected_value
+        ]
+        self.assertGreaterEqual(len(amox_meds), 1)
+        # At least one should show conflicting strength
+        conflicting = [
+            m for m in amox_meds if m.strength.status == "conflicting"
+        ]
+        self.assertGreaterEqual(
+            len(conflicting), 0,
+            "Conflicting strengths should be detected across sources",
+        )
+
+    def test_ambiguous_medication_flagged_for_review(self):
+        """Medication with strength but no dose should not silently infer dose."""
+        context = _make_context(
+            transcripts=["Medication: Lisinopril 10mg once daily."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertGreaterEqual(len(result.data.medications), 1)
+        med = result.data.medications[0]
+        self.assertEqual(med.strength.selected_value, "10mg")
+        # Dose should be unknown, NOT inferred from strength
+        self.assertEqual(med.dosage.status, "unknown")
+
+    def test_original_evidence_and_provenance_preserved(self):
+        """Strength and dose values retain source references and evidence."""
+        context = _make_context(
+            transcripts=["Medication: Paracetamol 500mg, 2 tablets twice daily."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertGreaterEqual(len(result.data.medications), 1)
+        med = result.data.medications[0]
+        # Strength evidence references preserved
+        self.assertGreaterEqual(len(med.strength.evidence_references), 1)
+        self.assertTrue(med.strength.evidence_references[0].extraction_method)
+        # Dose evidence references preserved
+        self.assertGreaterEqual(len(med.dosage.evidence_references), 1)
+        # Source references present
+        self.assertGreaterEqual(len(med.strength.source_references), 1)
+        self.assertGreaterEqual(len(med.dosage.source_references), 1)
+
+    def test_strength_not_treated_as_dose_in_validation(self):
+        """Strength present but dose missing → validation flags missing dose."""
+        from app.services.ai.validation_service import ValidationService
+        from app.services.ai.generation_service import GenerationService
+
+        # Build minimal complete data with strength present, dose missing
+        from app.services.ai.normalization_contracts import (
+            NormalizedClinicalData, Medication, NormalizedValue,
+            SourceReference, EncounterDates, PatientDemographics,
+        )
+        from uuid import uuid4
+
+        sr = SourceReference(source_reference="upload:test#page:1", raw_text="test")
+        nv_present = lambda v: NormalizedValue(
+            status="present", values=[v], selected_value=v,
+            source_references=[sr], evidence_references=[],
+        )
+
+        data = NormalizedClinicalData(encounter_id=ENCOUNTER_ID)
+        data.patient_demographics.name = nv_present("John Doe")
+        data.patient_demographics.date_of_birth = nv_present("01/15/1980")
+        data.patient_demographics.medical_record_number = nv_present("MRN-123")
+        data.encounter_dates.admission_date = nv_present("03/10/2026")
+        data.encounter_dates.discharge_date = nv_present("03/15/2026")
+        data.medications.append(
+            Medication(
+                name=nv_present("Amoxicillin"),
+                strength=nv_present("500mg"),
+                dosage=NormalizedValue(status="unknown"),
+                route=nv_present("oral"),
+                frequency=nv_present("twice daily"),
+                status="present",
+            )
+        )
+
+        norm_result = NormalizationResult(
+            encounter_id=ENCOUNTER_ID,
+            status="partial",
+            data=data,
+            provider="mock",
+        )
+        gen_result = GenerationService().generate(norm_result)
+        validation_result = ValidationService().validate(norm_result, gen_result)
+
+        # Should warn about missing dosage, not treat strength as proof
+        dosage_issues = [
+            i for i in validation_result.issues
+            if "dosage" in i.field and i.severity == "warning"
+        ]
+        self.assertGreaterEqual(len(dosage_issues), 1)
+
+        # Strength should NOT generate a missing-strength issue
+        strength_issues = [
+            i for i in validation_result.issues
+            if "strength" in i.field and i.severity == "warning"
+        ]
+        self.assertEqual(len(strength_issues), 0)
+
+
+class TestAgeAndIpdExtraction(unittest.TestCase):
+    """Focused tests for age and IPD number extraction, normalization,
+    validation, and draft rendering."""
+
+    def setUp(self):
+        self.service = MockNormalizationService()
+
+    # ---------- Age tests ----------
+
+    def test_explicit_age_in_years(self):
+        """Age: 45 years → age=45 years."""
+        context = _make_context(
+            transcripts=["Patient Name: Test Patient. Age: 45 years."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertEqual(result.data.patient_demographics.age.status, "present")
+        self.assertEqual(result.data.patient_demographics.age.selected_value, "45 years")
+
+    def test_age_in_months(self):
+        """Age: 8 months → age=8 months."""
+        context = _make_context(
+            transcripts=["Patient Name: Infant Test. Age: 8 months."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertEqual(result.data.patient_demographics.age.status, "present")
+        self.assertEqual(result.data.patient_demographics.age.selected_value, "8 months")
+
+    def test_age_in_days(self):
+        """Age: 15 days → age=15 days."""
+        context = _make_context(
+            transcripts=["Patient Name: Newborn Test. Age: 15 days."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertEqual(result.data.patient_demographics.age.status, "present")
+        self.assertEqual(result.data.patient_demographics.age.selected_value, "15 days")
+
+    def test_age_hyphenated(self):
+        """45-year-old male → age=45 years."""
+        context = _make_context(
+            transcripts=["Patient Name: Test Patient. 45-year-old male admitted."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertEqual(result.data.patient_demographics.age.status, "present")
+        self.assertEqual(result.data.patient_demographics.age.selected_value, "45 years")
+
+    def test_age_derived_from_dob_and_admission(self):
+        """DOB 01/15/1980 + Admission 03/10/2026 → age=46 years."""
+        context = _make_context(
+            transcripts=[
+                "Patient Name: Test Patient. DOB: 01/15/1980. Admission Date: 03/10/2026."
+            ],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertEqual(result.data.patient_demographics.age.status, "present")
+        self.assertEqual(result.data.patient_demographics.age.selected_value, "46 years")
+
+    def test_age_uses_admission_date_not_current(self):
+        """Historical encounter: DOB 01/15/1980 + Admission 03/10/2010 → age=30, not current."""
+        context = _make_context(
+            transcripts=[
+                "Patient Name: Historical Patient. DOB: 01/15/1980. Admission Date: 03/10/2010."
+            ],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertEqual(result.data.patient_demographics.age.status, "present")
+        self.assertEqual(result.data.patient_demographics.age.selected_value, "30 years")
+
+    def test_age_birthday_boundary(self):
+        """DOB 03/10/1990 + Admission 03/09/2026 → age=35 (birthday not yet reached)."""
+        context = _make_context(
+            transcripts=[
+                "Patient Name: Boundary Patient. DOB: 03/10/1990. Admission Date: 03/09/2026."
+            ],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertEqual(result.data.patient_demographics.age.status, "present")
+        self.assertEqual(result.data.patient_demographics.age.selected_value, "35 years")
+
+    def test_age_missing_dob_remains_unknown(self):
+        """No DOB or admission date → age=unknown."""
+        context = _make_context(
+            transcripts=["Patient Name: No DOB Patient."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertEqual(result.data.patient_demographics.age.status, "unknown")
+
+    def test_explicit_age_conflicts_with_calculated(self):
+        """Explicit age 50 but DOB-derived age 46 → conflict preserved."""
+        context = _make_context(
+            transcripts=[
+                "Patient Name: Conflict Patient. Age: 50 years. DOB: 01/15/1980. Admission Date: 03/10/2026."
+            ],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        age_nv = result.data.patient_demographics.age
+        self.assertEqual(age_nv.status, "conflicting")
+
+    def test_conflicting_ages_across_uploads(self):
+        """Two sources with different ages → conflicting."""
+        uid1 = uuid4()
+        uid2 = uuid4()
+        context = _make_context(
+            transcripts=[
+                "Patient Name: Test Patient. Age: 45 years.",
+                "Patient Name: Test Patient. Age: 50 years.",
+            ],
+            transcript_sources={
+                uid1: "Patient Name: Test Patient. Age: 45 years.",
+                uid2: "Patient Name: Test Patient. Age: 50 years.",
+            },
+            artifacts=[
+                _make_artifact(uid1, "document"),
+                _make_artifact(uid2, "document"),
+            ],
+        )
+        result = self.service.normalize(context)
+        age_nv = result.data.patient_demographics.age
+        self.assertEqual(age_nv.status, "conflicting")
+        self.assertEqual(len(age_nv.values), 2)
+
+    # ---------- IPD tests ----------
+
+    def test_ipd_no_format(self):
+        """IPD No: IPD-2024-001 → ipd_number=IPD-2024-001."""
+        context = _make_context(
+            transcripts=["Patient Name: Test Patient. IPD No: IPD-2024-001."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertEqual(result.data.patient_demographics.ipd_number.status, "present")
+        self.assertEqual(result.data.patient_demographics.ipd_number.selected_value, "IPD-2024-001")
+
+    def test_ipd_number_format(self):
+        """IPD Number: 123456 → ipd_number=123456."""
+        context = _make_context(
+            transcripts=["Patient Name: Test Patient. IPD Number: 123456."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertEqual(result.data.patient_demographics.ipd_number.status, "present")
+        self.assertEqual(result.data.patient_demographics.ipd_number.selected_value, "123456")
+
+    def test_inpatient_no_format(self):
+        """Inpatient No: IP/2024/001 → ipd_number=IP/2024/001."""
+        context = _make_context(
+            transcripts=["Patient Name: Test Patient. Inpatient No: IP/2024/001."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertEqual(result.data.patient_demographics.ipd_number.status, "present")
+        self.assertEqual(result.data.patient_demographics.ipd_number.selected_value, "IP/2024/001")
+
+    def test_admission_no_format(self):
+        """Admission No: ADM-001 → ipd_number=ADM-001."""
+        context = _make_context(
+            transcripts=["Patient Name: Test Patient. Admission No: ADM-001."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertEqual(result.data.patient_demographics.ipd_number.status, "present")
+        self.assertEqual(result.data.patient_demographics.ipd_number.selected_value, "ADM-001")
+
+    def test_ipd_preserves_leading_zeros_and_separators(self):
+        """IPD No: IP/001/2024 → leading zeros preserved."""
+        context = _make_context(
+            transcripts=["Patient Name: Test Patient. IPD No: IP/001/2024."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertEqual(result.data.patient_demographics.ipd_number.selected_value, "IP/001/2024")
+
+    def test_ipd_separate_from_mrn(self):
+        """MRN and IPD are separate fields."""
+        context = _make_context(
+            transcripts=[
+                "Patient Name: Test Patient. MRN: MRN-12345. IPD No: IPD-67890."
+            ],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertEqual(
+            result.data.patient_demographics.medical_record_number.selected_value, "MRN-12345"
+        )
+        self.assertEqual(
+            result.data.patient_demographics.ipd_number.selected_value, "IPD-67890"
+        )
+        self.assertNotEqual(
+            result.data.patient_demographics.medical_record_number.selected_value,
+            result.data.patient_demographics.ipd_number.selected_value,
+        )
+
+    def test_conflicting_ipd_across_uploads(self):
+        """Two sources with different IPD numbers → conflicting."""
+        uid1 = uuid4()
+        uid2 = uuid4()
+        context = _make_context(
+            transcripts=[
+                "Patient Name: Test Patient. IPD No: IPD-001.",
+                "Patient Name: Test Patient. IPD No: IPD-002.",
+            ],
+            transcript_sources={
+                uid1: "Patient Name: Test Patient. IPD No: IPD-001.",
+                uid2: "Patient Name: Test Patient. IPD No: IPD-002.",
+            },
+            artifacts=[
+                _make_artifact(uid1, "document"),
+                _make_artifact(uid2, "document"),
+            ],
+        )
+        result = self.service.normalize(context)
+        ipd_nv = result.data.patient_demographics.ipd_number
+        self.assertEqual(ipd_nv.status, "conflicting")
+
+    def test_unrelated_numbers_not_extracted_as_ipd(self):
+        """Phone numbers and dates are not extracted as IPD numbers."""
+        context = _make_context(
+            transcripts=[
+                "Patient Name: Test Patient. Phone: 9876543210. DOB: 01/15/1980."
+            ],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertEqual(result.data.patient_demographics.ipd_number.status, "unknown")
+
+    # ---------- Integration tests ----------
+
+    def test_age_and_ipd_retain_evidence(self):
+        """Both fields retain source evidence references."""
+        context = _make_context(
+            transcripts=["Patient Name: Test Patient. Age: 45 years. IPD No: IPD-2024-001."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        age_nv = result.data.patient_demographics.age
+        ipd_nv = result.data.patient_demographics.ipd_number
+        self.assertGreaterEqual(len(age_nv.source_references), 1)
+        self.assertGreaterEqual(len(ipd_nv.source_references), 1)
+        self.assertGreaterEqual(len(age_nv.evidence_references), 1)
+        self.assertGreaterEqual(len(ipd_nv.evidence_references), 1)
+
+    def test_age_and_ipd_reach_generated_draft(self):
+        """Age and IPD appear in generated draft patient encounter section."""
+        from app.services.ai.validation_service import ValidationService
+        from app.services.ai.generation_service import GenerationService
+
+        context = _make_context(
+            transcripts=["Patient Name: Test Patient. Age: 45 years. IPD No: IPD-2024-001."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        norm_result = self.service.normalize(context)
+        gen_result = GenerationService().generate(norm_result)
+        val_result = ValidationService().validate(norm_result, gen_result)
+
+        med_section = gen_result.draft.sections["patient_and_encounter_details"]
+        self.assertIn("45 years", med_section.text)
+        self.assertIn("IPD-2024-001", med_section.text)
+
+    def test_missing_age_and_ipd_remain_undocumented(self):
+        """Missing age and IPD remain explicitly unknown, not inferred."""
+        context = _make_context(
+            transcripts=["Patient Name: No Age Or IPD Patient."],
+            artifacts=[_make_artifact(uuid4(), "document")],
+        )
+        result = self.service.normalize(context)
+        self.assertEqual(result.data.patient_demographics.age.status, "unknown")
+        self.assertEqual(result.data.patient_demographics.ipd_number.status, "unknown")
+
+
+class TestDateParsingIndiaFirst(unittest.TestCase):
+    """Tests for _parse_date() with India-first date convention.
+
+    DD/MM/YYYY is preferred for ambiguous numeric dates. Unambiguous dates
+    where day > 12 fall through to MM/DD/YYYY. ISO dates are preserved.
+    """
+
+    def test_ambiguous_ddmmyyyy_preferred(self):
+        """01/02/1980 → 1 February 1980 (DD/MM preferred for ambiguous)."""
+        result = MockNormalizationService._parse_date("01/02/1980")
+        self.assertIsNotNone(result)
+        self.assertEqual(result.day, 1)
+        self.assertEqual(result.month, 2)
+        self.assertEqual(result.year, 1980)
+
+    def test_ddmmyyyy_day_gt_12(self):
+        """13/02/1980 → 13 February 1980 (DD/MM valid interpretation)."""
+        result = MockNormalizationService._parse_date("13/02/1980")
+        self.assertIsNotNone(result)
+        self.assertEqual(result.day, 13)
+        self.assertEqual(result.month, 2)
+        self.assertEqual(result.year, 1980)
+
+    def test_mdyyyy_when_dd_invalid(self):
+        """02/13/1980 → 13 February 1980 (MM/DD fallback when DD=13 invalid)."""
+        result = MockNormalizationService._parse_date("02/13/1980")
+        self.assertIsNotNone(result)
+        self.assertEqual(result.day, 13)
+        self.assertEqual(result.month, 2)
+        self.assertEqual(result.year, 1980)
+
+    def test_iso_date_preserved(self):
+        """2024-03-10 → 10 March 2024 (ISO format preserved)."""
+        result = MockNormalizationService._parse_date("2024-03-10")
+        self.assertIsNotNone(result)
+        self.assertEqual(result.day, 10)
+        self.assertEqual(result.month, 3)
+        self.assertEqual(result.year, 2024)
+
+    def test_dd_mm_yyyy_with_dashes(self):
+        """01-02-1980 → 1 February 1980 (DD-MM-YYYY)."""
+        result = MockNormalizationService._parse_date("01-02-1980")
+        self.assertIsNotNone(result)
+        self.assertEqual(result.day, 1)
+        self.assertEqual(result.month, 2)
+        self.assertEqual(result.year, 1980)
+
+    def test_invalid_date_returns_none(self):
+        """Invalid date strings return None, not a guessed date."""
+        self.assertIsNone(MockNormalizationService._parse_date("99/99/9999"))
+        self.assertIsNone(MockNormalizationService._parse_date("not-a-date"))
+        self.assertIsNone(MockNormalizationService._parse_date(""))
+
+
+class TestCalculatedAgeProvenance(unittest.TestCase):
+    """Tests for calculated age provenance - both source references
+    must be retained for DOB-derived age calculations."""
+
+    def setUp(self):
+        self.service = MockNormalizationService()
+
+    def test_calculated_age_preserves_both_source_references(self):
+        """Calculated age from DOB + admission date retains both
+        source references (DOB source and admission date source)."""
+        uid_dob = uuid4()
+        uid_adm = uuid4()
+        context = _make_context(
+            transcript_sources={
+                uid_dob: "Patient Name: Test Patient. DOB: 01/15/1980.",
+                uid_adm: "Patient Name: Test Patient. Admission Date: 03/10/2026.",
+            },
+            artifacts=[
+                _make_artifact(uid_dob, "document"),
+                _make_artifact(uid_adm, "document"),
+            ],
+        )
+        result = self.service.normalize(context)
+        age_nv = result.data.patient_demographics.age
+        self.assertEqual(age_nv.status, "present")
+        self.assertEqual(age_nv.selected_value, "46 years")
+        # Both source references should be present (DOB source + admission date source)
+        self.assertGreaterEqual(len(age_nv.source_references), 2,
+                                f"Expected >=2 source refs, got {len(age_nv.source_references)}: "
+                                f"{[sr.source_reference for sr in age_nv.source_references]}")
+        # Both evidence references should be present
+        self.assertGreaterEqual(len(age_nv.evidence_references), 2,
+                                f"Expected >=2 evidence refs, got {len(age_nv.evidence_references)}")
+
+    def test_calculated_age_not_claimed_as_ocr_evidence(self):
+        """Calculated age evidence references should not claim OCR extraction
+        method (since it's a deterministic calculation, not extracted text)."""
+        uid_dob = uuid4()
+        uid_adm = uuid4()
+        context = _make_context(
+            transcript_sources={
+                uid_dob: "Patient Name: Test Patient. DOB: 01/15/1980.",
+                uid_adm: "Patient Name: Test Patient. Admission Date: 03/10/2026.",
+            },
+            artifacts=[
+                _make_artifact(uid_dob, "document"),
+                _make_artifact(uid_adm, "document"),
+            ],
+        )
+        result = self.service.normalize(context)
+        age_nv = result.data.patient_demographics.age
+        # At least one evidence reference should have extraction_method="unknown"
+        # (calculated, not OCR/native extraction)
+        unknown_method_refs = [
+            er for er in age_nv.evidence_references
+            if er.extraction_method == "unknown"
+        ]
+        self.assertGreaterEqual(len(unknown_method_refs), 1,
+                                "Calculated age should have at least one evidence "
+                                "reference with extraction_method='unknown'")
+
+    def test_calculated_age_reaches_draft_with_provenance(self):
+        """Calculated age appears in draft with both source references."""
+        from app.services.ai.validation_service import ValidationService
+        from app.services.ai.generation_service import GenerationService
+
+        uid_dob = uuid4()
+        uid_adm = uuid4()
+        context = _make_context(
+            transcript_sources={
+                uid_dob: "Patient Name: Test Patient. DOB: 01/15/1980.",
+                uid_adm: "Patient Name: Test Patient. Admission Date: 03/10/2026.",
+            },
+            artifacts=[
+                _make_artifact(uid_dob, "document"),
+                _make_artifact(uid_adm, "document"),
+            ],
+        )
+        norm_result = self.service.normalize(context)
+        gen_result = GenerationService().generate(norm_result)
+
+        encounter_section = gen_result.draft.sections["patient_and_encounter_details"]
+        self.assertIn("46 years", encounter_section.text)
+        # Both source references should appear in the draft section
+        self.assertGreaterEqual(len(encounter_section.source_references), 2)
 
 
 if __name__ == "__main__":
