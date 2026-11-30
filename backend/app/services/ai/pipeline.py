@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import random
 import time
 from uuid import UUID, uuid4
@@ -39,6 +40,8 @@ from app.models import DischargeSummary
 from app.services.storage_factory import get_upload_storage, read_upload
 from app.services.r2_storage import R2Storage
 from app.services.storage import InvalidUpload, StorageUnavailable
+
+logger = logging.getLogger(__name__)
 
 
 def _classify_extraction_failure(
@@ -889,6 +892,17 @@ class PipelineOrchestrator:
                     )
                 result.stage_statuses["persist_draft"] = "success"
         except Exception as exc:
+            logger.error(
+                "pipeline.draft_persistence_failed",
+                extra={
+                    "operation": "process_encounter",
+                    "stage": "persist_draft",
+                    "exception_class": type(exc).__name__,
+                    "encounter_id": str(encounter_id),
+                    "tenant_id": str(tenant_id),
+                    "error_message": str(exc)[:200],
+                },
+            )
             result.warnings.append(f"Draft persistence failed: {exc}")
             result.errors.append("Generated draft could not be persisted; it will not be reported as complete.")
             result.status = "error"
