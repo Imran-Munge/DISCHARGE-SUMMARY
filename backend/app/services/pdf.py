@@ -250,6 +250,21 @@ def generate_discharge_summary_docx(
     admission_section = _section_text(sections, "admission_details")
     follow_up_section = _section_text(sections, "follow_up_instructions")
 
+    # Read hospital logo and emblem images from project static assets
+    _module_dir = os.path.dirname(os.path.abspath(__file__))  # backend/app/services
+    _project_root = os.path.dirname(os.path.dirname(_module_dir))  # backend
+    _images_dir = os.path.join(_project_root, 'app', 'static', 'images')
+    _hospital_logo: bytes | None = None
+    _hospital_emblem: bytes | None = None
+    _logo_path = os.path.join(_images_dir, 'hospital_logo.png')
+    _emblem_path = os.path.join(_images_dir, 'hospital_emblem.png')
+    if os.path.exists(_logo_path):
+        with open(_logo_path, 'rb') as _f:
+            _hospital_logo = _f.read()
+    if os.path.exists(_emblem_path):
+        with open(_emblem_path, 'rb') as _f:
+            _hospital_emblem = _f.read()
+
     approval_user = db_session.scalar(
         select(User.username)
         .join(TenantMembership, TenantMembership.user_id == User.id)
@@ -307,7 +322,8 @@ def generate_discharge_summary_docx(
     for p in list(first_page_header.paragraphs):
         p._element.getparent().remove(p._element)
 
-    _build_docx_header(first_page_header, hospital_name, hospital_address)
+    _build_docx_header(first_page_header, hospital_name, hospital_address,
+                       _hospital_logo, _hospital_emblem)
 
     # ---------- First page footer — centered page number ----------
     first_page_footer = section.first_page_footer
@@ -468,6 +484,7 @@ def generate_discharge_summary_docx(
     for row in patient_table.rows:
         for i, cell in enumerate(row.cells):
             cell.width = col_widths[i]
+    _set_table_cell_margins(patient_table)
 
     # Add table borders (grid)
     tbl = patient_table._element
@@ -481,6 +498,18 @@ def generate_discharge_summary_docx(
         el.set(qn("w:color"), "808080")
         borders.append(el)
     tbl_pr.append(borders)
+    _set_table_cell_margins(patient_table)
+
+    # Fixed layout and explicit grid for patient_table
+    tbl_layout = OxmlElement("w:tblLayout")
+    tbl_layout.set(qn("w:type"), "fixed")
+    tbl_pr.append(tbl_layout)
+    tbl_grid = OxmlElement("w:tblGrid")
+    for w in col_widths:
+        gc = OxmlElement("w:gridCol")
+        gc.set(qn("w:w"), str(int(w.twips)))
+        tbl_grid.append(gc)
+    tbl_pr.addnext(tbl_grid)
 
     add_paragraph("", space_after=2)
 
@@ -515,7 +544,7 @@ def generate_discharge_summary_docx(
         med_table = doc.add_table(rows=1, cols=10)
         med_table.alignment = WD_TABLE_ALIGNMENT.CENTER
         med_table.autofit = False
-        med_col_widths = [Mm(10), Mm(46), Mm(15), Mm(12), Mm(12), Mm(12), Mm(12), Mm(14), Mm(17), Mm(31)]
+        med_col_widths = [Mm(10.6), Mm(47.6), Mm(15.9), Mm(12.4), Mm(12.4), Mm(12.4), Mm(12.4), Mm(14.1), Mm(17.6), Mm(31.8)]
         # Header row
         header_cells = med_table.rows[0].cells
         headers = ["S.No", "MEDICINE", "ROUTE", "M-Qty", "A-Qty", "E-Qty", "N-Qty", "AF/BF", "DURATION", "INSTRUCTIONS"]
@@ -572,6 +601,21 @@ def generate_discharge_summary_docx(
             el.set(qn("w:color"), "000000")
             borders.append(el)
         tbl_pr.append(borders)
+
+        _set_table_cell_margins(med_table)
+
+        # Fixed layout and explicit grid for med_table
+        tbl = med_table._element
+        tbl_pr = tbl.tblPr
+        tbl_layout = OxmlElement("w:tblLayout")
+        tbl_layout.set(qn("w:type"), "fixed")
+        tbl_pr.append(tbl_layout)
+        tbl_grid = OxmlElement("w:tblGrid")
+        for w in med_col_widths:
+            gc = OxmlElement("w:gridCol")
+            gc.set(qn("w:w"), str(int(w.twips)))
+            tbl_grid.append(gc)
+        tbl_pr.addnext(tbl_grid)
 
         # Procedures and treatment
         procedures = _section_text(sections, "procedures_and_treatment")
@@ -656,6 +700,20 @@ def generate_discharge_summary_docx(
             el.set(qn("w:color"), "000000")
             borders2.append(el)
         tbl_pr2.append(borders2)
+        _set_table_cell_margins(med_table2)
+
+        # Fixed layout and explicit grid for med_table2
+        tbl2 = med_table2._element
+        tbl_pr2 = tbl2.tblPr
+        tbl_layout2 = OxmlElement("w:tblLayout")
+        tbl_layout2.set(qn("w:type"), "fixed")
+        tbl_pr2.append(tbl_layout2)
+        tbl_grid2 = OxmlElement("w:tblGrid")
+        for w in med_col_widths:
+            gc = OxmlElement("w:gridCol")
+            gc.set(qn("w:w"), str(int(w.twips)))
+            tbl_grid2.append(gc)
+        tbl_pr2.addnext(tbl_grid2)
     add_paragraph("", space_after=2)
 
     # Follow Up Date
@@ -764,6 +822,18 @@ def generate_discharge_summary_docx(
         el.set(qn("w:color"), "auto")
         borders.append(el)
     tbl_pr.append(borders)
+    _set_table_cell_margins(sig_table)
+
+    # Fixed layout and explicit grid for sig_table
+    tbl_layout = OxmlElement("w:tblLayout")
+    tbl_layout.set(qn("w:type"), "fixed")
+    tbl_pr.append(tbl_layout)
+    tbl_grid = OxmlElement("w:tblGrid")
+    for w in sig_col_widths:
+        gc = OxmlElement("w:gridCol")
+        gc.set(qn("w:w"), str(int(w.twips)))
+        tbl_grid.append(gc)
+    tbl_pr.addnext(tbl_grid)
 
     add_paragraph("", space_after=6)
 
@@ -823,6 +893,18 @@ def generate_discharge_summary_docx(
         el.set(qn("w:color"), "auto")
         borders.append(el)
     tbl_pr.append(borders)
+    _set_table_cell_margins(received_table)
+
+    # Fixed layout and explicit grid for received_table
+    tbl_layout = OxmlElement("w:tblLayout")
+    tbl_layout.set(qn("w:type"), "fixed")
+    tbl_pr.append(tbl_layout)
+    tbl_grid = OxmlElement("w:tblGrid")
+    for w in received_col_widths:
+        gc = OxmlElement("w:gridCol")
+        gc.set(qn("w:w"), str(int(w.twips)))
+        tbl_grid.append(gc)
+    tbl_pr.addnext(tbl_grid)
 
     add_paragraph("", space_after=6)
 
@@ -882,6 +964,18 @@ def generate_discharge_summary_docx(
         el.set(qn("w:color"), "auto")
         borders.append(el)
     tbl_pr.append(borders)
+    _set_table_cell_margins(mo_table)
+
+    # Fixed layout and explicit grid for mo_table
+    tbl_layout = OxmlElement("w:tblLayout")
+    tbl_layout.set(qn("w:type"), "fixed")
+    tbl_pr.append(tbl_layout)
+    tbl_grid = OxmlElement("w:tblGrid")
+    for w in mo_col_widths:
+        gc = OxmlElement("w:gridCol")
+        gc.set(qn("w:w"), str(int(w.twips)))
+        tbl_grid.append(gc)
+    tbl_pr.addnext(tbl_grid)
 
     add_paragraph("", space_after=6)
 
@@ -941,6 +1035,18 @@ def generate_discharge_summary_docx(
         el.set(qn("w:color"), "auto")
         borders.append(el)
     tbl_pr.append(borders)
+    _set_table_cell_margins(td_table)
+
+    # Fixed layout and explicit grid for td_table
+    tbl_layout = OxmlElement("w:tblLayout")
+    tbl_layout.set(qn("w:type"), "fixed")
+    tbl_pr.append(tbl_layout)
+    tbl_grid = OxmlElement("w:tblGrid")
+    for w in td_col_widths:
+        gc = OxmlElement("w:gridCol")
+        gc.set(qn("w:w"), str(int(w.twips)))
+        tbl_grid.append(gc)
+    tbl_pr.addnext(tbl_grid)
 
     add_paragraph("", space_after=15)
 
@@ -976,6 +1082,17 @@ def generate_discharge_summary_docx(
         el.set(qn("w:color"), "808080")
         borders.append(el)
     tbl_pr.append(borders)
+    _set_table_cell_margins(stamp_table)
+
+    # Fixed layout and explicit grid for stamp_table
+    tbl_layout = OxmlElement("w:tblLayout")
+    tbl_layout.set(qn("w:type"), "fixed")
+    tbl_pr.append(tbl_layout)
+    tbl_grid = OxmlElement("w:tblGrid")
+    gc = OxmlElement("w:gridCol")
+    gc.set(qn("w:w"), str(int(Mm(60).twips)))
+    tbl_grid.append(gc)
+    tbl_pr.addnext(tbl_grid)
 
     # Save to bytes
     buffer = BytesIO()
@@ -984,13 +1101,84 @@ def generate_discharge_summary_docx(
     return buffer.read()
 
 
-def _build_docx_header(header, hospital_name, hospital_address):
+def _build_docx_header(header, hospital_name, hospital_address,
+                       hospital_logo=None, hospital_emblem=None):
     """Build the first-page header with hospital branding."""
-    from docx.shared import Pt, Mm
+    from docx.shared import Pt, Mm, Inches
     from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+    from io import BytesIO
 
-    # Hospital name centered
-    name_p = header.add_paragraph()
+    # Use a 3-column table: logo | centered text | emblem
+    # Total width matches page content width (210mm - 40mm margins = 170mm)
+    header_table = header.add_table(rows=1, cols=3, width=Mm(170))
+    header_table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    header_table.autofit = False
+    # Column widths: logo 24mm, center 122mm, emblem 24mm = 170mm
+    col_widths = [Mm(24), Mm(122), Mm(24)]
+
+    # Set fixed table layout
+    tbl = header_table._element
+    tbl_pr = tbl.tblPr
+    tbl_layout = OxmlElement("w:tblLayout")
+    tbl_layout.set(qn("w:type"), "fixed")
+    tbl_pr.append(tbl_layout)
+
+    # Set explicit grid columns
+    tbl_grid = OxmlElement("w:tblGrid")
+    for w in col_widths:
+        gc = OxmlElement("w:gridCol")
+        gc.set(qn("w:w"), str(int(w.twips)))  # mm to dxa/twips
+        tbl_grid.append(gc)
+    tbl_pr.addnext(tbl_grid)
+
+    def set_cell_margins(cell, top=0, bottom=0, left=1, right=1):
+        """Reduce cell margins to prevent wrapping."""
+        tc_pr = cell._element.get_or_add_tcPr()
+        mar = OxmlElement("w:tcMar")
+        for tag, val in (("top", top), ("bottom", bottom), ("start", left), ("end", right),
+                         ("left", left), ("right", right)):
+            el = OxmlElement(f"w:{tag}")
+            el.set(qn("w:w"), str(val))
+            el.set(qn("w:type"), "dxa")
+            mar.append(el)
+        tc_pr.append(mar)
+
+    def remove_table_borders(table):
+        tbl = table._element
+        tbl_pr = tbl.tblPr
+        borders = OxmlElement("w:tblBorders")
+        for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+            el = OxmlElement(f"w:{edge}")
+            el.set(qn("w:val"), "none")
+            el.set(qn("w:sz"), "0")
+            el.set(qn("w:space"), "0")
+            el.set(qn("w:color"), "auto")
+            borders.append(el)
+        tbl_pr.append(borders)
+
+    # Left cell: logo
+    logo_cell = header_table.rows[0].cells[0]
+    logo_cell.width = col_widths[0]
+    set_cell_margins(logo_cell)
+    p = logo_cell.paragraphs[0]
+    p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    p.paragraph_format.space_before = Pt(0)
+    p.paragraph_format.space_after = Pt(0)
+    if hospital_logo:
+        run = p.add_run()
+        run.add_picture(BytesIO(hospital_logo), width=Mm(20), height=Mm(22))
+
+    # Center cell: name, address, title, divider
+    center_cell = header_table.rows[0].cells[1]
+    center_cell.width = col_widths[1]
+    set_cell_margins(center_cell)
+    center_cell.paragraphs[0]._element.getparent().remove(center_cell.paragraphs[0]._element)
+
+    # Hospital name
+    name_p = center_cell.add_paragraph()
     name_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     name_p.paragraph_format.space_before = Pt(0)
     name_p.paragraph_format.space_after = Pt(0)
@@ -999,8 +1187,8 @@ def _build_docx_header(header, hospital_name, hospital_address):
     name_run.font.size = Pt(11)
     name_run.font.name = "Helvetica"
 
-    # Hospital address centered below name
-    addr_p = header.add_paragraph()
+    # Hospital address
+    addr_p = center_cell.add_paragraph()
     addr_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     addr_p.paragraph_format.space_before = Pt(0)
     addr_p.paragraph_format.space_after = Pt(0)
@@ -1009,14 +1197,14 @@ def _build_docx_header(header, hospital_name, hospital_address):
     addr_run.font.name = "Helvetica"
 
     # Spacer
-    spacer_p = header.add_paragraph()
+    spacer_p = center_cell.add_paragraph()
     spacer_p.paragraph_format.space_before = Pt(0)
     spacer_p.paragraph_format.space_after = Pt(0)
     spacer_run = spacer_p.add_run("")
     spacer_run.font.size = Pt(6)
 
     # DISCHARGE SUMMARY title centered, underlined
-    title_p = header.add_paragraph()
+    title_p = center_cell.add_paragraph()
     title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     title_p.paragraph_format.space_before = Pt(0)
     title_p.paragraph_format.space_after = Pt(0)
@@ -1027,10 +1215,29 @@ def _build_docx_header(header, hospital_name, hospital_address):
     title_run.underline = True
 
     # Horizontal divider line below title
-    divider_p = header.add_paragraph()
+    divider_p = center_cell.add_paragraph()
     divider_p.paragraph_format.space_before = Pt(0)
     divider_p.paragraph_format.space_after = Pt(0)
     _add_bottom_border(divider_p)
+
+    # Right cell: emblem
+    emblem_cell = header_table.rows[0].cells[2]
+    emblem_cell.width = col_widths[2]
+    set_cell_margins(emblem_cell)
+    p = emblem_cell.paragraphs[0]
+    p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    p.paragraph_format.space_before = Pt(0)
+    p.paragraph_format.space_after = Pt(0)
+    if hospital_emblem:
+        run = p.add_run()
+        run.add_picture(BytesIO(hospital_emblem), width=Mm(20), height=Mm(17))
+
+    # Set column widths on all rows
+    for row in header_table.rows:
+        for i, cell in enumerate(row.cells):
+            cell.width = col_widths[i]
+
+    remove_table_borders(header_table)
 
 
 def _add_bottom_border(paragraph):
@@ -1047,6 +1254,24 @@ def _add_bottom_border(paragraph):
     bottom.set(qn("w:color"), "000000")
     pBdr.append(bottom)
     pPr.append(pBdr)
+
+
+def _set_table_cell_margins(table, left_dxa=30, right_dxa=30, top_dxa=0, bottom_dxa=0):
+    """Reduce cell margins on all cells of a table to prevent wrapping."""
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+    for row in table.rows:
+        for cell in row.cells:
+            tc_pr = cell._element.get_or_add_tcPr()
+            mar = OxmlElement("w:tcMar")
+            for tag, val in (("top", top_dxa), ("bottom", bottom_dxa),
+                             ("start", left_dxa), ("end", right_dxa),
+                             ("left", left_dxa), ("right", right_dxa)):
+                el = OxmlElement(f"w:{tag}")
+                el.set(qn("w:w"), str(val))
+                el.set(qn("w:type"), "dxa")
+                mar.append(el)
+            tc_pr.append(mar)
 
 
 def _add_centered_page_number(footer):
