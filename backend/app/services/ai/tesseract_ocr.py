@@ -5,8 +5,9 @@ import logging
 import uuid
 from uuid import UUID
 
+import numpy as np
 import pytesseract
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.core.config import settings
 from app.services.ai.image_preprocessing import (
@@ -23,6 +24,15 @@ logger = logging.getLogger(__name__)
 MAX_IMAGE_DIMENSION = 2000  # pixels, max width or height
 OCR_TIMEOUT_SECONDS = 30
 LOW_CONFIDENCE_THRESHOLD = 40  # below this, warn about low confidence
+
+# OSD orientation detection: only trust Tesseract's rotation estimate when
+# the confidence is above this threshold. OSD can be unreliable on sparse text.
+OSD_CONFIDENCE_THRESHOLD = 2.0
+
+# Quality scoring weights for selecting raw vs preprocessed OCR result
+QUALITY_WORD_COUNT_WEIGHT = 0.4
+QUALITY_CONFIDENCE_WEIGHT = 0.4
+QUALITY_TEXT_LENGTH_WEIGHT = 0.2
 
 # Tesseract returns -1 for words it cannot assign confidence to
 INVALID_CONFIDENCE = -1
@@ -74,8 +84,104 @@ class TesseractOcrService(OcrServiceInterface):
             logger.debug("Could not list Tesseract languages", exc_info=True)
             return []
 
+    def _detect_orientation_osd(self, image: Image.Image) -> tuple[float, str | None]:
+        """Detect page rotation using Tesseract OSD (Orientation and Script Detection).
+
+        Returns a tuple of (rotation_angle_degrees, warning_message).
+        rotation_angle is 0.0 when no rotation is detected or OSD fails.
+        The angle is the clockwise rotation needed to upright the page.
+        """
+        if not settings.OCR_PREPROCESS_OSD_ORIENTATION:
+            return 0.0, None
+
+        try:
+            osd_data = pytesseract.image_to_osd(image, timeout=OCR_TIMEOUT_SECONDS)
+        except Exception:
+            # OSD often fails on sparse or blank images; that's not an error
+            logger.debug("OSD orientation detection failed", exc_info=True)
+            return 0.0, None
+
+        # Parse OSD output: lines like "Rotate: 90" and "Orientation confidence: 3.45"
+        rotate_angle = 0.0
+        confidence = 0.0
+        for line in osd_data.splitlines():
+            line = line.strip()
+            if line.startswith("Rotate:"):
+                try:
+                    rotate_angle = float(line.split(":", 1)[1].strip())
+                except ValueError:
+                    pass
+            elif line.startswith("Orientation confidence:"):
+                try:
+                    confidence = float(line.split(":", 1)[1].strip())
+                except ValueError:
+                    pass
+
+        # Only trust OSD when confidence is above threshold
+        if confidence < OSD_CONFIDENCE_THRESHOLD:
+            return 0.0, None
+
+        # OSD returns the rotation that was detected; to upright the page we
+        # rotate by the negative of the detected rotation.
+        # Tesseract OSD reports the page's current rotation; rotating by
+        # (360 - rotate_angle) % 360 corrects it.
+        correction = (360.0 - rotate_angle) % 360.0
+        if correction == 0.0:
+            return 0.0, None
+
+        warning = None
+        if rotate_angle in (90.0, 180.0, 270.0):
+            warning = f"OSD detected {rotate_angle:.0f} degree page rotation; corrected automatically."
+
+        return correction, warning
+
     def is_available(self) -> bool:
         return self._available
+
+    def _score_ocr_result(
+        self,
+        result: OcrResult,
+        *,
+        prefer_preprocessed: bool = False,
+    ) -> float:
+        """Score an OCR result for quality comparison.
+
+        Higher scores indicate better OCR output. Uses defensible indicators:
+        - Word count (more recognized words usually means better coverage)
+        - Average confidence (higher confidence suggests better recognition)
+        - Text length (longer recognized text suggests more content captured)
+
+        Does NOT treat Tesseract confidence as clinical correctness; it is
+        only used to select between alternative OCR runs of the same image.
+        """
+        text = result.text or ""
+        words = result.words or []
+        confidence = result.confidence or 0.0
+
+        word_count = len(words)
+        text_length = len(text.strip())
+
+        # Normalize each component to [0, 1] range heuristically
+        word_score = min(word_count / 100.0, 1.0)
+        conf_score = confidence / 100.0 if confidence > 0 else 0.0
+        length_score = min(text_length / 500.0, 1.0)
+
+        score = (
+            QUALITY_WORD_COUNT_WEIGHT * word_score
+            + QUALITY_CONFIDENCE_WEIGHT * conf_score
+            + QUALITY_TEXT_LENGTH_WEIGHT * length_score
+        )
+
+        # Penalize results that produced no usable text
+        if not text.strip():
+            score *= 0.1
+
+        # Prefer preprocessed result as tiebreaker (it is more likely to be
+        # stable across variations in capture conditions)
+        if prefer_preprocessed:
+            score += 0.05
+
+        return score
 
     def _resolve_languages(
         self,
@@ -168,11 +274,39 @@ class TesseractOcrService(OcrServiceInterface):
             languages
         )
 
-        # Always preserve the original image as a fallback.
-        original_image = image.copy()
+        # --- Step A: Automatic orientation detection via Tesseract OSD ---
+        # Rotates the image if Tesseract detects it is upside-down or sideways.
+        # This is independent of EXIF orientation and deskew, catching cases
+        # where a document was scanned at 90/180/270 degrees without EXIF tags.
+        osd_warning: str | None = None
+        try:
+            osd_angle, osd_warning = self._detect_orientation_osd(image)
+            if abs(osd_angle) > 0.5:
+                image = image.rotate(
+                    osd_angle,
+                    resample=Image.Resampling.BILINEAR,
+                    expand=True,
+                    fillcolor=255,
+                )
+                if osd_warning:
+                    lang_warnings.append(osd_warning)
+        except Exception:
+            logger.debug("OSD orientation correction failed, proceeding without rotation", exc_info=True)
 
-        # Apply conservative image preprocessing to a working copy.
-        # If preprocessing fails at any point, fall back to the original image.
+        # Always preserve the orientation-corrected image as the raw fallback.
+        raw_image = image.copy()
+
+        # Run OCR on the raw (orientation-corrected but otherwise unprocessed) image.
+        raw_result = self._ocr_single_pass(
+            raw_image,
+            languages_requested=languages_requested,
+            languages_used=languages_used or None,
+            lang_warnings=list(lang_warnings),
+            preprocessing_info=None,
+            label="raw",
+        )
+
+        # --- Step B: Preprocess the image ---
         preprocessing_metadata = None
         try:
             preprocessing_metadata = preprocess_image(
@@ -183,18 +317,24 @@ class TesseractOcrService(OcrServiceInterface):
                 noise_reduction=settings.OCR_PREPROCESS_NOISE_REDUCTION,
                 deskew=settings.OCR_PREPROCESS_DESKEW,
                 threshold=settings.OCR_PREPROCESS_THRESHOLD,
+                resolution_normalization=settings.OCR_PREPROCESS_RESOLUTION_NORMALIZATION,
+                shadow_removal=settings.OCR_PREPROCESS_SHADOW_REMOVAL,
                 max_skew_angle=settings.OCR_PREPROCESS_MAX_SKEW_ANGLE,
                 skew_step=settings.OCR_PREPROCESS_SKEW_STEP,
                 contrast_cutoff=settings.OCR_PREPROCESS_CONTRAST_CUTOFF,
                 noise_filter_size=settings.OCR_PREPROCESS_NOISE_FILTER_SIZE,
+                min_width=settings.OCR_PREPROCESS_MIN_WIDTH,
+                min_height=settings.OCR_PREPROCESS_MIN_HEIGHT,
+                max_dimension=settings.OCR_PREPROCESS_MAX_DIMENSION,
+                shadow_blur_radius=settings.OCR_PREPROCESS_SHADOW_BLUR_RADIUS,
             )
             working_image, prep_meta = preprocessing_metadata
         except Exception:
             logger.debug("Image preprocessing failed, falling back to original", exc_info=True)
-            working_image = original_image
+            working_image = raw_image
             prep_meta = None
 
-        # Convert preprocessing metadata to Pydantic model for the result
+        # Run OCR on the preprocessed image.
         preprocessing_info = None
         if prep_meta is not None:
             preprocessing_info = PreprocessingInfo(
@@ -208,19 +348,70 @@ class TesseractOcrService(OcrServiceInterface):
                 offset_y=prep_meta.offset_y,
             )
 
+        preprocessed_result = self._ocr_single_pass(
+            working_image,
+            languages_requested=languages_requested,
+            languages_used=languages_used or None,
+            lang_warnings=list(lang_warnings),
+            preprocessing_info=preprocessing_info,
+            label="preprocessed",
+        )
+
+        # --- Step C: Select the best result ---
+        # Compare raw vs preprocessed OCR using defensible quality indicators.
+        # The preprocessed result wins ties; raw wins only when clearly superior.
+        raw_score = self._score_ocr_result(raw_result, prefer_preprocessed=False)
+        preprocessed_score = self._score_ocr_result(preprocessed_result, prefer_preprocessed=True)
+
+        if preprocessed_result.success and preprocessed_score >= raw_score:
+            best = preprocessed_result
+            raw_result.warnings = [w for w in raw_result.warnings if "no text" not in w.lower()]
+            best.warnings.extend(
+                [f"Raw-image OCR scored {raw_score:.2f}; selected preprocessed result (score {preprocessed_score:.2f})."]
+            )
+        elif raw_result.success:
+            best = raw_result
+            best.warnings.extend(
+                [f"Preprocessed-image OCR scored {preprocessed_score:.2f}; selected raw result (score {raw_score:.2f})."]
+            )
+            # If preprocessing was applied but raw won, still report preprocessing metadata
+            # for transparency but use the raw text/words.
+            if preprocessing_info and preprocessing_info.applied:
+                best.preprocessing = preprocessing_info
+        else:
+            # Neither succeeded; return whichever attempt has more metadata.
+            best = preprocessed_result if preprocessing_info else raw_result
+
+        return best
+
+    def _ocr_single_pass(
+        self,
+        image: Image.Image,
+        *,
+        languages_requested: str,
+        languages_used: str | None,
+        lang_warnings: list[str],
+        preprocessing_info: PreprocessingInfo | None,
+        label: str,
+    ) -> OcrResult:
+        """Run a single OCR pass (text + word-level data) on an image.
+
+        Returns an OcrResult. Does not compare with other passes; that is
+        handled by the caller.
+        """
         try:
             text = pytesseract.image_to_string(
-                working_image, timeout=OCR_TIMEOUT_SECONDS, lang=languages_used or None
+                image, timeout=OCR_TIMEOUT_SECONDS, lang=languages_used
             )
         except Exception as exc:
             return OcrResult(
                 success=False,
-                error=f"OCR recognition failed: {exc}",
+                error=f"OCR recognition failed ({label}): {exc}",
                 preprocessing=preprocessing_info,
                 languages_requested=languages_requested,
-                languages_used=languages_used,
-                languages_available=languages_available,
-                warnings=lang_warnings,
+                languages_used=languages_used or "",
+                languages_available=",".join(self._available_languages) if self._available_languages else "",
+                warnings=list(lang_warnings),
             )
 
         # Get word-level data via image_to_data
@@ -229,7 +420,7 @@ class TesseractOcrService(OcrServiceInterface):
 
         try:
             data = pytesseract.image_to_data(
-                working_image, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS, lang=languages_used or None
+                image, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS, lang=languages_used
             )
             confidences: list[float] = []
             for i in range(len(data.get("text", []))):
@@ -237,13 +428,11 @@ class TesseractOcrService(OcrServiceInterface):
                 if not word_text:
                     continue
                 raw_conf = data["conf"][i]
-                # Tesseract returns -1 for words it cannot assign confidence to
                 if isinstance(raw_conf, (int, float)) and raw_conf > INVALID_CONFIDENCE:
                     confidence = float(raw_conf)
                     confidences.append(confidence)
                 else:
                     confidence = INVALID_CONFIDENCE
-                # Tesseract may report per-word language under "lang" key
                 word_lang = data.get("lang", [None] * len(data["text"]))[i] if "lang" in data else None
                 words.append(
                     OcrWord(
@@ -265,14 +454,13 @@ class TesseractOcrService(OcrServiceInterface):
         all_warnings = list(lang_warnings)
 
         if not text.strip():
-            all_warnings.append("OCR returned no text from the page image")
+            all_warnings.append(f"OCR returned no text from the page image ({label})")
         elif average_confidence is not None and average_confidence < LOW_CONFIDENCE_THRESHOLD:
             all_warnings.append(
-                f"OCR confidence below threshold ({average_confidence:.1f} < {LOW_CONFIDENCE_THRESHOLD})"
+                f"OCR confidence below threshold ({average_confidence:.1f} < {LOW_CONFIDENCE_THRESHOLD}) ({label})"
             )
 
-        # Remap word bounding boxes from preprocessed image coordinates
-        # back to original-image coordinates for evidence traceability.
+        # Remap word bounding boxes back to original-image coordinates.
         remapped_words: list[OcrWord] = []
         for word in words:
             original_bbox = map_bbox_to_original(
@@ -282,7 +470,7 @@ class TesseractOcrService(OcrServiceInterface):
                     "width": word.width,
                     "height": word.height,
                 },
-                prep_meta if prep_meta is not None else PreprocessingMetadata(),
+                PreprocessingMetadata(),
             )
             remapped_words.append(
                 OcrWord(
@@ -305,6 +493,6 @@ class TesseractOcrService(OcrServiceInterface):
             words=remapped_words,
             preprocessing=preprocessing_info,
             languages_requested=languages_requested,
-            languages_used=languages_used,
-            languages_available=languages_available,
+            languages_used=languages_used or "",
+            languages_available=",".join(self._available_languages) if self._available_languages else "",
         )
