@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { Icon } from "../lib/Icon";
 import { WorkspaceHeader } from "../lib/WorkspaceHeader";
 import { ToastProvider, useToast } from "../lib/Toast";
-import { createImagePreview, createPdfPreview, ensureDocumentCanBeReplaced, removeDocumentSelection, replaceDocumentSelection, revokeDocumentPreview, uploadDocumentFile } from "../lib/document-upload-flow";
+import { createImagePreview, createPdfPreview, removeDocumentSelection, revokeDocumentPreview, uploadDocumentFile } from "../lib/document-upload-flow";
 import { createFinishRunner, isReviewablePersistedDraft, processingTimeline } from "../lib/create-summary-finish";
 import {
   SourceReferencesDisclosure,
@@ -509,7 +509,7 @@ function CreateSummaryPageInner() {
   const [isGenerating, setIsGenerating] = useState(false);
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const queuedFilesRef = useRef<QueuedFile[]>([]);
-  const documentSelectionLockRef = useRef(false);
+  const [replaceTargetId, setReplaceTargetId] = useState<string | null>(null);
 
   const showSuccessToast = (message: string) => addToast(message, "success");
   const showErrorToast = (message: string) => addToast(message, "error");
@@ -893,18 +893,33 @@ async function continueFromPatient() {
 function addFiles(fileList: FileList | null, kind: FileKind) {
   if (!fileList) return;
   const incoming = Array.from(fileList);
-  const candidate = incoming[0];
-  if (incoming.length > 1) setNotice("Choose one document at a time. The first selected file will be used.");
-  if (!candidate) return;
-  if (!fileContentType(candidate, kind)) {
-    setNotice(`${candidate.name}: unsupported document type.`);
-    return;
+  let hasIssue = false;
+  for (const candidate of incoming) {
+    if (!fileContentType(candidate, kind)) {
+      setNotice(`${candidate.name}: unsupported document type.`);
+      hasIssue = true;
+      continue;
+    }
+    if (candidate.size === 0) {
+      setNotice(`${candidate.name}: empty files cannot be uploaded.`);
+      hasIssue = true;
+      continue;
+    }
+    const duplicate = queuedFilesRef.current.find(
+      (item) => item.file.name === candidate.name && item.file.size === candidate.size,
+    );
+    if (duplicate) {
+      setNotice(`${candidate.name}: already queued.`);
+      hasIssue = true;
+      continue;
+    }
+    const selected: QueuedFile = {
+      id: crypto.randomUUID(), file: candidate, kind, state: "ready", progress: 0,
+      previewUrl: createPdfPreview(candidate) || createImagePreview(candidate),
+    };
+    setQueuedFiles((current) => [...current, selected]);
   }
-  if (candidate.size === 0) {
-    setNotice(`${candidate.name}: empty files cannot be uploaded.`);
-    return;
-  }
-  void selectDocument(candidate);
+  if (!hasIssue) setNotice("");
 }
 
 function discardQueuedLocally(id: string) {
@@ -942,38 +957,31 @@ async function clearQueuedFiles() {
   }
 }
 
-async function selectDocument(file: File) {
-  const current = queuedFilesRef.current.find((item) => item.kind === "document");
-  if (documentSelectionLockRef.current || busy || current?.state === "uploading") {
-    setNotice("Wait for the current document upload to finish before replacing it.");
-    return;
-  }
-  documentSelectionLockRef.current = true;
-  setBusy(true);
-  try {
-    await ensureDocumentCanBeReplaced(current, (uploadId) => requestNoContent(`/v1/tenants/${encounter?.tenant_id}/uploads/${uploadId}`, { method: "DELETE" }));
-    if (current) discardQueuedLocally(current.id);
-    const selected: QueuedFile = {
-      id: crypto.randomUUID(), file, kind: "document", state: "ready", progress: 0,
-      previewUrl: createPdfPreview(file) || createImagePreview(file),
-    };
-    setQueuedFiles((rows) => replaceDocumentSelection(rows, selected));
-    setNotice("");
-  } catch (error) {
-    setNotice(error instanceof Error ? error.message : "The previous upload could not be replaced.");
-  } finally {
-    documentSelectionLockRef.current = false;
-    setBusy(false);
-  }
-}
-
-function replaceQueued(_id: string, file: File | undefined) {
+function replaceQueued(id: string, file: File | undefined) {
   if (!file) return;
   if (!fileContentType(file, "document") || file.size === 0) {
     setNotice(`${file.name}: choose a non-empty PDF, DOCX, or XLSX file.`);
     return;
   }
-  void selectDocument(file);
+  const item = queuedFilesRef.current.find((queued) => queued.id === id);
+  if (item) revokeDocumentPreview(item);
+  setQueuedFiles((current) =>
+    current.map((queued) =>
+      queued.id === id
+        ? {
+            ...queued,
+            file,
+            state: "ready",
+            progress: 0,
+            error: undefined,
+            uploadId: undefined,
+            previewUrl: createPdfPreview(file) || createImagePreview(file),
+          }
+        : queued,
+    ),
+  );
+  setReplaceTargetId(null);
+  setNotice("");
 }
 
 function onDrop(event: DragEvent<HTMLDivElement>) {
@@ -1371,7 +1379,7 @@ return (
                     <strong>Drop documents here</strong>
                     <span>or choose files from your device</span>
                     <button className="secondary-button" type="button" onClick={() => fileInputRef.current?.click()} disabled={busy}>Browse files</button>
-                    <small>PDF, DOCX or XLSX · up to 20 MB per file</small>
+                    <small>PDF, DOCX, XLSX or images (JPEG, PNG, TIFF, WEBP) · up to 20 MB per file</small>
                   </div>
                 ) : (
                   documentQueue.map((item) => {
@@ -1390,7 +1398,7 @@ return (
                           <span className={`summary-file-status ${item.state}`}>
                             {item.state === "uploading" ? "Uploading…" : item.state === "failed" ? "Upload failed" : item.state === "uploaded" ? statusText(uploaded?.status || "pending_upload", uploaded?.scan_job_status as "clean" | "rejected" | "failed" | null, true) : "Ready to upload"}
                           </span>
-                          <button className="summary-document-action summary-document-action-replace" type="button" disabled={busy || item.state === "uploading"} onClick={() => replaceInputRef.current?.click()}><Icon name="refresh-ccw" size={14} /> Replace</button>
+                          <button className="summary-document-action summary-document-action-replace" type="button" disabled={busy || item.state === "uploading"} onClick={() => { setReplaceTargetId(item.id); replaceInputRef.current?.click(); }}><Icon name="refresh-ccw" size={14} /> Replace</button>
                           <button className="summary-document-action summary-document-action-remove" type="button" disabled={busy || item.state === "uploading"} onClick={() => void removeQueued(item.id)} aria-label={`Remove ${item.file.name}`}><Icon name="trash-2" size={14} /> Remove</button>
                         </div>
                         {item.previewUrl && fileContentType(item.file, "document")?.startsWith("image/") ? (
@@ -1404,7 +1412,7 @@ return (
                     );
                   })
                 )}
-                <input ref={replaceInputRef} className="visually-hidden" type="file" disabled={busy} accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg,.tif,.tiff,.webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/png,image/jpeg,image/tiff,image/webp" onChange={(event) => { replaceQueued(documentQueue[0]?.id || "", event.target.files?.[0]); event.target.value = ""; }} />
+                <input ref={replaceInputRef} className="visually-hidden" type="file" disabled={busy} accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg,.tif,.tiff,.webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/png,image/jpeg,image/tiff,image/webp" onChange={(event) => { replaceQueued(replaceTargetId || "", event.target.files?.[0]); event.target.value = ""; setReplaceTargetId(null); }} />
               </div>
               {documentQueue.some((item) => item.state !== "uploaded") && (
                 <button className="primary-button summary-upload-button" type="button" onClick={() => void uploadQueued("document")} disabled={busy || documentQueue.some((item) => item.state === "uploading")}>
