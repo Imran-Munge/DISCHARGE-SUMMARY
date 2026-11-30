@@ -13,11 +13,14 @@ is Phase 4.4.
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
+
+logger = logging.getLogger(__name__)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -584,6 +587,17 @@ def save_draft_version(
     """
     encounter = _get_encounter(db, tenant_id=tenant_id, encounter_id=encounter_id)
     if encounter is None:
+        logger.warning(
+            "save_draft_version.encounter_not_found",
+            extra={
+                "operation": "save_draft_version",
+                "stage": "encounter_lookup",
+                "exception_class": "ValueError",
+                "encounter_id": str(encounter_id),
+                "tenant_id": str(tenant_id),
+                "error_message": "Encounter not found or not in tenant",
+            },
+        )
         raise ValueError(
             f"Encounter {encounter_id} not found or not in tenant {tenant_id}"
         )
@@ -594,6 +608,17 @@ def save_draft_version(
         GenerationRun.encounter_id == encounter_id,
     ))
     if generation is None:
+        logger.warning(
+            "save_draft_version.generation_run_not_found",
+            extra={
+                "operation": "save_draft_version",
+                "stage": "generation_run_lookup",
+                "exception_class": "ValueError",
+                "encounter_id": str(encounter_id),
+                "tenant_id": str(tenant_id),
+                "error_message": "Generation run not found for this tenant and encounter",
+            },
+        )
         raise ValueError("Generation run not found for this tenant and encounter")
 
     if content is not None:
@@ -609,9 +634,21 @@ def save_draft_version(
                 for section in sections.values()
             )
         ):
+            logger.warning(
+                "save_draft_version.content_validation_failed",
+                extra={
+                    "operation": "save_draft_version",
+                    "stage": "content_validation",
+                    "exception_class": "ValueError",
+                    "encounter_id": str(encounter_id),
+                    "tenant_id": str(tenant_id),
+                    "error_message": "Only a non-empty reviewable draft can be persisted",
+                },
+            )
             raise ValueError("Only a non-empty reviewable draft can be persisted")
 
-    with db.begin_nested():
+    sp = db.begin_nested()
+    try:
         existing = db.scalar(select(DraftVersion).where(
             DraftVersion.generation_id == generation_run_id,
             DraftVersion.tenant_id == tenant_id,
@@ -622,7 +659,22 @@ def save_draft_version(
                 existing.content = content
                 existing.source_references = list(source_references)
                 db.flush()
+            sp.commit()
             return existing
+
+        # Lock the parent Encounter row (encounter_id + tenant_id) before
+        # allocating the next draft version. This serializes concurrent
+        # first-draft creation for the same encounter, even when no
+        # DraftVersion row exists yet to lock. Tenant isolation is preserved
+        # because the lock only covers this tenant's encounter row.
+        db.execute(
+            select(Encounter)
+            .where(
+                Encounter.id == encounter_id,
+                Encounter.tenant_id == tenant_id,
+            )
+            .with_for_update()
+        )
 
         last_error: Exception | None = None
         for attempt in range(max_retries):
@@ -630,6 +682,20 @@ def save_draft_version(
                 version_number = _allocate_next_version_number(
                     db, tenant_id=tenant_id, encounter_id=encounter_id
                 )
+
+                # Pre-check for a version-number conflict before issuing the
+                # INSERT. This avoids db.flush() raising IntegrityError, which
+                # would poison the outer transaction and destroy the
+                # GenerationRun created earlier in the pipeline.
+                conflict = db.scalar(select(DraftVersion).where(
+                    DraftVersion.encounter_id == encounter_id,
+                    DraftVersion.tenant_id == tenant_id,
+                    DraftVersion.version_number == version_number,
+                ))
+                if conflict is not None:
+                    # Version number is taken; retry with a fresh allocation.
+                    continue
+
                 draft_version = DraftVersion(
                     tenant_id=tenant_id,
                     encounter_id=encounter_id,
@@ -654,15 +720,40 @@ def save_draft_version(
                     new_status="draft",
                 )
 
+                sp.commit()
                 return draft_version
             except IntegrityError as exc:
-                db.rollback()
+                # Fallback: flush raised IntegrityError despite lock + pre-check
+                # (true race condition). The flush may have already rolled back
+                # the transaction, so sp.rollback() can fail on a closed
+                # transaction. Record the error and retry with a fresh
+                # max+1 allocation.
                 last_error = exc
+                logger.warning(
+                    "save_draft_version.integrity_error",
+                    extra={
+                        "operation": "save_draft_version",
+                        "stage": "version_insert",
+                        "exception_class": type(exc).__name__,
+                        "encounter_id": str(encounter_id),
+                        "tenant_id": str(tenant_id),
+                        "error_message": str(exc)[:200],
+                    },
+                )
+                try:
+                    sp.rollback()
+                except Exception:
+                    pass
                 # Another worker allocated the same version; retry with
                 # a fresh max+1 allocation.
         raise last_error if last_error else ValueError(
             f"Failed to allocate draft version after {max_retries} attempts"
         )
+    finally:
+        try:
+            sp.close()
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------
