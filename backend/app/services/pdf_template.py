@@ -18,6 +18,8 @@ from reportlab.platypus import (
     PageBreak, HRFlowable, KeepTogether, Flowable
 )
 from reportlab.pdfgen import canvas
+from reportlab.pdfbase import pdfmetrics
+from reportlab.lib.utils import ImageReader
 
 from app.services.ai.extraction_schema import PDFTemplateData
 
@@ -45,7 +47,11 @@ MED_COL_WIDTHS = [
 
 
 class HeaderFooterCanvas(canvas.Canvas):
-    """Canvas that draws headers/footers per page and adds page numbers."""
+    """Canvas that draws headers/footers per page and adds page numbers.
+
+    Branding (logo, emblem, hospital name) is drawn ONLY on page 1.
+    Subsequent pages display only the page number.
+    """
 
     def __init__(self, *args, **kwargs):
         self.template_data = kwargs.pop("template_data", PDFTemplateData())
@@ -60,82 +66,113 @@ class HeaderFooterCanvas(canvas.Canvas):
 
     def _draw_header_footer(self):
         page_num = self._pageNumber
+        self._draw_page_header(page_num)
 
-        if page_num == 1:
-            self._draw_page1_header()
-        elif page_num == 2:
-            self._draw_page2_header()
-        elif page_num == 3:
-            self._draw_page3_header()
-
-        # Draw page number
+        # Draw page number on all pages
         self.setFont("Helvetica", 8)
         self.drawCentredString(PAGE_WIDTH / 2, 10 * mm, f"Page {page_num} of {self.total_pages}")
 
-    def _draw_page1_header(self):
-        """Draw header for page 1."""
+    def _draw_page_header(self, page_num):
+        """Draw header branding on page 1 only.
+
+        On page 1: hospital logo (left), centered hospital name and address,
+                   hospital emblem (right), 'DISCHARGE SUMMARY' title, and a divider line.
+        On pages 2+: no branding elements are drawn; only the page number appears.
+        """
+        if page_num != 1:
+            return
+
         self.saveState()
-        # Hospital logo placeholder (left)
-        self.setStrokeColor(colors.grey)
-        self.setLineWidth(0.5)
-        self.rect(MARGIN_LEFT, PAGE_HEIGHT - MARGIN_TOP - 30*mm, 40*mm, 25*mm)
-        self.setFont("Helvetica", 7)
-        self.drawCentredString(MARGIN_LEFT + 20*mm, PAGE_HEIGHT - MARGIN_TOP - 18*mm, "LOGO")
 
-        # Hospital name and details (center-left)
+        # Shared bottom Y for the logo/emblem image boxes
+        image_box_bottom = PAGE_HEIGHT - MARGIN_TOP - 30 * mm
+
+        # Hospital logo (top-left)
+        logo_render_h = 0.0
+        if self.template_data.hospital_logo:
+            from io import BytesIO
+            logo_reader = ImageReader(BytesIO(self.template_data.hospital_logo))
+            logo_iw, logo_ih = logo_reader.getSize()
+            logo_box_w, logo_box_h = 40 * mm, 25 * mm
+            logo_scale = min(logo_box_w / logo_iw, logo_box_h / logo_ih)
+            logo_render_h = logo_scale * logo_ih
+            # Draw logo within margin at top-left, preserving aspect ratio
+            # Image is vertically centered inside its box (default anchor='c')
+            self.drawImage(logo_reader, MARGIN_LEFT, image_box_bottom,
+                          logo_box_w, logo_box_h, preserveAspectRatio=True)
+
+        # Hospital emblem (top-right), vertically aligned with logo
+        emblem_render_h = 0.0
+        if self.template_data.hospital_emblem:
+            from io import BytesIO
+            emblem_reader = ImageReader(BytesIO(self.template_data.hospital_emblem))
+            emblem_iw, emblem_ih = emblem_reader.getSize()
+            emblem_box_w, emblem_box_h = 30 * mm, 20 * mm
+            emblem_scale = min(emblem_box_w / emblem_iw, emblem_box_h / emblem_ih)
+            emblem_render_h = emblem_scale * emblem_ih
+            # Draw emblem within margin at top-right, preserving aspect ratio
+            self.drawImage(emblem_reader, PAGE_WIDTH - MARGIN_RIGHT - 35 * mm, image_box_bottom,
+                          emblem_box_w, emblem_box_h, preserveAspectRatio=True)
+
+        # Vertical center of the logo/emblem row.
+        # Both images share image_box_bottom as their bottom (after vertical
+        # centering within their boxes). The row's top is driven by the taller image.
+        row_bottom = image_box_bottom
+        row_top = image_box_bottom + max(logo_render_h, emblem_render_h)
+        row_center = (row_bottom + row_top) / 2
+
+        # Hospital name and address (vertically centered alongside logo/emblem)
         hospital_name = self.template_data.hospital_name or "The Millennium Multispeciality Hospital & Diagnostic Center"
-        name_parts = hospital_name.split(" & ", 1)
+        hospital_address = "9, Ulwe, Navi Mumbai, Maharashtra - 410206"
+
+        # Font metrics for 11pt Helvetica (used by both name and address).
+        # ascent/descent are expressed in 1/1000 of the em square.
+        font_size = 11
+        helvetica_face = pdfmetrics.getFont("Helvetica").face
+        ascender = helvetica_face.ascent / 1000 * font_size      # ~7.898 pt
+        descender_abs = abs(helvetica_face.descent) / 1000 * font_size  # ~2.277 pt
+        line_gap = 14  # baseline-to-baseline gap between name and address
+
+        # Combined text block spans from (name baseline + ascender) down to
+        # (address baseline - descender_abs) = (name_y - line_gap - descender_abs).
+        # Its vertical center = name_y + (ascender - descender_abs - line_gap) / 2.
+        # Align that center with the logo/emblem row center.
+        name_y = row_center - (ascender - descender_abs - line_gap) / 2
+
+        # Center the name independently on the full A4 page width
         self.setFont("Helvetica-Bold", 11)
-        self.drawString(MARGIN_LEFT + 45*mm, PAGE_HEIGHT - MARGIN_TOP - 8*mm, name_parts[0])
-        if len(name_parts) > 1:
-            self.setFont("Helvetica-Bold", 10)
-            self.drawString(MARGIN_LEFT + 45*mm, PAGE_HEIGHT - MARGIN_TOP - 14*mm, f"& {name_parts[1]}")
+        name_width = self.stringWidth(hospital_name, "Helvetica-Bold", 11)
+        self.drawCentredString(PAGE_WIDTH / 2, name_y, hospital_name)
 
-        self.setFont("Helvetica", 7)
-        self.drawString(MARGIN_LEFT + 45*mm, PAGE_HEIGHT - MARGIN_TOP - 20*mm, self.template_data.hospital_address or "")
-        if self.template_data.hospital_phone:
-            self.drawString(MARGIN_LEFT + 45*mm, PAGE_HEIGHT - MARGIN_TOP - 25*mm, f"Mob: {self.template_data.hospital_phone}")
+        # Draw the address directly below the name, also centered independently
+        self.setFont("Helvetica", 11)
+        address_width = self.stringWidth(hospital_address, "Helvetica", 11)
+        address_y = name_y - line_gap
+        self.drawCentredString(PAGE_WIDTH / 2, address_y, hospital_address)
 
-        # Right logo placeholder
-        self.rect(PAGE_WIDTH - MARGIN_RIGHT - 35*mm, PAGE_HEIGHT - MARGIN_TOP - 25*mm, 30*mm, 20*mm)
-        self.setFont("Helvetica", 6)
-        self.drawCentredString(PAGE_WIDTH - MARGIN_RIGHT - 20*mm, PAGE_HEIGHT - MARGIN_TOP - 15*mm, "HOSPITAL\nEMBLEM")
-
-        # Horizontal line
-        self.setLineWidth(1)
-        self.line(MARGIN_LEFT, PAGE_HEIGHT - MARGIN_TOP - 32*mm, PAGE_WIDTH - MARGIN_RIGHT, PAGE_HEIGHT - MARGIN_TOP - 32*mm)
-
-        # Title
+        # 'DISCHARGE SUMMARY' title (page 1 only)
+        # Title sits below the complete logo/name/address/emblem composition with sufficient spacing
         self.setFont("Helvetica-Bold", 16)
-        self.drawCentredString(PAGE_WIDTH / 2, PAGE_HEIGHT - MARGIN_TOP - 38*mm, "DISCHARGE SUMMARY")
-        # Underline
-        title_width = self.stringWidth("DISCHARGE SUMMARY", "Helvetica-Bold", 16)
+        title_text = "DISCHARGE SUMMARY"
+        title_width = self.stringWidth(title_text, "Helvetica-Bold", 16)
+        # Title Y position: below address with visible whitespace
+        # address_y is at name_y - 14; add some spacing
+        title_y = address_y - 14 - 10  # 14pt spacing + 10pt extra
+        title_x = (PAGE_WIDTH - title_width) / 2
+        self.drawString(title_x, title_y, title_text)
+        # Underline the title
         self.line(
-            (PAGE_WIDTH - title_width) / 2, PAGE_HEIGHT - MARGIN_TOP - 40*mm,
-            (PAGE_WIDTH + title_width) / 2, PAGE_HEIGHT - MARGIN_TOP - 40*mm
+            title_x, title_y - 2*mm,
+            title_x + title_width, title_y - 2*mm
         )
 
+        # Horizontal divider line below the complete header
+        # Divider sits below the title with visible whitespace
+        self.setLineWidth(1)
+        divider_y = title_y - 14
+        self.line(MARGIN_LEFT, divider_y, PAGE_WIDTH - MARGIN_RIGHT, divider_y)
+
         self.restoreState()
-
-    def _draw_page2_header(self):
-        """Draw header for page 2 (simplified)."""
-        self.saveState()
-        self.setFont("Helvetica-Bold", 9)
-        self.drawString(MARGIN_LEFT, PAGE_HEIGHT - MARGIN_TOP - 5*mm, self.template_data.hospital_name)
-        self.setLineWidth(0.5)
-        self.line(MARGIN_LEFT, PAGE_HEIGHT - MARGIN_TOP - 7*mm, PAGE_WIDTH - MARGIN_RIGHT, PAGE_HEIGHT - MARGIN_TOP - 7*mm)
-        self.restoreState()
-
-    def _draw_page3_header(self):
-        """Draw header for page 3 (minimal)."""
-        self.saveState()
-        self.setFont("Helvetica", 8)
-        self.drawString(MARGIN_LEFT, PAGE_HEIGHT - MARGIN_TOP - 5*mm, self.template_data.hospital_name)
-        self.setLineWidth(0.3)
-        self.line(MARGIN_LEFT, PAGE_HEIGHT - MARGIN_TOP - 7*mm, PAGE_WIDTH - MARGIN_RIGHT, PAGE_HEIGHT - MARGIN_TOP - 7*mm)
-        self.restoreState()
-
-
 def get_styles():
     """Get paragraph styles for the document."""
     styles = getSampleStyleSheet()
