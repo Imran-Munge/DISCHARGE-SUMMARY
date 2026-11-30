@@ -231,6 +231,24 @@ class GenerationService(GenerationServiceInterface):
         if demo.medical_record_number.status == "conflicting":
             conflicts.append("medical record number")
 
+        age_text = self._format_normalized_value(demo.age)
+        parts.append(f"Age: {age_text}")
+        source_refs.extend(self._source_refs_from_nv(demo.age))
+        evidence_refs.extend(self._evidence_refs_from_nv(demo.age))
+        if demo.age.status == "unknown":
+            missing.append("age")
+        if demo.age.status == "conflicting":
+            conflicts.append("age")
+
+        ipd_text = self._format_normalized_value(demo.ipd_number)
+        parts.append(f"IPD Number: {ipd_text}")
+        source_refs.extend(self._source_refs_from_nv(demo.ipd_number))
+        evidence_refs.extend(self._evidence_refs_from_nv(demo.ipd_number))
+        if demo.ipd_number.status == "unknown":
+            missing.append("ipd number")
+        if demo.ipd_number.status == "conflicting":
+            conflicts.append("ipd number")
+
         return DraftSection(
             text=" | ".join(parts),
             source_references=sorted(set(source_refs)),
@@ -457,15 +475,19 @@ class GenerationService(GenerationServiceInterface):
         else:
             for med in data.medications:
                 name_text = self._format_normalized_value(med.name)
+                strength_text = self._format_normalized_value(med.strength)
                 dosage_text = self._format_normalized_value(med.dosage)
                 route_text = self._format_normalized_value(med.route)
                 freq_text = self._format_normalized_value(med.frequency)
                 parts.append(
-                    f"Medication: {name_text} | Dosage: {dosage_text} | "
-                    f"Route: {route_text} | Frequency: {freq_text}"
+                    f"Medication: {name_text} | Strength: {strength_text} | "
+                    f"Dosage: {dosage_text} | Route: {route_text} | "
+                    f"Frequency: {freq_text}"
                 )
                 source_refs.extend(self._source_refs_from_nv(med.name))
                 evidence_refs.extend(self._evidence_refs_from_nv(med.name))
+                source_refs.extend(self._source_refs_from_nv(med.strength))
+                evidence_refs.extend(self._evidence_refs_from_nv(med.strength))
                 source_refs.extend(self._source_refs_from_nv(med.dosage))
                 evidence_refs.extend(self._evidence_refs_from_nv(med.dosage))
                 source_refs.extend(self._source_refs_from_nv(med.route))
