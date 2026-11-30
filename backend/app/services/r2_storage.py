@@ -43,6 +43,7 @@ _R2_ENDPOINT_SUFFIX = ".r2.cloudflarestorage.com"
 UPLOAD_PREFIX = "discharge-uploads"
 PATIENT_PHOTO_PREFIX = "patient-photos"
 PDF_PREFIX = "generated-pdfs"
+WORD_PREFIX = "generated-words"
 HOSPITAL_LOGO_PREFIX = "hospital-logos"
 
 
@@ -544,6 +545,55 @@ class R2Storage:
             )
         except (BotoCoreError, ClientError) as exc:
             raise StorageUnavailable("Could not prepare PDF download") from exc
+
+    # =========================================================================
+    # Word Storage (GeneratedWord)
+    # =========================================================================
+
+    def store_word(
+        self,
+        tenant_id: UUID,
+        encounter_id: UUID,
+        word_bytes: bytes,
+        draft_version_id: UUID | None = None,
+    ) -> str:
+        """Store a generated Word document.
+
+        Returns the R2 object key for database storage.
+        """
+        version_suffix = f"/versions/{draft_version_id}" if draft_version_id else ""
+        object_key = f"{WORD_PREFIX}/{tenant_id}/{encounter_id}{version_suffix}"
+        try:
+            self.client.put_object(
+                Bucket=self.bucket,
+                Key=object_key,
+                Body=word_bytes,
+                ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        except (BotoCoreError, ClientError) as exc:
+            raise StorageUnavailable("Could not store generated Word document") from exc
+        return object_key
+
+    def create_word_download_url(self, object_key: str, tenant_id: UUID, expires_in: int = 60) -> str:
+        """Generate a presigned download URL for a generated Word document.
+
+        Validates tenant ownership before generating URL.
+        Uses 60s expiry for security consistency.
+        """
+        _verify_tenant_in_key(tenant_id, object_key, WORD_PREFIX)
+        try:
+            return self.client.generate_presigned_url(
+                "get_object",
+                Params={
+                    "Bucket": self.bucket,
+                    "Key": object_key,
+                    "ResponseContentDisposition": "attachment",
+                    "ResponseContentType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                },
+                ExpiresIn=expires_in,
+            )
+        except (BotoCoreError, ClientError) as exc:
+            raise StorageUnavailable("Could not prepare Word download") from exc
 
     # =========================================================================
     # Hospital Logo Storage
