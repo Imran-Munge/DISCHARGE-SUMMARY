@@ -1628,10 +1628,10 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
 }
 .workspace-sidebar .workspace-brand {
   color: #fff;
-  padding: 0 9px 28px;
+  padding: 0 9px 24px;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 .workspace-sidebar .workspace-brand .workspace-logo {
   width: 32px;
@@ -1642,11 +1642,11 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
 }
 .workspace-sidebar .workspace-brand .workspace-brand-name {
   color: #fff;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 700;
-  letter-spacing: -0.5px;
+  letter-spacing: -0.3px;
   white-space: nowrap;
-  max-width: 200px;
+  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1656,39 +1656,65 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
   width: 100%;
   flex-direction: column;
   align-items: stretch;
-  gap: 5px;
+  gap: 4px;
   border: 0;
   padding: 0;
 }
 .workspace-sidebar .workspace-nav-link {
   justify-content: flex-start;
   width: 100%;
-  min-height: 44px;
-  padding: 0 13px;
-  border-radius: 8px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 6px;
   color: #cbd8cf;
-  font-size: 14px;
+  font-size: 13px;
+  font-weight: 550;
+  transition: color .15s ease, background-color .15s ease;
+  position: relative;
 }
-.workspace-sidebar .workspace-nav-link:hover {
+.workspace-sidebar .workspace-nav-link::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: transparent;
+  transition: background-color .15s ease;
+}
+.workspace-sidebar .workspace-nav-link:hover,
+.workspace-sidebar .workspace-nav-link:focus-visible {
   color: #fff;
   background: rgba(255, 255, 255, 0.08);
+}
+.workspace-sidebar .workspace-nav-link:hover::before,
+.workspace-sidebar .workspace-nav-link:focus-visible::before {
+  background: #fff;
 }
 .workspace-sidebar .workspace-nav-link.active {
   color: #fff;
   background: #2c6648;
   box-shadow: none;
 }
+.workspace-sidebar .workspace-nav-link.active::before {
+  background: #fff;
+}
 .workspace-sidebar .workspace-signout {
   width: 100%;
   margin-top: auto;
-  min-height: 42px;
+  min-height: 40px;
+  border-radius: 6px;
   border-color: rgba(255, 255, 255, 0.13);
   background: rgba(255, 255, 255, 0.05);
   color: #dce5df;
-  box-shadow: none;
+  font-size: 13px;
+  font-weight: 550;
+  transition: background-color .15s ease, color .15s ease;
 }
-.workspace-sidebar .workspace-signout:hover {
+.workspace-sidebar .workspace-signout:hover,
+.workspace-sidebar .workspace-signout:focus-visible {
   background: rgba(255, 255, 255, 0.1);
+  color: #fff;
 }
 
 /* Shared sidebar — mobile (top bar) */
@@ -2631,13 +2657,42 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
 
 .create-summary-workspace-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 320px);
   align-items: start;
   gap: 20px;
 }
 
 .create-summary-workspace-grid > .summary-panel {
   min-width: 0;
+}
+
+@media (max-width: 1200px) {
+  .create-summary-workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .summary-panel {
+    min-width: 0;
+  }
+}
+@media (max-width: 950px) {
+  .create-summary-workspace-grid {
+    gap: 14px;
+  }
+}
+@media (max-width: 700px) {
+  .create-summary-workspace-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .summary-panel {
+    min-width: 0;
+  }
+  .create-summary-details {
+    width: 100%;
+    min-width: 0;
+  }
 }
 .create-summary-header {
   margin-bottom: 16px;
@@ -2879,6 +2934,25 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
     font-size: 10px;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .doctor-approval-section {
+    gap: 14px;
+  }
+
+  .doctor-approval-intro {
+    font-size: 13px;
+  }
+
+  .doctor-approval-actions {
+    gap: 10px;
+    padding-top: 14px;
+    margin-top: 14px;
+  }
+
+  .doctor-approval-actions .secondary-button {
+    font-size: 11px;
+    min-height: 40px;
   }
   .summary-panel-header,
   .summary-panel-body {
@@ -5356,6 +5430,117 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
   padding: 0;
 }
 
+/* Phase 4: Doctor Approval section */
+.doctor-approval-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  max-width: 100%;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.doctor-approval-eyebrow {
+  font-size: 14px;
+  font-weight: 700;
+  color: #1c3828;
+  letter-spacing: -0.02em;
+  display: block;
+  margin-bottom: 8px;
+}
+
+.doctor-approval-intro {
+  margin: 0 0 12px;
+  color: #596458;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.summary-generation-completed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 20px;
+  border: 1px solid #edf2ec;
+  border-radius: 10px;
+  background: #fafcfb;
+  margin-bottom: 24px;
+}
+
+.summary-generation-completed > div {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.summary-generation-completed strong {
+  display: block;
+  font-size: 16px;
+  font-weight: 700;
+  color: #1c3828;
+  margin: 0;
+}
+
+.summary-generation-completed p {
+  margin: 0;
+  font-size: 14px;
+  color: #596458;
+  line-height: 1.5;
+}
+
+.summary-generation-actions {
+  margin-top: 16px;
+  width: 100%;
+}
+
+.doctor-approval-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 0 0;
+  border-top: 1px solid #edf2ec;
+  margin-top: 16px;
+}
+
+.doctor-approval-actions > p {
+  margin: 0 0 12px 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: #1c3828;
+}
+
+.decision-buttons {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.approve-button {
+  width: auto;
+  flex: 0 0 auto;
+}
+
+.decision-buttons .secondary-button {
+  width: auto;
+  flex: 0 0 auto;
+}
+
+@media (max-width: 640px) {
+  .decision-buttons {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .approve-button,
+  .decision-buttons .secondary-button {
+    width: 100%;
+  }
+}
+
 .inline-draft-info {
   display: flex;
   flex-direction: column;
@@ -5478,48 +5663,22 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
    PDF DOWNLOAD PAGE — REDESIGNED
    ========================================================================== */
 
-/* Page shell */
+/* Page shell — matches app background */
 .dl-page {
-  background: #f1f5f9;
   min-height: 100vh;
   position: relative;
 }
 
-/* Decorative medical crosses */
-.dl-bg-cross {
-  position: absolute;
-  opacity: 0.3;
-  pointer-events: none;
-}
+/* Decorative medical crosses removed — page integrates with app visual language */
 
-.dl-cross-1 {
-  top: 40px;
-  right: 40px;
-  width: 120px;
-  height: 120px;
-  background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
-  background-size: 24px 24px;
-  mask-image: radial-gradient(#000, transparent 75%);
-}
-
-.dl-cross-2 {
-  bottom: 60px;
-  left: 60px;
-  width: 160px;
-  height: 160px;
-  background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
-  background-size: 32px 32px;
-  mask-image: radial-gradient(#000, transparent 75%);
-}
-
-/* Main card */
+/* Main content card — integrated into app content area */
 .dl-card {
   background: #ffffff;
-  border-radius: 24px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.08);
-  max-width: 760px;
-  margin: 40px auto;
-  padding: 40px;
+  border: 1px solid #e2e8f0;
+  border-radius: 16px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.04);
+  padding: 32px;
+  width: 100%;
 }
 
 /* ── Header ── */
@@ -5545,7 +5704,7 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
 }
 
 .dl-workspace-name {
-  font-size: 20px;
+  font-size: 16px;
   font-weight: 650;
   color: #0f172a;
   letter-spacing: -0.02em;
@@ -5674,17 +5833,17 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
 /* Main heading */
 .dl-heading {
   margin: 0 0 10px;
-  font-size: clamp(28px, 3vw, 36px);
+  font-size: clamp(24px, 2.5vw, 30px);
   font-weight: 600;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.02em;
   color: #0f172a;
-  line-height: 1.15;
+  line-height: 1.2;
 }
 
 /* Main subtitle */
 .dl-subtitle {
   margin: 0 0 32px;
-  font-size: 16px;
+  font-size: 15px;
   color: #64748b;
   line-height: 1.5;
 }
@@ -5787,6 +5946,13 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
   margin-top: 3px;
 }
 
+.dl-btn-note {
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0.7;
+  margin-top: 6px;
+}
+
 .dl-arrow {
   font-size: 14px;
 }
@@ -5848,7 +6014,7 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
 /* ── Responsive ── */
 @media (max-width: 760px) {
   .dl-card {
-    margin: 24px 20px;
+    width: 100%;
     padding: 32px 24px;
   }
 
@@ -5894,7 +6060,7 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
 
 @media (max-width: 480px) {
   .dl-card {
-    margin: 16px 16px;
+    width: 100%;
     padding: 28px 20px;
   }
 
@@ -5950,5 +6116,101 @@ input:focus, select:focus, textarea:focus { border-color: #78a181 !important; bo
 }
 
 /* ==========================================================================
-   END PDF DOWNLOAD PAGE
+   AI PIPELINE TIMELINE ANIMATION
+   Each pipeline stage fades in sequentially, one after another, to reflect
+   actual backend processing order without artificial delays. Transitions
+   respect prefers-reduced-motion.
+   ========================================================================== */
+.summary-pipeline-timeline {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+/* Each pipeline stage fades in sequentially based on its position in the pipeline.
+   The animation delay is set by :nth-child() rules below, creating a staggered effect
+   that reflects the actual backend processing order without artificial delays.
+   Transitions respect prefers-reduced-motion. */
+.summary-pipeline-timeline > li.step-item {
+  opacity: 0;
+  transform: translateY(.25rem);
+  margin-bottom: .5rem;
+  animation: stageFadeIn var(--animation-duration, .4s) var(--animation-delay, 0) ease-out forwards;
+  transition: opacity .2s ease, transform .2s ease;
+}
+
+/* Staggered delay pattern for pipeline stages (up to 12 stages) */
+.summary-pipeline-timeline > li.step-item:nth-child(1) { --animation-delay: 0s; }
+.summary-pipeline-timeline > li.step-item:nth-child(2) { --animation-delay: .08s; }
+.summary-pipeline-timeline > li.step-item:nth-child(3) { --animation-delay: .16s; }
+.summary-pipeline-timeline > li.step-item:nth-child(4) { --animation-delay: .24s; }
+.summary-pipeline-timeline > li.step-item:nth-child(5) { --animation-delay: .32s; }
+.summary-pipeline-timeline > li.step-item:nth-child(6) { --animation-delay: .40s; }
+.summary-pipeline-timeline > li.step-item:nth-child(7) { --animation-delay: .48s; }
+.summary-pipeline-timeline > li.step-item:nth-child(8) { --animation-delay: .56s; }
+.summary-pipeline-timeline > li.step-item:nth-child(9) { --animation-delay: .64s; }
+.summary-pipeline-timeline > li.step-item:nth-child(10) { --animation-delay: .72s; }
+.summary-pipeline-timeline > li.step-item:nth-child(11) { --animation-delay: .80s; }
+.summary-pipeline-timeline > li.step-item:nth-child(12) { --animation-delay: .88s; }
+
+/* State-specific animations for completed stages */
+.summary-pipeline-timeline > li.step-item.completed .step-status {
+  animation: checkMarkReveal .4s ease-out .3s forwards;
+}
+
+.summary-pipeline-timeline > li.step-item.processing .step-status {
+  animation: pulse 2s ease-in-out infinite;
+}
+
+.summary-pipeline-timeline > li.step-item.failed .step-status {
+  animation: shake .4s ease-in-out;
+}
+
+.summary-pipeline-timeline > li.step-item.skipped .step-status {
+  opacity: .5;
+  text-decoration: line-through;
+}
+
+@keyframes stageFadeIn {
+  from { opacity: 0; transform: translateY(.25rem); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes checkMarkReveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.1); }
+}
+
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-.5rem); }
+  40% { transform: translateX(.5rem); }
+  60% { transform: translateX(-.5rem); }
+  80% { transform: translateX(.5rem); }
+}
+
+/* Reduce motion support */
+@media (prefers-reduced-motion: reduce) {
+  .summary-pipeline-timeline > li.step-item {
+    animation: none;
+    opacity: 1;
+    transform: translateY(0);
+  }
+  .summary-pipeline-timeline > li.step-item .step-number,
+  .summary-pipeline-timeline > li.step-item .step-name,
+  .summary-pipeline-timeline > li.step-item .step-status {
+    animation: none;
+  }
+  .summary-pipeline-timeline > li.step-item.processing .step-status {
+    animation: none;
+  }
+}
+
+/* ==========================================================================
+   END AI PIPELINE TIMELINE ANIMATION
    ========================================================================== */
