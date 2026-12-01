@@ -7,6 +7,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { Icon } from "../../lib/Icon";
 import { BrandLogo } from "../../lib/BrandLogo";
+import { WorkspaceHeader } from "../../lib/WorkspaceHeader";
 import { ToastProvider, useToast } from "../../lib/Toast";
 import { authApi } from "../../lib/auth-api";
 
@@ -253,6 +254,9 @@ function PdfDownloadPageInner() {
             <span className="dl-btn-sub">
               Get the summary as a PDF file
             </span>
+            <span className="dl-btn-note">
+              Recommended for sharing, printing, and maintaining the approved document layout.
+            </span>
           </div>
           <span className="dl-arrow">→</span>
         </button>
@@ -273,6 +277,9 @@ function PdfDownloadPageInner() {
             <span className="dl-btn-sub">
               Get the summary as an editable Word file
             </span>
+            <span className="dl-btn-note">
+              Editable format. Some formatting may differ from the PDF.
+            </span>
           </div>
           <span className="dl-arrow">→</span>
         </button>
@@ -288,86 +295,116 @@ function PdfDownloadPageInner() {
     </div>
   );
 
+  const steps = ["Patient & Encounter", "Documents", "Summary Generation", "Doctor Approval", "Download PDF"];
+
   return (
-    <main className="dl-page">
-      <div className="dl-bg-cross dl-cross-1" aria-hidden="true" />
-      <div className="dl-bg-cross dl-cross-2" aria-hidden="true" />
+    <main className="patient-workspace create-summary-page pdf-download-page">
+      <WorkspaceHeader active="create" />
+      <section className="patient-workspace-content">
+        <div className="create-summary-redesign">
+          {/* Phase 5 workflow progress indicator */}
+          <nav className="workflow-stepper" aria-label="Discharge summary workflow" role="tablist">
+            {steps.map((label, index) => {
+              const stepNum = index + 1;
+              const isComplete = stepNum < 5;
+              const isCurrent = stepNum === 5;
+              const showConnector = index < steps.length - 1;
+              return (
+                <>
+                  <div
+                    key={label}
+                    className={`workflow-step ${isComplete ? "complete" : isCurrent ? "current" : ""}`}
+                    role="tab"
+                    aria-selected={isCurrent}
+                    aria-current={isCurrent ? "step" : undefined}
+                  >
+                    <span className="workflow-step-indicator">
+                      {isComplete ? <Icon name="check" size={14} /> : stepNum}
+                    </span>
+                    <span className="workflow-step-label">{label}</span>
+                  </div>
+                  {showConnector && (
+                    <div className={`workflow-connector ${isComplete ? "connected" : ""}`} />
+                  )}
+                </>
+              );
+            })}
+          </nav>
 
-      <div className="dl-card">
-        {/* Header */}
-        <header className="dl-header">
-          <div className="dl-brand">
-            <BrandLogo className="dl-brand-logo" tagline="CLINICAL WORKSPACE" />
-          </div>
-          <div className="dl-header-right">
-            <span className="dl-workspace-name">{workspaceName || "Workspace"}</span>
-            <span className={`dl-status-badge ${statusClass}`}>
-              <Icon name="shield-check" size={13} />
-              {statusLabel}
-            </span>
-          </div>
-        </header>
-
-        {/* Patient Details */}
-        {(patient || encounterNumber || encounter?.admission_date) && (
-          <section className="dl-patient">
-            <div className="dl-patient-title">
-              <Icon name="user-round" size={16} />
-              <span>Patient Details</span>
+          {/* Page header */}
+          <header className="dl-header">
+            <div className="dl-brand">
+              <BrandLogo className="dl-brand-logo" tagline="CLINICAL WORKSPACE" />
             </div>
-            <dl className="dl-patient-grid">
-              {patient && (
-                <>
-                  <dt>Patient Name</dt>
-                  <dd>{patient.name}</dd>
-                </>
-              )}
-              {encounterNumber && (
-                <>
-                  <dt>Encounter ID</dt>
-                  <dd>{encounterNumber}</dd>
-                </>
-              )}
-              {encounter?.admission_date && (
-                <>
-                  <dt>Admission Date</dt>
-                  <dd>{formatDate(encounter.admission_date)}</dd>
-                </>
-              )}
-            </dl>
+            <div className="dl-header-right">
+              <span className="dl-workspace-name">{workspaceName || "Workspace"}</span>
+              <span className={`dl-status-badge ${statusClass}`}>
+                <Icon name="shield-check" size={13} />
+                {statusLabel}
+              </span>
+            </div>
+          </header>
+
+          {/* Patient Details */}
+          {(patient || encounterNumber || encounter?.admission_date) && (
+            <section className="dl-patient">
+              <div className="dl-patient-title">
+                <Icon name="user-round" size={16} />
+                <span>Patient Details</span>
+              </div>
+              <dl className="dl-patient-grid">
+                {patient && (
+                  <>
+                    <dt>Patient Name</dt>
+                    <dd>{patient.name}</dd>
+                  </>
+                )}
+                {encounterNumber && (
+                  <>
+                    <dt>Encounter ID</dt>
+                    <dd>{encounterNumber}</dd>
+                  </>
+                )}
+                {encounter?.admission_date && (
+                  <>
+                    <dt>Admission Date</dt>
+                    <dd>{formatDate(encounter.admission_date)}</dd>
+                  </>
+                )}
+              </dl>
+            </section>
+          )}
+
+          {/* Download section */}
+          <section className="dl-download">
+            {downloadUrl ? (
+              <>
+                <div className="dl-checkmark-wrapper">
+                  <div className="dl-checkmark-circle">
+                    <Icon name="check" size={28} />
+                  </div>
+                </div>
+                <h1 className="dl-heading">Your Discharge Summary is Ready</h1>
+                <p className="dl-subtitle">Choose your preferred format to download.</p>
+                {downloadButtons}
+                <div className="dl-divider" />
+                <button
+                  className="dl-back-btn"
+                  type="button"
+                  onClick={() => router.push("/drafts")}
+                >
+                  <Icon name="chevron-left" size={15} />
+                  Back to Dashboard
+                </button>
+              </>
+            ) : (
+              <>
+                {downloadButtons}
+              </>
+            )}
           </section>
-        )}
-
-        {/* Download section */}
-        <section className="dl-download">
-          <div className="dl-checkmark-wrapper">
-            <div className="dl-checkmark-circle">
-              <Icon name="check" size={28} />
-            </div>
-            <div className="dl-sparkles">
-              <span className="dl-sparkle dl-sparkle-1">✦</span>
-              <span className="dl-sparkle dl-sparkle-2">✦</span>
-              <span className="dl-sparkle dl-sparkle-3">✦</span>
-            </div>
-          </div>
-
-          <h1 className="dl-heading">Your Discharge Summary is Ready</h1>
-          <p className="dl-subtitle">Choose your preferred format to download.</p>
-
-          {downloadButtons}
-
-          <div className="dl-divider" />
-
-          <button
-            className="dl-back-btn"
-            type="button"
-            onClick={() => router.push("/drafts")}
-          >
-            <Icon name="chevron-left" size={15} />
-            Back to Dashboard
-          </button>
-        </section>
-      </div>
+        </div>
+      </section>
     </main>
   );
 }
