@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, Field
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select, text
+from sqlalchemy import and_, not_, select, text
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.authz import (
@@ -161,6 +161,39 @@ def list_drafts(
     db: Session = Depends(get_tenant_db),
 ):
     tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    latest_finalized_version_id = (
+        select(DraftVersion.id)
+        .where(
+            DraftVersion.tenant_id == tenant_id,
+            DraftVersion.encounter_id == Encounter.id,
+            DraftVersion.status == "finalized",
+            DraftVersion.finalized_by_user_id.is_not(None),
+            DraftVersion.finalized_at.is_not(None),
+        )
+        .order_by(DraftVersion.version_number.desc())
+        .limit(1)
+        .correlate(Encounter)
+        .scalar_subquery()
+    )
+    completed_finalized_pdf = select(GeneratedPDF.id).where(
+        GeneratedPDF.tenant_id == tenant_id,
+        GeneratedPDF.encounter_id == Encounter.id,
+        GeneratedPDF.draft_version_id == latest_finalized_version_id,
+        GeneratedPDF.status == "completed",
+    ).exists()
+    successful_finalization = select(AuditEvent.id).where(
+        AuditEvent.tenant_id == tenant_id,
+        AuditEvent.resource_id == Encounter.id,
+        AuditEvent.action == "encounter.summary.finalized",
+        AuditEvent.outcome == "success",
+    ).exists()
+    # Finalization happens before PDF generation. Keep that transition in
+    # Drafts until both persisted workflow records confirm completion.
+    lifecycle_complete = and_(
+        DischargeSummary.status == "finalized",
+        completed_finalized_pdf,
+        successful_finalization,
+    )
     rows = db.execute(
         select(Encounter, Patient)
         .join(
@@ -172,7 +205,7 @@ def list_drafts(
         .options(joinedload(Encounter.summary))
         .where(
             Encounter.tenant_id == tenant_id,
-            DischargeSummary.status.in_(("draft", "in_review")),
+            not_(lifecycle_complete),
         )
         .order_by(Encounter.updated_at.desc())
     ).all()
