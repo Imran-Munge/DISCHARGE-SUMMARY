@@ -724,6 +724,22 @@ def generate_discharge_summary_docx(
     add_section_title("ADVICE ON FOLLOW UP", space_before=6, space_after=2)
     add_body_text(_section_text(sections, "advice_on_follow_up") or "—")
 
+    # Warning Signs and Return Precautions
+    warning_text = _section_text(sections, "advice_on_follow_up") or ""
+    if "Return precautions:" in warning_text:
+        add_section_title("WARNING SIGNS AND RETURN PRECAUTIONS", space_before=6, space_after=2)
+        add_body_text(warning_text)
+    else:
+        # Also check if return precautions are embedded in the text without the prefix
+        import re
+        precaution_match = re.search(r"Return precautions[.:]\s*(.+)", warning_text, re.IGNORECASE)
+        if precaution_match:
+            add_section_title("WARNING SIGNS AND RETURN PRECAUTIONS", space_before=6, space_after=2)
+            add_body_text(precaution_match.group(1).strip())
+        else:
+            add_section_title("WARNING SIGNS AND RETURN PRECAUTIONS", space_before=6, space_after=2)
+            add_body_text("—")
+
     # Investigation Advised On F/U
     add_section_title("INVESTIGATION ADVISED ON F/U", space_before=6, space_after=2)
     add_body_text(_section_text(sections, "investigation_advised_on_fu") or "—")

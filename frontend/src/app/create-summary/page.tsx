@@ -1622,18 +1622,23 @@ return (
                   </div>
                   {generationCompleted && encounter && (aiResponse?.draft || draftDetails) ? (
                     <>
-                      <InlineReviewSection
-                        aiResponse={aiResponse}
-                        draftDetails={draftDetails}
-                        canFinalize={canFinalize}
-                        onEditSection={editSection}
-                        onGeneratePdf={finalizeAndGeneratePdf}
-                        busy={busy}
-                      />
-                      <div className="create-actions">
-                        <button className="secondary-button" type="button" onClick={() => setStep(2)} disabled={busy}>
-                          Back
-                        </button>
+                      {/* AI generation completed - draft persisted, show completion state and transition button */}
+                      <div className="summary-generation-completed">
+                        <Icon name="shield-check" size={20} />
+                        <div>
+                          <strong>AI draft generated</strong>
+                          <p>The discharge summary draft has been generated and persisted. Click below to review.</p>
+                        </div>
+                        <div className="summary-generation-actions">
+                          <button
+                            className="primary-button"
+                            type="button"
+                            onClick={() => setStep(4)}
+                            disabled={busy}
+                          >
+                            Review Generated Summary
+                          </button>
+                        </div>
                       </div>
                     </>
                   ) : (
@@ -1693,6 +1698,131 @@ return (
           </div>
         )}
       </section>
+      {step === 4 && encounter && (
+        <div>
+          <header className="summary-panel-header">
+            <div className="summary-panel-title">
+              <p className="summary-panel-eyebrow eyebrow">STEP 4 · DOCTOR APPROVAL</p>
+              <h2>Review and approve discharge summary</h2>
+            </div>
+          </header>
+          <div className="summary-panel-body">
+            {/* Show generated draft if available */}
+            {aiResponse?.draft ? (
+              <div className="doctor-approval-section">
+                <span className="doctor-approval-eyebrow">Generated Draft Summary</span>
+                <p className="doctor-approval-intro">
+                  The AI-generated draft is ready for your review. Please verify all clinical facts,
+                  medications, and instructions against the source record.
+                </p>
+                <ValidationFindingsPanel
+                  issues={aiResponse.validation_issues}
+                  title="Clinical attention flags:"
+                  subtitle="These findings do not prevent review. Edit the draft to resolve them where supported by the source record."
+                />
+                <div className="summary-panel">
+                  <header className="summary-panel-title">
+                    <p className="summary-panel-eyebrow eyebrow">DRAFT SECTIONS</p>
+                    <h2>Review and Edit</h2>
+                  </header>
+                  <div className="summary-panel-body">
+                    {Object.entries(aiResponse.draft.sections).map(([sectionKey, section]) => (
+                      <article key={sectionKey} className="draft-section-card">
+                        <div className="draft-section-header">
+                          <h3 className="draft-section-title">{formatSectionTitle(sectionKey)}</h3>
+                          <div className="draft-section-actions">
+                            <button className="secondary-button" type="button" onClick={() => setEditSectionKey(sectionKey)} disabled={busy}>
+                              Edit
+                            </button>
+                          </div>
+                        </div>
+                        <div className="draft-section-body">
+                          <StructuredSectionContent sectionKey={sectionKey} text={section.text} />
+                        </div>
+                        {section.missing_information.length > 0 && (
+                          <div className="draft-section-missing">
+                            <strong>Missing:</strong> {section.missing_information.join(", ")}
+                          </div>
+                        )}
+                        {section.conflicts.length > 0 && (
+                          <div className="draft-section-conflicts">
+                            <strong>Conflicts:</strong> {section.conflicts.join(", ")}
+                          </div>
+                        )}
+                        <SourceReferencesDisclosure sourceReferences={section.source_references} />
+                      </article>
+                    ))}
+                  </div>
+                </div>
+                <div className="create-actions">
+                  {draftDetails && (
+                    <div className="doctor-approval-actions">
+                      <p>Doctor Decision</p>
+                      <div className="decision-buttons">
+                        <button
+                          className="primary-button approve-button"
+                          type="button"
+                          onClick={() => void finalizeAndGeneratePdf()}
+                          disabled={busy}
+                        >
+                          <Icon name="check" size={16} /> {busy ? "Finalizing & Generating PDF…" : "Finalize and Generate PDF"}
+                        </button>
+                        <button
+                          className="secondary-button"
+                          type="button"
+                          onClick={() => {
+                            if (window.confirm("Reject this summary and return it to draft status for edits?")) {
+                              setDraftDetails((current) => (current ? { ...current, summary_status: "draft" } : current));
+                            }
+                          }}
+                          disabled={busy}
+                        >
+                          <Icon name="x" size={16} /> Reject Summary
+                        </button>
+                        <button
+                          className="secondary-button"
+                          type="button"
+                          onClick={() => {
+                            if (window.confirm("Request changes for this summary and return it to draft status for edits?")) {
+                              setDraftDetails((current) => (current ? { ...current, summary_status: "draft" } : current));
+                            }
+                          }}
+                          disabled={busy}
+                        >
+                          <Icon name="refresh-ccw" size={16} /> Request Changes
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {!draftDetails || draftDetails.summary_status !== "draft" && draftDetails.summary_status !== "approved" && draftDetails.summary_status !== "finalized" && (
+                    <button
+                      className="primary-button"
+                      type="button"
+                      onClick={() => void finalizeAndGeneratePdf()}
+                      disabled={busy}
+                    >
+                      {busy ? "Processing…" : "Finalize and Generate PDF"}
+                      <Icon name="check" size={16} />
+                    </button>
+                  )}
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    onClick={() => setStep(3)}
+                    disabled={busy}
+                  >
+                    Back to Summary Generation
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="intake-feedback">
+                No generated draft available. The AI processing may still be running or the draft could not be persisted.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
       {encounter && (
         <aside className="create-summary-details" aria-label="Patient and workflow details">
           <section className="summary-details-card">

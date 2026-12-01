@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+from datetime import datetime, timezone
 
 from app.services.ai.extraction_contracts import (
     DocumentExtractionResult,
@@ -1090,15 +1091,21 @@ def extract_advice_on_follow_up(text: str) -> ExtractedField:
         text,
     )
     if section:
-        value = re.split(
+        split_result = re.split(
             r"\breturn precautions\b",
             section.group("instruction"),
             maxsplit=1,
             flags=re.IGNORECASE,
-        )[0].strip()
-        if value:
-            field.value = value
-            field.status = "confirmed"
+        )
+        instruction_text = split_result[0].strip()
+        return_precautions_text = split_result[1].strip() if len(split_result) > 1 else ""
+        if return_precautions_text:
+            field.value = f"{instruction_text}. Return precautions: {return_precautions_text}"
+        elif instruction_text:
+            field.value = instruction_text
+        else:
+            field.value = ""
+        field.status = "confirmed"
     return field
 
 
@@ -1412,7 +1419,7 @@ def map_extraction_result(result: DocumentExtractionResult) -> DischargeSummaryE
 
     extraction = DischargeSummaryExtraction(
         source_document_pages=result.page_count,
-        extraction_timestamp=__import__("datetime").datetime.utcnow(),
+        extraction_timestamp=datetime.now(timezone.utc),
         extraction_model="pyMuPDF_Tesseract",
         page1=page1_data,
         page2=page2_data,
