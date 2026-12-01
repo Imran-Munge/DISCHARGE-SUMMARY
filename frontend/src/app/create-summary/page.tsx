@@ -713,12 +713,13 @@ function CreateSummaryPageInner() {
         setPdfStatus("ready");
         setPdfUrl(pdfResult.download_url);
         showSuccessToast("PDF generated successfully.");
-        void router.push("/pdf-download/" + encodeURIComponent(encounter.id));
+        router.push(`/pdf-download/${encounter.id}`);
+        // PDF Download navigation happens after explicit approval in step 4
       } else if (pdfResult.status === "failed") {
         setPdfStatus("failed");
         showErrorToast(pdfResult.failure_reason || "PDF generation failed.");
       } else {
-        setPdfStatus("idle");
+        setPdfStatus("generating");
         showSuccessToast("PDF generation started.");
       }
     } catch (error) {
@@ -797,6 +798,8 @@ useEffect(() => {
     }
   }
   void loadInitialData();
+
+
   return () => { cancelled = true; };
 }, []);
 
@@ -1697,8 +1700,7 @@ return (
             </div>
           </div>
         )}
-      </section>
-      {step === 4 && encounter && (
+        {step === 4 && encounter && (
         <div>
           <header className="summary-panel-header">
             <div className="summary-panel-title">
@@ -1754,66 +1756,66 @@ return (
                     ))}
                   </div>
                 </div>
-                <div className="create-actions">
-                  {draftDetails && (
-                    <div className="doctor-approval-actions">
-                      <p>Doctor Decision</p>
-                      <div className="decision-buttons">
-                        <button
-                          className="primary-button approve-button"
-                          type="button"
-                          onClick={() => void finalizeAndGeneratePdf()}
-                          disabled={busy}
-                        >
-                          <Icon name="check" size={16} /> {busy ? "Finalizing & Generating PDF…" : "Finalize and Generate PDF"}
-                        </button>
+                  <div className="create-actions">
+                    {draftDetails && (
+                      <div className="doctor-approval-actions">
+                        <p>Doctor Decision</p>
+                        <div className="decision-buttons">
+                          <button
+                            className="primary-button approve-button"
+                            type="button"
+                            onClick={() => void finalizeAndGeneratePdf()}
+                            disabled={busy}
+                          >
+                            <Icon name="check" size={16} /> {busy ? "Finalizing & Generating PDF…" : "Finalize and Generate PDF"}
+                          </button>
+                          <button
+                            className="secondary-button"
+                            type="button"
+                            onClick={() => {
+                              if (window.confirm("Reject this summary and return it to draft status for edits?")) {
+                                setDraftDetails((current) => (current ? { ...current, summary_status: "draft" } : current));
+                              }
+                            }}
+                            disabled={busy}
+                          >
+                            <Icon name="x" size={16} /> Reject Summary
+                          </button>
+                          <button
+                            className="secondary-button"
+                            type="button"
+                            onClick={() => {
+                              if (window.confirm("Request changes for this summary and return it to draft status for edits?")) {
+                                setDraftDetails((current) => (current ? { ...current, summary_status: "draft" } : current));
+                              }
+                            }}
+                            disabled={busy}
+                          >
+                            <Icon name="refresh-ccw" size={16} /> Request Changes
+                          </button>
+                        </div>
                         <button
                           className="secondary-button"
                           type="button"
-                          onClick={() => {
-                            if (window.confirm("Reject this summary and return it to draft status for edits?")) {
-                              setDraftDetails((current) => (current ? { ...current, summary_status: "draft" } : current));
-                            }
-                          }}
+                          onClick={() => setStep(3)}
                           disabled={busy}
                         >
-                          <Icon name="x" size={16} /> Reject Summary
-                        </button>
-                        <button
-                          className="secondary-button"
-                          type="button"
-                          onClick={() => {
-                            if (window.confirm("Request changes for this summary and return it to draft status for edits?")) {
-                              setDraftDetails((current) => (current ? { ...current, summary_status: "draft" } : current));
-                            }
-                          }}
-                          disabled={busy}
-                        >
-                          <Icon name="refresh-ccw" size={16} /> Request Changes
+                          Back to Summary Generation
                         </button>
                       </div>
-                    </div>
-                  )}
-                  {!draftDetails || draftDetails.summary_status !== "draft" && draftDetails.summary_status !== "approved" && draftDetails.summary_status !== "finalized" && (
-                    <button
-                      className="primary-button"
-                      type="button"
-                      onClick={() => void finalizeAndGeneratePdf()}
-                      disabled={busy}
-                    >
-                      {busy ? "Processing…" : "Finalize and Generate PDF"}
-                      <Icon name="check" size={16} />
-                    </button>
-                  )}
-                  <button
-                    className="secondary-button"
-                    type="button"
-                    onClick={() => setStep(3)}
-                    disabled={busy}
-                  >
-                    Back to Summary Generation
-                  </button>
-                </div>
+                    )}
+                    {!draftDetails || draftDetails.summary_status !== "draft" && draftDetails.summary_status !== "approved" && draftDetails.summary_status !== "finalized" && (
+                      <button
+                        className="primary-button"
+                        type="button"
+                        onClick={() => void finalizeAndGeneratePdf()}
+                        disabled={busy}
+                      >
+                        {busy ? "Processing…" : "Finalize and Generate PDF"}
+                        <Icon name="check" size={16} />
+                      </button>
+                    )}
+                  </div>
               </div>
             ) : (
               <div className="intake-feedback">
@@ -1823,6 +1825,7 @@ return (
           </div>
         </div>
       )}
+      </section>
       {encounter && (
         <aside className="create-summary-details" aria-label="Patient and workflow details">
           <section className="summary-details-card">
