@@ -29,6 +29,10 @@ type Encounter = {
   updated_at: string;
 };
 
+function canDeleteDraft(encounter: Encounter) {
+  return encounter.summary?.status === "draft" || encounter.summary?.status === "in_review";
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
@@ -92,6 +96,7 @@ function DraftsPageInner() {
   const [confirmDraftId, setConfirmDraftId] = useState<string | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
   const [confirmAllText, setConfirmAllText] = useState("");
+  const deletableDrafts = drafts.filter(canDeleteDraft);
 
   const showSuccessToast = useCallback((message: string) => addToast(message, "success"), [addToast]);
   const showErrorToast = useCallback((message: string) => addToast(message, "error"), [addToast]);
@@ -162,7 +167,7 @@ function DraftsPageInner() {
     setClearingAll(true);
     try {
       const result = await requestJson<{ deleted_count: number }>("/v1/encounters/drafts", { method: "DELETE" });
-      setDrafts([]);
+      setDrafts((current) => current.filter((draft) => !canDeleteDraft(draft)));
       if (result.deleted_count > 0) {
         showSuccessToast(`Deleted ${result.deleted_count} draft${result.deleted_count === 1 ? "" : "s"} successfully`);
       } else {
@@ -228,14 +233,12 @@ function DraftsPageInner() {
           <div>
             <h1>Saved Drafts<span>.</span></h1>
             <p className="patient-workspace-lead">
-              {drafts.length === 0
+          {drafts.length === 0
                 ? "No saved drafts yet."
-                : drafts.length === 1
-                ? "1 draft saved — continue or clear it."
-                : `${drafts.length} drafts saved — continue or clear them.`}
+                : `${drafts.length} ${drafts.length === 1 ? "summary" : "summaries"} awaiting completion or PDF availability.`}
             </p>
           </div>
-          {drafts.length > 0 && (
+          {deletableDrafts.length > 0 && (
             <button
               className="secondary-button drafts-clear-all"
               type="button"
@@ -284,7 +287,7 @@ function DraftsPageInner() {
                     <td>{formatDraftTimestamp(draft.updated_at).time}</td>
                     <td>
                       <div className="draft-actions">
-                        <button
+                        {canDeleteDraft(draft) && <button
                           className="secondary-button draft-action-clear"
                           type="button"
                           onClick={() => openConfirmDelete(draft.id)}
@@ -292,7 +295,7 @@ function DraftsPageInner() {
                           aria-label={`Delete draft ${draft.encounter_number} for ${draft.patient.name}`}
                         >
                           <Icon name="trash-2" size={14} /> Clear
-                        </button>
+                        </button>}
                         <button
                           className="secondary-button draft-action-continue"
                           type="button"
@@ -345,9 +348,9 @@ function DraftsPageInner() {
                 <Icon name="x" size={18} />
               </button>
               <p className="eyebrow">CLEAR ALL DRAFTS</p>
-              <h2 id="confirm-all-title">Delete all {drafts.length} draft{drafts.length === 1 ? "" : "s"}?</h2>
+              <h2 id="confirm-all-title">Delete {deletableDrafts.length} draft{deletableDrafts.length === 1 ? "" : "s"}?</h2>
               <p id="confirm-all-description">
-                This will permanently delete <strong>all {drafts.length} saved draft{drafts.length === 1 ? "" : "s"}</strong> and their associated documents for this hospital workspace.
+                This permanently deletes the saved draft records that are eligible for removal and their associated documents. Approved and finalized summaries remain here until finalization and PDF generation are both complete.
               </p>
               <p className="confirm-warning">
                 <Icon name="info" size={16} /> This action cannot be undone. Finalized summaries and approved encounters are not affected.
