@@ -75,6 +75,7 @@ class TestWordDownloadRegression(unittest.TestCase):
             encounter_number=f"ENC-{uuid4().hex[:8]}",
             admission_date=datetime(2026, 1, 1, 9, 30, tzinfo=timezone.utc),
             discharge_date=datetime(2026, 1, 8, 11, 45, tzinfo=timezone.utc),
+            discharge_condition="Stale encounter condition",
             created_by_user_id=user.id,
         )
         db.add(encounter)
@@ -106,6 +107,9 @@ class TestWordDownloadRegression(unittest.TestCase):
                     "procedures_and_treatment": {"text": "Procedure: Synthetic procedure (Date: 01 Jan 2026)"},
                     "discharge_medications": {"text": "Medication: Test medicine | Dosage: 1 unit | Route: oral | Frequency: daily"},
                     "follow_up_instructions": {"text": "Follow-up: Clinic review (Due: 08 Jan 2026)"},
+                    "advice_on_follow_up": {"text": "Stale legacy follow-up advice"},
+                    "chief_complaints": {"text": "Persisted synthetic chief complaint"},
+                    "condition_at_discharge": {"text": "Doctor-edited discharge condition"},
                 },
                 "global_warnings": [], "missing_information": [], "conflicts": [],
             },
@@ -153,7 +157,7 @@ class TestWordDownloadRegression(unittest.TestCase):
                  patch("app.api.encounters.generate_discharge_summary_docx", side_effect=lambda db_session, encounter, draft_version: b"PK\x03\x04 synthetic docx"), \
                  patch("app.api.encounters.store_word", return_value=f"generated-words/{tenant.id}/{encounter_id}/versions/{draft.id}"), \
                  patch("app.api.encounters.create_word_download_url", return_value="https://r2.invalid/signed-word"):
-                result = download_word(encounter_id, identity, db)
+                result = download_word(encounter_id, identity, db, draft_version_id=draft.id)
 
             self.assertIsInstance(result.download_url, str)
             self.assertEqual(result.download_url, "https://r2.invalid/signed-word")
@@ -161,25 +165,25 @@ class TestWordDownloadRegression(unittest.TestCase):
     def test_download_word_requires_approved_summary(self):
         """download_word fails if summary is not approved or finalized."""
         with Session(self.engine) as db:
-            tenant, user, _patient, encounter, summary, _draft, _review, encounter_id = self._create_workspace(db, "draft")
+            tenant, user, _patient, encounter, summary, draft, _review, encounter_id = self._create_workspace(db, "draft")
             summary.status = "draft"
             db.commit()
             identity = self._make_identity(user, tenant.id)
 
             with self.assertRaises(HTTPException) as ctx:
-                download_word(encounter_id, identity, db)
+                download_word(encounter_id, identity, db, draft_version_id=draft.id)
             self.assertEqual(ctx.exception.status_code, 409)
 
     def test_download_word_tenant_isolation(self):
         """User from other tenant cannot download Word document."""
         with Session(self.engine) as db:
-            tenant_a, user_a, _patient_a, encounter_a, _summary_a, _draft_a, _review_a, encounter_a_id = self._create_workspace(db, "Hospital A")
+            tenant_a, user_a, _patient_a, encounter_a, _summary_a, draft_a, _review_a, encounter_a_id = self._create_workspace(db, "Hospital A")
             tenant_b, user_b, _patient_b, encounter_b, _summary_b, _draft_b, _review_b, encounter_b_id = self._create_workspace(db, "Hospital B")
 
             identity_b = self._make_identity(user_b, tenant_b.id)
 
             with self.assertRaises(HTTPException) as ctx:
-                download_word(encounter_a_id, identity_b, db)
+                download_word(encounter_a_id, identity_b, db, draft_version_id=draft_a.id)
             self.assertEqual(ctx.exception.status_code, 404)
 
     def test_store_word_is_importable(self):
@@ -210,6 +214,20 @@ class TestWordDownloadRegression(unittest.TestCase):
             document_xml = zf.read("word/document.xml").decode("utf-8")
             self.assertIn("DISCHARGE SUMMARY", document_xml)
             self.assertIn("Test Patient", document_xml)
+            for section_text in (
+                "Persisted synthetic chief complaint",
+                "Synthetic history documented",
+                "Synthetic exam finding",
+                "Doctor-edited discharge condition",
+                "Verified synthetic diagnosis",
+                "Test panel: within range",
+                "Synthetic procedure",
+                "Test medicine",
+                "Clinic review",
+            ):
+                self.assertIn(section_text, document_xml)
+            self.assertNotIn("Stale encounter condition", document_xml)
+            self.assertNotIn("Stale legacy follow-up advice", document_xml)
 
 
 if __name__ == "__main__":
