@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.authz import AuthenticatedUser, get_authenticated_user, get_tenant_db_for_path, require_trusted_origin
 from app.core.config import settings
+from app.core.performance import measure_operation
 from app.models import Encounter, UploadObject, UploadScanJob
 from app.schemas.auth import EncounterUploadResponse, UploadCreateRequest, UploadCreateResponse, UploadResponse
 from app.services.audit import record_event
@@ -23,6 +24,7 @@ router = APIRouter(prefix="/v1/tenants/{tenant_id}/uploads", tags=["uploads"])
 
 
 @router.post("", response_model=UploadCreateResponse, status_code=status.HTTP_201_CREATED)
+@measure_operation("upload.initiation")
 def create_upload(
     tenant_id: UUID,
     payload: UploadCreateRequest,
@@ -77,6 +79,7 @@ def create_upload(
 
 
 @router.put("/{upload_id}/content", response_model=UploadResponse)
+@measure_operation("upload.content_transfer_validation_storage")
 async def upload_content(
     tenant_id: UUID,
     upload_id: UUID,
@@ -100,7 +103,7 @@ async def upload_content(
             raise HTTPException(status_code=413, detail="Upload exceeds the configured size limit")
     try:
         asset_id = store_upload(tenant_id, upload.id, upload.content_type, upload.expected_bytes,
-                                upload.checksum_sha256, bytes(body))
+                                upload.checksum_sha256, body)
     except InvalidUpload as exc:
         upload.status = "rejected"
         record_event(db, action="upload.validation_failed", resource_type="upload", outcome="failure",
@@ -169,6 +172,7 @@ def _commit_upload_change(db: Session) -> None:
 
 
 @router.post("/{upload_id}/complete", response_model=UploadResponse)
+@measure_operation("upload.completion_validation")
 def complete_upload(
     tenant_id: UUID,
     upload_id: UUID,
