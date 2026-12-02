@@ -22,6 +22,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.lib.utils import ImageReader
 
 from app.services.ai.extraction_schema import PDFTemplateData
+from app.core.performance import measure_operation
 
 
 # Page dimensions (A4: 595.28 x 841.89 points)
@@ -235,6 +236,7 @@ def get_styles():
     return styles
 
 
+@measure_operation("document_generation.pdf_render")
 def create_pdf_template(data: PDFTemplateData) -> bytes:
     """Generate the exact 3-page discharge summary PDF.
 
@@ -257,31 +259,31 @@ def create_pdf_template(data: PDFTemplateData) -> bytes:
         author="The Millennium Multispeciality Hospital",
     )
 
-    # Build story
+    # Build story using one request-local style sheet for all pages and tables.
     story = []
+    styles = get_styles()
 
     # Page 1 content
-    story.extend(build_page1_content(data))
+    story.extend(build_page1_content(data, styles=styles))
     story.append(PageBreak())
 
     # Page 2 content
-    story.extend(build_page2_content(data))
+    story.extend(build_page2_content(data, styles=styles))
     story.append(PageBreak())
 
     # Page 3 content
-    story.extend(build_page3_content(data))
+    story.extend(build_page3_content(data, styles=styles))
 
     def canvas_factory(*args, **kwargs):
         return HeaderFooterCanvas(*args, template_data=data, **kwargs)
 
     doc.build(story, canvasmaker=canvas_factory)
-    buffer.seek(0)
-    return buffer.read()
+    return buffer.getvalue()
 
 
-def build_page1_content(data: PDFTemplateData) -> list:
+def build_page1_content(data: PDFTemplateData, styles=None) -> list:
     """Build page 1 story content."""
-    styles = get_styles()
+    styles = styles or get_styles()
     story = []
 
     # Spacer to push content below header (header takes ~45mm)
@@ -293,8 +295,10 @@ def build_page1_content(data: PDFTemplateData) -> list:
          Paragraph("IPD No.:", styles['FieldLabel']), Paragraph(data.ipd_number or "—", styles['FieldValue'])],
         [Paragraph("Name of Patient:", styles['FieldLabel']), Paragraph(data.patient_name or "—", styles['FieldValue']),
          Paragraph("Age:", styles['FieldLabel']), Paragraph(data.age or "—", styles['FieldValue'])],
-        [Paragraph("Address:", styles['FieldLabel']), Paragraph(data.address or "—", styles['FieldValue']),
+        [Paragraph("Date of Birth:", styles['FieldLabel']), Paragraph(data.date_of_birth or "—", styles['FieldValue']),
          Paragraph("Gender:", styles['FieldLabel']), Paragraph(data.gender or "—", styles['FieldValue'])],
+        [Paragraph("Address:", styles['FieldLabel']), Paragraph(data.address or "—", styles['FieldValue']),
+         Paragraph("", styles['FieldLabel']), Paragraph("", styles['FieldValue'])],
         [Paragraph("Treating Consultant:", styles['FieldLabel']), Paragraph(data.treating_consultant or "—", styles['FieldValue']),
          Paragraph("Ref. By:", styles['FieldLabel']), Paragraph(data.referring_doctor or "—", styles['FieldValue'])],
         [Paragraph("TPA:", styles['FieldLabel']), Paragraph(data.tpa or "—", styles['FieldValue']),
@@ -316,6 +320,18 @@ def build_page1_content(data: PDFTemplateData) -> list:
     ]))
     story.append(patient_table)
     story.append(Spacer(1, 2*mm))
+
+    if data.patient_and_encounter_details_note:
+        story.append(Paragraph("PATIENT AND ENCOUNTER DETAILS", styles['SectionTitle']))
+        story.append(Spacer(1, 0.5*mm))
+        story.append(Paragraph(data.patient_and_encounter_details_note, styles['BodyText2']))
+        story.append(Spacer(1, 2*mm))
+
+    if data.admission_details_note:
+        story.append(Paragraph("ADMISSION DETAILS", styles['SectionTitle']))
+        story.append(Spacer(1, 0.5*mm))
+        story.append(Paragraph(data.admission_details_note, styles['BodyText2']))
+        story.append(Spacer(1, 2*mm))
 
     # Clinical sections - more compact
     sections = [
@@ -344,7 +360,7 @@ def build_page1_content(data: PDFTemplateData) -> list:
 
     # Treatment Given table
     treatment_given_rows = data.treatment_given if isinstance(data.treatment_given, list) else []
-    med_table_data = build_medication_table_data(treatment_given_rows, include_header=True)
+    med_table_data = build_medication_table_data(treatment_given_rows, include_header=True, styles=styles)
     med_table = Table(med_table_data, colWidths=MED_COL_WIDTHS, repeatRows=1)
     med_table.setStyle(get_medication_table_style())
     story.append(med_table)
@@ -357,9 +373,9 @@ def build_page1_content(data: PDFTemplateData) -> list:
     return story
 
 
-def build_page2_content(data: PDFTemplateData) -> list:
+def build_page2_content(data: PDFTemplateData, styles=None) -> list:
     """Build page 2 story content."""
-    styles = get_styles()
+    styles = styles or get_styles()
     story = []
 
     # Spacer for header (page 2 header takes ~12mm)
@@ -372,7 +388,7 @@ def build_page2_content(data: PDFTemplateData) -> list:
     story.append(Spacer(1, 1*mm))
 
     treatment_advised_rows = data.treatment_advised if isinstance(data.treatment_advised, list) else []
-    med_table_data = build_medication_table_data(treatment_advised_rows, include_header=True)
+    med_table_data = build_medication_table_data(treatment_advised_rows, include_header=True, styles=styles)
     med_table = Table(med_table_data, colWidths=MED_COL_WIDTHS, repeatRows=1)
     med_table.setStyle(get_medication_table_style())
     story.append(med_table)
@@ -428,9 +444,9 @@ def build_page2_content(data: PDFTemplateData) -> list:
     return story
 
 
-def build_page3_content(data: PDFTemplateData) -> list:
+def build_page3_content(data: PDFTemplateData, styles=None) -> list:
     """Build page 3 story content (mostly blank with authorization areas)."""
-    styles = get_styles()
+    styles = styles or get_styles()
     story = []
 
     # Spacer for header (page 3 header takes ~12mm)
@@ -541,13 +557,14 @@ def build_page3_content(data: PDFTemplateData) -> list:
     return story
 
 
-def build_medication_table_data(rows: list[dict], include_header: bool = True) -> list:
+def build_medication_table_data(rows: list[dict], include_header: bool = True, styles=None) -> list:
     """Build medication table data for ReportLab Table."""
+    styles = styles or get_styles()
     data = []
 
     if include_header:
         headers = ["S.No", "MEDICINE", "ROUTE", "M-Qty", "A-Qty", "E-Qty", "N-Qty", "AF/BF", "DURATION", "INSTRUCTIONS"]
-        header_row = [Paragraph(h, get_styles()['TableHeader']) for h in headers]
+        header_row = [Paragraph(h, styles['TableHeader']) for h in headers]
         data.append(header_row)
 
     for i, row in enumerate(rows, 1):
@@ -555,23 +572,23 @@ def build_medication_table_data(rows: list[dict], include_header: bool = True) -
             continue
         serial = str(row.get('serial_number', i))
         med_row = [
-            Paragraph(serial, get_styles()['TableCellCenter']),
-            Paragraph(row.get('medicine', ''), get_styles()['TableCell']),
-            Paragraph(row.get('route', ''), get_styles()['TableCellCenter']),
-            Paragraph(row.get('m_qty', ''), get_styles()['TableCellCenter']),
-            Paragraph(row.get('a_qty', ''), get_styles()['TableCellCenter']),
-            Paragraph(row.get('e_qty', ''), get_styles()['TableCellCenter']),
-            Paragraph(row.get('n_qty', ''), get_styles()['TableCellCenter']),
-            Paragraph(row.get('af_bf', ''), get_styles()['TableCellCenter']),
-            Paragraph(row.get('duration', ''), get_styles()['TableCellCenter']),
-            Paragraph(row.get('instructions', ''), get_styles()['TableCell']),
+            Paragraph(serial, styles['TableCellCenter']),
+            Paragraph(row.get('medicine', ''), styles['TableCell']),
+            Paragraph(row.get('route', ''), styles['TableCellCenter']),
+            Paragraph(row.get('m_qty', ''), styles['TableCellCenter']),
+            Paragraph(row.get('a_qty', ''), styles['TableCellCenter']),
+            Paragraph(row.get('e_qty', ''), styles['TableCellCenter']),
+            Paragraph(row.get('n_qty', ''), styles['TableCellCenter']),
+            Paragraph(row.get('af_bf', ''), styles['TableCellCenter']),
+            Paragraph(row.get('duration', ''), styles['TableCellCenter']),
+            Paragraph(row.get('instructions', ''), styles['TableCell']),
         ]
         data.append(med_row)
 
     # Add empty rows if needed for visual consistency (minimum 6 rows on page 1)
     if include_header and len(data) < 7:  # 1 header + 6 data rows
         for _ in range(7 - len(data)):
-            empty_row = [Paragraph("", get_styles()['TableCell']) for _ in range(10)]
+            empty_row = [Paragraph("", styles['TableCell']) for _ in range(10)]
             data.append(empty_row)
 
     return data
