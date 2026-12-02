@@ -156,7 +156,7 @@ def _validate_file_signature(content_type: str, body: bytes) -> None:
 # =========================================================================
 
 def store_upload(tenant_id: UUID, upload_id: UUID, content_type: str,
-                 expected_size: int, expected_checksum: str, body: bytes) -> str:
+                 expected_size: int, expected_checksum: str, body: bytes | bytearray) -> str:
     """Store an upload using the R2 backend.
 
     Returns the storage key/asset_id for database storage.
