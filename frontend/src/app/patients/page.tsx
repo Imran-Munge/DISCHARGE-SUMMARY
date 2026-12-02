@@ -23,6 +23,35 @@ type PatientFilter = "all" | "active" | "summaries" | "drafts";
 const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
 const PHOTO_MAX_BYTES = 5 * 1024 * 1024;
 
+function patientInitials(name: string) {
+  return name.split(/\s+/).filter(Boolean).map(part => part[0]).slice(0, 2).join("").toUpperCase();
+}
+
+function PatientPhoto({ patient, alt, loading = "lazy" }: {
+  patient: Patient;
+  alt: string;
+  loading?: "eager" | "lazy";
+}) {
+  const [unavailablePhotoUrl, setUnavailablePhotoUrl] = useState<string | null>(null);
+  const photoUrl = patient.photo_url;
+
+  if (!photoUrl || unavailablePhotoUrl === photoUrl) {
+    return <>{patientInitials(patient.name)}</>;
+  }
+
+  return (
+    <img
+      key={photoUrl}
+      src={API + photoUrl}
+      alt={alt}
+      crossOrigin="use-credentials"
+      loading={loading}
+      decoding="async"
+      onError={() => setUnavailablePhotoUrl(photoUrl)}
+    />
+  );
+}
+
 export default function PatientsPage() {
   const [patients, setPatients] = useState<Patient[]>([]);
   const [archivedPatients, setArchivedPatients] = useState<Patient[]>([]);
@@ -266,11 +295,6 @@ export default function PatientsPage() {
           </>}
         </div>
         <div className="patient-directory-record-actions">
-          <button type="button" className="secondary-button" onClick={() => {
-            setFilter("all");
-            if (!showArchived) void loadArchivedPatients().then(() => setShowArchived(true)).catch(error => setNotice(error.message));
-            else setShowArchived(false);
-          }}>{showArchived ? "Active Patients" : "Archived Patients"}</button>
           {!showArchived && <button className="primary-button patient-add-button" onClick={() => setAdding(true)}><Icon name="plus" size={17}/> Add Patient</button>}
         </div>
       </div>
@@ -278,7 +302,7 @@ export default function PatientsPage() {
       {notice && <p className="management-notice" role="status">{notice}</p>}
       {patientsLoading ? <div className="patient-loading-grid" role="status" aria-label="Loading patients">{[0, 1, 2].map(item => <div className="patient-loading-card" key={item}><span/><i/><i/></div>)}</div> : visiblePatients.length ? <div className="patient-card-grid">{visiblePatients.map(patient => <article className="patient-record-card" key={patient.id}>
         <div className="patient-card-top">
-          <span className="patient-card-mark">{patient.photo_url ? <img src={API + patient.photo_url} alt={patient.name + " patient photo"} loading="lazy" decoding="async"/> : patient.name.split(" ").map(x => x[0]).slice(0, 2).join("").toUpperCase()}</span>
+          <span className="patient-card-mark"><PatientPhoto patient={patient} alt={patient.name + " patient photo"}/></span>
           <span className="patient-card-code">{patient.patient_code}</span>
           <div className="patient-card-menu-wrap">
             <button type="button" className="patient-card-menu-button" aria-label={"Actions for " + patient.name} aria-expanded={openActions === patient.id} onClick={() => setOpenActions(openActions === patient.id ? null : patient.id)}><Icon name="more-horizontal" size={19}/></button>
@@ -339,9 +363,9 @@ export default function PatientsPage() {
           <button type="button" className="drawer-close" aria-label="Close dialog" disabled={photoBusy} onClick={closePatientPhoto}><Icon name="x" size={18}/></button>
         </div>
         {notice && <p className="management-notice patient-photo-error" role="alert">{notice}</p>}
-        <div className="patient-existing-photo-preview">{editingPhotoPreview ? <img src={editingPhotoPreview} alt="Selected patient photo preview"/> : editingPatient.photo_url ? <img src={API + editingPatient.photo_url} alt={editingPatient.name + " current photo"} decoding="async"/> : editingPatient.name.split(/\s+/).map(x => x[0]).slice(0, 2).join("").toUpperCase()}</div>
+        <div className="patient-existing-photo-preview">{editingPhotoPreview ? <img src={editingPhotoPreview} alt="Selected patient photo preview"/> : <PatientPhoto patient={editingPatient} alt={editingPatient.name + " current photo"} loading="eager"/>}</div>
         <div className="patient-photo-modal-actions"><label className="secondary-button patient-photo-select">{editingPhoto ? "Choose another photo" : editingPatient.photo_url ? "Choose replacement photo" : "Choose photo"}<input type="file" accept="image/jpeg,image/png,image/webp" onChange={selectExistingPhoto}/></label><small>JPEG, PNG, or WebP · up to 5 MB</small></div>
-        <div className="modal-footer"><button type="button" className="secondary-button" disabled={photoBusy} onClick={closePatientPhoto}>Cancel</button>{editingPatient.photo_url && <button type="button" className="text-button" disabled={photoBusy} onClick={() => void removePatientPhoto(editingPatient, true)}>{photoBusy ? "Saving…" : "Remove photo"}</button>}<button type="button" className="primary-button" disabled={!editingPhoto || photoBusy} onClick={saveExistingPhoto}>{photoBusy ? "Saving…" : editingPatient.photo_url ? "Save photo" : "Add photo"}</button></div>
+        <div className="modal-footer"><button type="button" className="secondary-button" disabled={photoBusy} onClick={closePatientPhoto}>Cancel</button><button type="button" className="primary-button" disabled={!editingPhoto || photoBusy} onClick={saveExistingPhoto}>{photoBusy ? "Saving…" : editingPatient.photo_url ? "Save photo" : "Add photo"}</button></div>
       </section>
     </div>}
   </main>;
