@@ -82,7 +82,7 @@ class AdminManagedAccountTests(unittest.TestCase):
             self.assertNotIn(raw_password, repr(result))
 
 
-    def test_existing_pending_account_and_its_records_move_into_shared_hospital(self):
+    def test_existing_pending_account_with_clinical_records_cannot_be_reassigned(self):
         with Session(self.engine) as db:
             owner = User(email="owner@example.invalid", status="active")
             old_tenant = Tenant(name="Old Personal Workspace", status="active")
@@ -125,26 +125,27 @@ class AdminManagedAccountTests(unittest.TestCase):
                 "headers": [(b"x-request-id", b"test-request")],
                 "client": ("testclient", 50000), "server": ("testserver", 80),
             })
-            result = assign_user(
-                staff.id,
-                AdminUserAssignRequest(tenant_id=target_tenant.id, role="doctor"),
-                request,
-                None,
-                identity,
-                db,
-            )
+            with self.assertRaises(HTTPException) as caught:
+                assign_user(
+                    staff.id,
+                    AdminUserAssignRequest(tenant_id=target_tenant.id, role="doctor"),
+                    request,
+                    None,
+                    identity,
+                    db,
+                )
 
             db.refresh(staff)
             db.refresh(old_membership)
             db.refresh(patient)
-            new_membership = db.query(TenantMembership).filter_by(user_id=staff.id, tenant_id=target_tenant.id).one()
-            self.assertEqual(result.tenant_id, target_tenant.id)
-            self.assertEqual(staff.status, "active")
-            self.assertTrue(staff.email_verified)
-            self.assertIsNone(staff.email_verification_hash)
-            self.assertEqual(old_membership.status, "suspended")
-            self.assertEqual(new_membership.status, "active")
-            self.assertEqual(patient.tenant_id, target_tenant.id)
+            self.assertEqual(caught.exception.status_code, 409)
+            self.assertEqual(staff.status, "invited")
+            self.assertFalse(staff.email_verified)
+            self.assertEqual(old_membership.status, "invited")
+            self.assertEqual(patient.tenant_id, old_tenant.id)
+            self.assertIsNone(db.query(TenantMembership).filter_by(
+                user_id=staff.id, tenant_id=target_tenant.id
+            ).one_or_none())
 
 
 if __name__ == "__main__":
