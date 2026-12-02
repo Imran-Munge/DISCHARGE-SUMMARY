@@ -71,6 +71,7 @@ class EncounterUpdate(BaseModel):
 
 class EncounterResponse(BaseModel):
     id: UUID
+    draft_version_id: UUID | None = None
     tenant_id: UUID
     patient: PatientSummary
     encounter_number: str
@@ -95,8 +96,10 @@ class EncounterResponse(BaseModel):
 
 
 class DraftSectionEditRequest(BaseModel):
-    """Request to update a single draft section's text."""
+    """Request to update a section on the exact reviewed draft revision."""
     model_config = {"extra": "forbid"}
+    draft_version_id: UUID
+    expected_content_revision: int = Field(..., ge=1)
     text: str = Field(..., min_length=1, max_length=100000)
 
 
@@ -111,11 +114,18 @@ class DraftSectionEditResponse(BaseModel):
     conflicts: list[str] = Field(default_factory=list)
 
 
+class DraftSectionUpdateResponse(DraftSectionEditResponse):
+    encounter_id: UUID
+    draft_version_id: UUID
+    content_revision: int
+
+
 class DoctorReviewDecisionRequest(BaseModel):
     """Request to record a doctor's review decision for a draft summary."""
 
     model_config = {"extra": "forbid"}
     decision: Literal["approved", "rejected", "requested_changes"]
+    expected_content_revision: int | None = Field(default=None, ge=1)
     comments: str | None = None
     acknowledge_unresolved_findings: bool = False
 
@@ -130,6 +140,8 @@ class FinalizeRequest(BaseModel):
     """
 
     model_config = {"extra": "forbid"}
+    draft_version_id: UUID
+    expected_content_revision: int = Field(..., ge=1)
     acknowledge_unresolved_findings: bool = False
     comments: str | None = None
 
@@ -142,6 +154,7 @@ class DraftDetailsResponse(BaseModel):
     execution_id: UUID | None = None
     summary_status: Literal["draft", "in_review", "approved", "finalized"]
     version_number: int
+    content_revision: int
     sections: dict[str, DraftSectionEditResponse] = Field(default_factory=dict)
     validation_issues: list[dict] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
@@ -159,6 +172,7 @@ class PDFGenerationResponse(BaseModel):
     """Response after requesting PDF generation."""
     model_config = {"extra": "forbid"}
     encounter_id: UUID
+    draft_version_id: UUID
     status: Literal["pending", "completed", "failed"]
     generation_date: datetime | None = None
     download_url: str | None = None
@@ -168,5 +182,7 @@ class PDFGenerationResponse(BaseModel):
 class PDFDownloadResponse(BaseModel):
     """Secure download URL for an approved PDF."""
     model_config = {"extra": "forbid"}
+    encounter_id: UUID
+    draft_version_id: UUID
     download_url: str
     expires_in_seconds: int = 300
