@@ -7,6 +7,7 @@ from typing import Any
 from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps
 
 from app.core.config import settings
+from app.core.performance import measure_operation
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,7 @@ class PreprocessingMetadata:
         }
 
 
+@measure_operation("document_processing.image_preprocessing")
 def preprocess_image(
     image: Image.Image,
     *,
