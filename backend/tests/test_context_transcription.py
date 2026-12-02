@@ -11,6 +11,7 @@ from app.services.ai.context import build_encounter_context
 from app.services.ai.contracts import EncounterContext, SourceArtifact
 from app.services.ai.mock_transcription_provider import MockTranscriptionProvider
 from app.services.ai.transcription_service import TranscriptionService
+from app.core.config import settings
 from app.services.storage import StorageUnavailable
 
 TENANT_ID = uuid4()
@@ -140,9 +141,10 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
         )
         db = _make_db_session(_make_encounter(), _make_summary(), [audio_upload])
 
-        context = build_encounter_context(
-            db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
-        )
+        with patch.object(settings, "MALWARE_SCANNING_ENABLED", False):
+            context = build_encounter_context(
+                db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
+            )
 
         self.assertEqual(len(context.transcripts), 0)
         # Audio artifact still present
@@ -260,10 +262,11 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
         provider = MockTranscriptionProvider()
         service = TranscriptionService(provider=provider)
 
-        context = build_encounter_context(
-            db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
-            transcription_service=service,
-        )
+        with patch.object(settings, "MALWARE_SCANNING_ENABLED", False):
+            context = build_encounter_context(
+                db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
+                transcription_service=service,
+            )
 
         self.assertEqual(len(context.artifacts), 1)
         self.assertEqual(context.artifacts[0].status, "quarantined")
@@ -395,9 +398,10 @@ class TestContextTranscriptionIntegration(unittest.TestCase):
             [clean_upload, quarantined_upload, rejected_upload],
         )
 
-        context = build_encounter_context(
-            db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
-        )
+        with patch.object(settings, "MALWARE_SCANNING_ENABLED", False):
+            context = build_encounter_context(
+                db, tenant_id=TENANT_ID, encounter_id=ENCOUNTER_ID,
+            )
 
         self.assertEqual(len(context.artifacts), 2)
         self.assertEqual(context.artifacts[0].upload_id, self.upload_id_1)
