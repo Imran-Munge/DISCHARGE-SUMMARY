@@ -28,10 +28,19 @@ router = APIRouter(prefix="/v1/patients", tags=["patients"])
 
 
 def _response(patient: Patient) -> PatientResponse:
+    photo_version = (
+        hashlib.sha256(patient.photo_asset_id.encode()).hexdigest()[:16]
+        if patient.photo_asset_id
+        else None
+    )
     return PatientResponse(
         id=patient.id, patient_code=patient.patient_code, name=patient.name,
         phone=patient.phone, email=patient.email, created_at=patient.created_at,
-        photo_url=f"/v1/patients/{patient.id}/photo" if patient.photo_asset_id else None,
+        photo_url=(
+            f"/v1/patients/{patient.id}/photo?v={photo_version}"
+            if photo_version
+            else None
+        ),
         archived_at=patient.archived_at,
     )
 
@@ -216,7 +225,7 @@ async def upload_patient_photo(
     patient.photo_asset_id = asset_id
     db.commit()
     db.refresh(patient)
-    if old_asset_id:
+    if old_asset_id and old_asset_id != asset_id:
         try:
             storage = get_patient_photo_storage()
             storage.delete_private_object_photo(old_asset_id, patient.tenant_id)
