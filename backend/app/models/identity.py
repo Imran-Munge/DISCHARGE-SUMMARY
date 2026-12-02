@@ -210,7 +210,10 @@ class PasswordResetToken(Base):
 class SmsSendCounter(Base):
     __tablename__ = "sms_send_counters"
     __table_args__ = (
-        CheckConstraint("scope IN ('phone', 'ip')", name="ck_sms_send_counters_scope"),
+        CheckConstraint(
+            "scope IN ('phone', 'ip', 'login_username', 'login_ip')",
+            name="ck_sms_send_counters_scope",
+        ),
         Index("ix_sms_send_counters_expires", "window_expires_at"),
     )
 
