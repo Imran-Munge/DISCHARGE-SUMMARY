@@ -88,6 +88,7 @@ class TestPDFGenerationSecurity(unittest.TestCase):
             encounter_number=f"ENC-{uuid4().hex[:8]}",
             admission_date=datetime(2026, 1, 1, 9, 30, tzinfo=timezone.utc),
             discharge_date=datetime(2026, 1, 8, 11, 45, tzinfo=timezone.utc),
+            discharge_condition="Stale encounter condition",
             created_by_user_id=user.id,
         )
         db.add(encounter)
@@ -133,6 +134,9 @@ class TestPDFGenerationSecurity(unittest.TestCase):
                     "procedures_and_treatment": {"text": "Procedure: Synthetic procedure (Date: 01 Jan 2026)"},
                     "discharge_medications": {"text": "Medication: Test medicine | Dosage: 1 unit | Route: oral | Frequency: daily"},
                     "follow_up_instructions": {"text": "Follow-up: Clinic review (Due: 08 Jan 2026)"},
+                    "advice_on_follow_up": {"text": "Stale legacy follow-up advice"},
+                    "chief_complaints": {"text": "Persisted synthetic chief complaint"},
+                    "condition_at_discharge": {"text": "Doctor-edited discharge condition"},
                 },
                 "global_warnings": [], "missing_information": [], "conflicts": [],
             },
@@ -171,7 +175,7 @@ class TestPDFGenerationSecurity(unittest.TestCase):
             identity = self._make_identity(user, tenant.id)
 
             with self.assertRaises(HTTPException) as ctx:
-                generate_pdf(encounter_id, identity, db)
+                generate_pdf(encounter_id, identity, db, draft_version_id=draft.id)
             self.assertEqual(ctx.exception.status_code, 409)
             self.assertIn("approved", str(ctx.exception.detail).lower())
 
@@ -181,7 +185,7 @@ class TestPDFGenerationSecurity(unittest.TestCase):
             draft.status = "draft"
             db.commit()
             with self.assertRaises(HTTPException) as ctx:
-                generate_pdf(encounter_id, self._make_identity(user, tenant.id), db)
+                generate_pdf(encounter_id, self._make_identity(user, tenant.id), db, draft_version_id=draft.id)
             self.assertEqual(ctx.exception.status_code, 409)
 
     def test_generate_pdf_tenant_isolation(self):
@@ -193,7 +197,7 @@ class TestPDFGenerationSecurity(unittest.TestCase):
             identity_b = self._make_identity(user_b, tenant_b.id)
 
             with self.assertRaises(HTTPException) as ctx:
-                generate_pdf(encounter_a_id, identity_b, db)
+                generate_pdf(encounter_a_id, identity_b, db, draft_version_id=draft_a.id)
             self.assertEqual(ctx.exception.status_code, 404)
 
     def test_generate_pdf_creates_generated_pdf_record(self):
@@ -217,7 +221,7 @@ class TestPDFGenerationSecurity(unittest.TestCase):
             with patch("app.models.identity.GeneratedPDF.__init__", patched_init):
                 with patch("app.api.encounters.generate_discharge_summary_pdf", side_effect=mock_generate_pdf):
                     with patch("app.api.encounters.get_pdf_download_url", return_value="https://signed.url"):
-                        response = generate_pdf(encounter_id, identity, db)
+                        response = generate_pdf(encounter_id, identity, db, draft_version_id=draft.id)
 
             self.assertEqual(response.status, "completed")
             pdf = db.query(GeneratedPDF).filter_by(encounter_id=encounter_id).first()
@@ -247,7 +251,7 @@ class TestPDFGenerationSecurity(unittest.TestCase):
             with patch("app.models.identity.GeneratedPDF.__init__", patched_init):
                 with patch("app.api.encounters.generate_discharge_summary_pdf", side_effect=mock_generate_pdf):
                     with patch("app.api.encounters.get_pdf_download_url", return_value="https://signed.url") as mock_url:
-                        response = generate_pdf(encounter_id, identity, db)
+                        response = generate_pdf(encounter_id, identity, db, draft_version_id=draft.id)
 
             self.assertEqual(response.download_url, "https://signed.url")
             mock_url.assert_called_once()
@@ -281,7 +285,7 @@ class TestPDFGenerationSecurity(unittest.TestCase):
                  patch("app.models.identity.GeneratedPDF.__init__", patched_init), \
                  patch("app.api.encounters.generate_discharge_summary_pdf", side_effect=generate_pdf_bytes), \
                  patch("app.services.pdf.get_pdf_storage", return_value=storage):
-                generated = generate_pdf(encounter_id, identity, db)
+                generated = generate_pdf(encounter_id, identity, db, draft_version_id=_draft.id)
                 self.assertEqual(generated.status, "completed", generated.failure_reason)
                 key = f"generated-pdfs/{tenant.id}/{encounter_id}/versions/{_draft.id}"
                 stored = storage.client.put_object.call_args.kwargs
@@ -293,7 +297,7 @@ class TestPDFGenerationSecurity(unittest.TestCase):
                 self.assertEqual(generated.download_url, "https://r2.invalid/signed-pdf")
                 self.assertEqual(storage.client.generate_presigned_url.call_args.kwargs["ExpiresIn"], 60)
 
-                downloaded = download_pdf(encounter_id, identity, db)
+                downloaded = download_pdf(encounter_id, identity, db, draft_version_id=_draft.id)
                 self.assertEqual(downloaded.download_url, "https://r2.invalid/signed-pdf")
 
     def test_active_generation_uses_millennium_template_and_stores_exact_approved_version(self):
@@ -352,14 +356,21 @@ class TestPDFGenerationSecurity(unittest.TestCase):
             self.assertIn("Test Patient", text)
             self.assertIn("ENC-", text)
             self.assertIn("MRN-TEST", text)
-            self.assertIn("01/01/2026", text)
+            self.assertIn("01 Jan 2026", text)
             self.assertIn("11:45", text)
             self.assertIn("Age:\n—", text)
             self.assertIn("Address:\n—", text)
             self.assertIn("Verified synthetic diagnosis", text)
             self.assertIn("Synthetic history documented", text)
+            self.assertIn("Synthetic exam finding", text)
+            self.assertIn("Test panel: within range", text)
+            self.assertIn("Synthetic procedure", text)
             self.assertIn("Test medicine", text)
             self.assertIn("Clinic review", text)
+            self.assertIn("Persisted synthetic chief complaint", text)
+            self.assertIn("Doctor-edited discharge condition", text)
+            self.assertNotIn("Stale encounter condition", text)
+            self.assertNotIn("Stale legacy follow-up advice", text)
             self.assertNotIn("In case of any emergency", text)
             self.assertIn("EMERGENCY CONTACT\n—", text)
             self.assertEqual(response.download_url, "https://r2.invalid/signed-millennium-pdf")
@@ -613,7 +624,7 @@ class TestPDFDownloadSecurity(unittest.TestCase):
             identity = self._make_identity(user, tenant.id)
 
             with self.assertRaises(HTTPException) as ctx:
-                download_pdf(encounter_id, identity, db)
+                download_pdf(encounter_id, identity, db, draft_version_id=pdf.draft_version_id)
             self.assertEqual(ctx.exception.status_code, 409)
 
     def test_download_pdf_tenant_isolation(self):
@@ -625,7 +636,7 @@ class TestPDFDownloadSecurity(unittest.TestCase):
             identity_b = self._make_identity(user_b, tenant_b.id)
 
             with self.assertRaises(HTTPException) as ctx:
-                download_pdf(encounter_a_id, identity_b, db)
+                download_pdf(encounter_a_id, identity_b, db, draft_version_id=pdf_a.draft_version_id)
             self.assertEqual(ctx.exception.status_code, 404)
 
     def test_download_pdf_increments_download_count(self):
@@ -638,7 +649,7 @@ class TestPDFDownloadSecurity(unittest.TestCase):
             identity = self._make_identity(user, tenant.id)
 
             with patch("app.api.encounters.get_pdf_download_url", return_value="https://signed.url"):
-                response = download_pdf(encounter_id, identity, db)
+                response = download_pdf(encounter_id, identity, db, draft_version_id=pdf.draft_version_id)
 
             self.assertEqual(response.download_url, "https://signed.url")
             db.refresh(pdf)
@@ -651,7 +662,7 @@ class TestPDFDownloadSecurity(unittest.TestCase):
             identity = self._make_identity(user, tenant.id)
 
             with patch("app.api.encounters.get_pdf_download_url", return_value="https://signed.url"):
-                download_pdf(encounter_id, identity, db)
+                download_pdf(encounter_id, identity, db, draft_version_id=pdf.draft_version_id)
 
             from app.models import AuditEvent
             audit = db.query(AuditEvent).filter_by(
@@ -819,7 +830,7 @@ class TestExistingPDFReuse(unittest.TestCase):
             )
 
             with patch("app.api.encounters.get_pdf_download_url", return_value="https://signed.url") as mock_url:
-                response = generate_pdf(encounter_id, identity, db)
+                response = generate_pdf(encounter_id, identity, db, draft_version_id=draft.id)
 
             self.assertEqual(response.status, "completed")
             self.assertEqual(response.download_url, "https://signed.url")
