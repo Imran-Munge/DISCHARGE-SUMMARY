@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import re
 from datetime import datetime, timezone
 
+from app.core.performance import measure_operation
 from app.services.ai.extraction_contracts import (
     DocumentExtractionResult,
     NativeTextSpan,
@@ -1223,6 +1224,7 @@ def _attach_medication_evidence(
             _attach_exact_evidence(field, pages)
 
 
+@measure_operation("document_processing.extraction_mapping")
 def map_extraction_result(result: DocumentExtractionResult) -> DischargeSummaryExtraction:
     """Map a DocumentExtractionResult to a DischargeSummaryExtraction schema.
     """
