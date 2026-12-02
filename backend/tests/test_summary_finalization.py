@@ -124,6 +124,14 @@ def make_workspace(db: Session, tenant_name="Hospital", role="doctor"):
     return tenant, user, patient, encounter, summary, draft, identity, encounter_id
 
 
+def finalize_request(draft: DraftVersion, acknowledge: bool = False) -> FinalizeRequest:
+    return FinalizeRequest(
+        draft_version_id=draft.id,
+        expected_content_revision=draft.content_revision,
+        acknowledge_unresolved_findings=acknowledge,
+    )
+
+
 class TestFinalizeAuthorization(unittest.TestCase):
     """Authorization policy for finalization."""
 
@@ -142,10 +150,11 @@ class TestFinalizeAuthorization(unittest.TestCase):
 
     def test_doctor_can_finalize(self):
         with Session(self.engine) as db:
-            (_t, _u, _p, encounter, _s, _d, identity, eid) = make_workspace(db, "Hospital", "doctor")
-            response = finalize_summary(eid, FinalizeRequest(), identity, db)
+            (_t, _u, _p, encounter, _s, draft, identity, eid) = make_workspace(db, "Hospital", "doctor")
+            response = finalize_summary(eid, finalize_request(draft), identity, db)
             self.assertEqual(response.summary.status, "finalized")
-            draft = db.get(DraftVersion, _d.id)
+            self.assertEqual(response.draft_version_id, draft.id)
+            draft = db.get(DraftVersion, draft.id)
             self.assertEqual(draft.status, "finalized")
             self.assertEqual(draft.finalized_by_user_id, _u.id)
             self.assertIsNotNone(draft.finalized_at)
@@ -155,14 +164,14 @@ class TestFinalizeAuthorization(unittest.TestCase):
 
     def test_medical_staff_can_finalize(self):
         with Session(self.engine) as db:
-            (_t, _u, _p, encounter, _s, _d, identity, eid) = make_workspace(db, "Hospital", "medical_staff")
-            response = finalize_summary(eid, FinalizeRequest(), identity, db)
+            (_t, _u, _p, encounter, _s, draft, identity, eid) = make_workspace(db, "Hospital", "medical_staff")
+            response = finalize_summary(eid, finalize_request(draft), identity, db)
             self.assertEqual(response.summary.status, "finalized")
 
     def test_hospital_admin_can_finalize(self):
         with Session(self.engine) as db:
-            (_t, _u, _p, encounter, _s, _d, identity, eid) = make_workspace(db, "Hospital", "hospital_admin")
-            response = finalize_summary(eid, FinalizeRequest(), identity, db)
+            (_t, _u, _p, encounter, _s, draft, identity, eid) = make_workspace(db, "Hospital", "hospital_admin")
+            response = finalize_summary(eid, finalize_request(draft), identity, db)
             self.assertEqual(response.summary.status, "finalized")
 
     def test_finalize_requires_explicit_acknowledgment_for_blocking_findings(self):
@@ -191,14 +200,14 @@ class TestFinalizeAuthorization(unittest.TestCase):
             db.commit()
             # Without explicit acknowledgment, finalization is rejected.
             with self.assertRaises(HTTPException) as ctx:
-                finalize_summary(eid, FinalizeRequest(acknowledge_unresolved_findings=False), identity, db)
+                finalize_summary(eid, finalize_request(_d), identity, db)
             self.assertEqual(ctx.exception.status_code, 409)
             self.assertIn("acknowledge", str(ctx.exception.detail).lower())
             # Summary remains a draft (not finalized, not doctor-approved).
             self.assertEqual(db.get(DischargeSummary, _s.id).status, "draft")
             # With explicit acknowledgment, finalization succeeds.
             response = finalize_summary(
-                eid, FinalizeRequest(acknowledge_unresolved_findings=True), identity, db,
+                eid, finalize_request(_d, acknowledge=True), identity, db,
             )
             self.assertEqual(response.summary.status, "finalized")
             # No false doctor approval is recorded.
@@ -208,8 +217,8 @@ class TestFinalizeAuthorization(unittest.TestCase):
     def test_finalize_is_idempotent(self):
         with Session(self.engine) as db:
             (_t, _u, _p, encounter, _s, _d, identity, eid) = make_workspace(db, "Hospital", "doctor")
-            first = finalize_summary(eid, FinalizeRequest(), identity, db)
-            second = finalize_summary(eid, FinalizeRequest(), identity, db)
+            first = finalize_summary(eid, finalize_request(_d), identity, db)
+            second = finalize_summary(eid, finalize_request(_d), identity, db)
             self.assertEqual(first.summary.status, "finalized")
             self.assertEqual(second.summary.status, "finalized")
             events = db.query(AuditEvent).filter_by(
@@ -217,12 +226,25 @@ class TestFinalizeAuthorization(unittest.TestCase):
             ).all()
             self.assertEqual(len(events), 1)
 
+    def test_finalize_rejects_stale_reviewed_revision(self):
+        with Session(self.engine) as db:
+            (_t, _u, _p, _encounter, summary, draft, identity, eid) = make_workspace(
+                db, "Hospital", "doctor"
+            )
+            stale_request = finalize_request(draft)
+            draft.content_revision += 1
+            db.commit()
+            with self.assertRaises(HTTPException) as ctx:
+                finalize_summary(eid, stale_request, identity, db)
+            self.assertEqual(ctx.exception.status_code, 409)
+            self.assertEqual(db.get(DischargeSummary, summary.id).status, "draft")
+
     def test_cross_tenant_user_cannot_finalize(self):
         with Session(self.engine) as db:
-            (_ta, _ua, _pa, encounter_a, _sa, _da, _ia, eid_a) = make_workspace(db, "Hospital A", "doctor")
+            (_ta, _ua, _pa, encounter_a, _sa, draft_a, _ia, eid_a) = make_workspace(db, "Hospital A", "doctor")
             (_tb, _ub, _pb, encounter_b, _sb, _db_, identity_b, _eid_b) = make_workspace(db, "Hospital B", "doctor")
             with self.assertRaises(HTTPException) as ctx:
-                finalize_summary(eid_a, FinalizeRequest(), identity_b, db)
+                finalize_summary(eid_a, finalize_request(draft_a), identity_b, db)
             self.assertEqual(ctx.exception.status_code, 404)
 
 
@@ -247,7 +269,7 @@ class TestFinalizeToPDF(unittest.TestCase):
             (_t, _u, _p, encounter, _s, _d, identity, eid) = make_workspace(db, "Hospital", "medical_staff")
             finalize_summary(
                 eid,
-                FinalizeRequest(acknowledge_unresolved_findings=True),
+                finalize_request(_d, acknowledge=True),
                 identity,
                 db,
             )
@@ -259,7 +281,7 @@ class TestFinalizeToPDF(unittest.TestCase):
 
             with patch("app.api.encounters.generate_discharge_summary_pdf", side_effect=mock_generate_pdf), \
                  patch("app.api.encounters.get_pdf_download_url", return_value="https://signed.url"):
-                response = generate_pdf(eid, identity, db)
+                response = generate_pdf(eid, identity, db, draft_version_id=_d.id)
 
             self.assertEqual(response.status, "completed", response.failure_reason)
             self.assertEqual(response.download_url, "https://signed.url")
@@ -269,8 +291,10 @@ class TestFinalizeToPDF(unittest.TestCase):
             # Download uses the authorized endpoint (short-lived signed URL, no public R2).
             from app.api.encounters import download_pdf
             with patch("app.api.encounters.get_pdf_download_url", return_value="https://signed.url"):
-                downloaded = download_pdf(eid, identity, db)
+                downloaded = download_pdf(eid, identity, db, draft_version_id=_d.id)
             self.assertEqual(downloaded.download_url, "https://signed.url")
+            self.assertEqual(downloaded.draft_version_id, _d.id)
+            self.assertEqual(downloaded.encounter_id, eid)
             self.assertNotIn("r2.cloudflarestorage.com", downloaded.download_url)
 
     def test_generate_pdf_rejects_unfinalized_draft(self):
@@ -278,5 +302,5 @@ class TestFinalizeToPDF(unittest.TestCase):
             (_t, _u, _p, encounter, _s, _d, identity, eid) = make_workspace(db, "Hospital", "doctor")
             # Draft is still "draft", never finalized.
             with self.assertRaises(HTTPException) as ctx:
-                generate_pdf(eid, identity, db)
+                generate_pdf(eid, identity, db, draft_version_id=_d.id)
             self.assertEqual(ctx.exception.status_code, 409)
