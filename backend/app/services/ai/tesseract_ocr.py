@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import io
 import logging
 import uuid
@@ -10,6 +11,7 @@ import pytesseract
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.core.config import settings
+from app.core.performance import measure_operation
 from app.services.ai.image_preprocessing import (
     PreprocessingMetadata,
     map_bbox_to_original,
@@ -384,6 +386,7 @@ class TesseractOcrService(OcrServiceInterface):
 
         return best
 
+    @measure_operation("document_processing.tesseract_pass")
     def _ocr_single_pass(
         self,
         image: Image.Image,
@@ -400,9 +403,22 @@ class TesseractOcrService(OcrServiceInterface):
         handled by the caller.
         """
         try:
-            text = pytesseract.image_to_string(
-                image, timeout=OCR_TIMEOUT_SECONDS, lang=languages_used
-            )
+            combined_ocr = getattr(pytesseract, "run_and_get_multiple_output", None)
+            if combined_ocr is not None:
+                text_output, tsv_output = combined_ocr(
+                    image,
+                    extensions=["txt", "tsv"],
+                    timeout=OCR_TIMEOUT_SECONDS,
+                    lang=languages_used,
+                )
+                text = text_output
+                data = self._parse_tesseract_tsv(tsv_output)
+            else:
+                # Compatibility fallback for older pytesseract versions.
+                text = pytesseract.image_to_string(
+                    image, timeout=OCR_TIMEOUT_SECONDS, lang=languages_used
+                )
+                data = None
         except Exception as exc:
             return OcrResult(
                 success=False,
@@ -419,9 +435,10 @@ class TesseractOcrService(OcrServiceInterface):
         average_confidence: float | None = None
 
         try:
-            data = pytesseract.image_to_data(
-                image, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS, lang=languages_used
-            )
+            if data is None:
+                data = pytesseract.image_to_data(
+                    image, output_type=pytesseract.Output.DICT, timeout=OCR_TIMEOUT_SECONDS, lang=languages_used
+                )
             confidences: list[float] = []
             for i in range(len(data.get("text", []))):
                 word_text = (data["text"][i] or "").strip()
@@ -496,3 +513,23 @@ class TesseractOcrService(OcrServiceInterface):
             languages_used=languages_used or "",
             languages_available=",".join(self._available_languages) if self._available_languages else "",
         )
+
+    @staticmethod
+    def _parse_tesseract_tsv(tsv_output: str) -> dict[str, list[str]]:
+        """Convert Tesseract's TSV output to the columns used for word evidence."""
+        columns = {name: [] for name in ("text", "conf", "left", "top", "width", "height")}
+        for row in csv.DictReader(io.StringIO(tsv_output), delimiter="\t"):
+            for name in columns:
+                value = row.get(name, "")
+                if name == "conf":
+                    try:
+                        value = float(value)
+                    except (TypeError, ValueError):
+                        pass
+                elif name in {"left", "top", "width", "height"}:
+                    try:
+                        value = int(value)
+                    except (TypeError, ValueError):
+                        pass
+                columns[name].append(value)
+        return columns
