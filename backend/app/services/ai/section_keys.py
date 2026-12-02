@@ -1,0 +1,22 @@
+PATIENT_AND_ENCOUNTER_DETAILS = "patient_and_encounter_details"
+ADMISSION_DETAILS = "admission_details"
+FINAL_DIAGNOSIS = "final_diagnosis"
+CLINICAL_HISTORY = "clinical_history"
+EXAMINATION_FINDINGS = "examination_findings"
+INVESTIGATIONS = "investigations"
+PROCEDURES_AND_TREATMENT = "procedures_and_treatment"
+DISCHARGE_MEDICATIONS = "discharge_medications"
+FOLLOW_UP_INSTRUCTIONS = "follow_up_instructions"
+CHIEF_COMPLAINTS = "chief_complaints"
+
+CANONICAL_DRAFT_SECTION_KEYS = (
+    PATIENT_AND_ENCOUNTER_DETAILS,
+    ADMISSION_DETAILS,
+    FINAL_DIAGNOSIS,
+    CLINICAL_HISTORY,
+    EXAMINATION_FINDINGS,
+    INVESTIGATIONS,
+    PROCEDURES_AND_TREATMENT,
+    DISCHARGE_MEDICATIONS,
+    FOLLOW_UP_INSTRUCTIONS,
+)
