@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/CreateSummaryClient.tsx"), "utf8") + fs.readFileSync(path.join(__dirname, "../src/app/create-summary/steps/Step4DoctorApproval.tsx"), "utf8");
 const downloadPage = fs.readFileSync(path.join(__dirname, "../src/app/pdf-download/[encounter_id]/page.tsx"), "utf8");
 
 test("create-summary no longer references the removed DetailsSummary/SectionsEditor components", () => {
@@ -74,9 +74,10 @@ test("finalizeAndGeneratePdf finalizes via POST /finalize with conditional ackno
   // Server confirmation of finalized state (not doctor approval).
   assert.match(block, /result\.summary\?\.status !== "finalized"/);
   // PDF generated from the finalized draft.
-  assert.match(block, /pdf\/generate/);
-  // Navigation to the dedicated download page.
-  assert.match(block, /router\.push\("\/pdf-download\//);
+  assert.match(block, /runPdfGeneration\(aiResponse\.draft_version_id\)/);
+  assert.match(page, /pdf\/generate/);
+  // Navigation to the dedicated download page after generation completes.
+  assert.match(block, /router\.push\(`\/pdf-download\/\$\{encounter\.id\}`\)/);
 });
 
 test("download page shows the success heading and uses the authorized download endpoint", () => {
