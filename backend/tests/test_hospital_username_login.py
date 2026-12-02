@@ -329,6 +329,35 @@ class HospitalUsernameLoginTests(unittest.TestCase):
 
             self.assertEqual(caught.exception.status_code, 401)
 
+    def test_password_login_is_throttled_by_username(self) -> None:
+        with Session(self.engine) as db, \
+             patch("app.api.auth.settings.PASSWORD_LOGIN_USER_LIMIT", 2), \
+             patch("app.api.auth.settings.PASSWORD_LOGIN_IP_LIMIT", 10):
+            payload = PasswordLoginRequest(
+                username="unknown.hospital",
+                password="Hospital-Login-Test-2026",
+            )
+            for _ in range(2):
+                with self.assertRaises(HTTPException) as caught:
+                    password_login(
+                        payload,
+                        make_request("/v1/auth/password/login"),
+                        Response(),
+                        None,
+                        db,
+                    )
+                self.assertEqual(caught.exception.status_code, 401)
+
+            with self.assertRaises(HTTPException) as caught:
+                password_login(
+                    payload,
+                    make_request("/v1/auth/password/login"),
+                    Response(),
+                    None,
+                    db,
+                )
+            self.assertEqual(caught.exception.status_code, 429)
+
 
 if __name__ == "__main__":
     unittest.main()
