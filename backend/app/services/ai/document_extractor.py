@@ -7,6 +7,7 @@ from typing import Literal, Optional
 from uuid import UUID
 
 from app.core.config import settings
+from app.core.performance import measure_operation
 from app.services.ai.extraction_contracts import (
     DocumentExtractionResult,
     ExtractionStatus,
@@ -60,6 +61,7 @@ class DocumentExtractorService(DocumentExtractorInterface):
             "image/webp": ImageExtractor(ocr_service),
         }
 
+    @measure_operation("document_processing.document_extraction")
     def extract(self, *, upload_id: UUID, filename: str, content_type: str, body: bytes) -> DocumentExtractionResult:
         normalized = (content_type or "").lower().strip()
 
