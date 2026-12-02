@@ -1,6 +1,12 @@
+import logging
+import re
+import time
+from uuid import uuid4
+
 from fastapi import FastAPI, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from sqlalchemy import text
 from fastapi.responses import JSONResponse
 
@@ -13,13 +19,81 @@ from app.api.users import router as users_router
 from app.api.patients import router as patients_router
 from app.api.encounters import router as encounters_router
 from app.core.config import settings
+from app.core.performance import reset_request_id, set_request_id
 from app.db.session import engine
+
+logger = logging.getLogger("app.performance")
+_REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+_SLOW_REQUEST_MS = 500.0
 
 app = FastAPI(
     title="AI Hospital Discharge Summary Generator API",
     description="Backend API for the hospital discharge summary platform",
     version="0.1.0",
 )
+
+
+@app.middleware("http")
+async def request_performance_middleware(request, call_next):
+    supplied_id = request.headers.get("x-request-id", "")
+    request_id = supplied_id if _REQUEST_ID.fullmatch(supplied_id) else str(uuid4())
+    request.state.request_id = request_id
+    request_id_token = set_request_id(request_id)
+    started_at = time.perf_counter()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        response.headers["X-Request-ID"] = request_id
+        return response
+    except Exception as exc:
+        logger.error(
+            "api_request_failure method=%s route=%s error_type=%s request_id=%s",
+            request.method,
+            _route_template(request),
+            type(exc).__name__,
+            request_id,
+        )
+        raise
+    finally:
+        duration_ms = (time.perf_counter() - started_at) * 1000
+        if duration_ms >= _SLOW_REQUEST_MS or status_code >= 500:
+            logger.warning(
+                "api_request method=%s route=%s status_code=%d duration_ms=%.2f request_id=%s%s",
+                request.method,
+                _route_template(request),
+                status_code,
+                duration_ms,
+                request_id,
+                _pool_snapshot() if duration_ms >= _SLOW_REQUEST_MS else "",
+            )
+        else:
+            logger.debug(
+                "api_request method=%s route=%s status_code=%d duration_ms=%.2f request_id=%s",
+                request.method,
+                _route_template(request),
+                status_code,
+                duration_ms,
+                request_id,
+            )
+        reset_request_id(request_id_token)
+
+
+def _route_template(request) -> str:
+    route = request.scope.get("route")
+    return getattr(route, "path", "unmatched")
+
+
+def _pool_snapshot() -> str:
+    """Read local SQLAlchemy pool counters without issuing a database query."""
+    pool = engine.pool
+    try:
+        size = pool.size()
+        checked_out = pool.checkedout()
+        overflow = pool.overflow()
+    except (AttributeError, NotImplementedError):
+        return " pool_metrics=unavailable"
+    return f" pool_size={size} pool_checked_out={checked_out} pool_overflow={overflow}"
 
 app.add_middleware(
     CORSMiddleware,
@@ -28,6 +102,12 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
 )
+
+# GZip compression for JSON API responses.
+# Minimum size of 500 bytes avoids compressing tiny responses where overhead exceeds savings.
+# Excludes already-compressed content (images, PDFs, DOCX) via FastAPI's default behavior.
+# Streaming responses and file downloads are not compressed.
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 app.include_router(auth_router)
 app.include_router(dashboard_router)
