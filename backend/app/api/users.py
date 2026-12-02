@@ -177,8 +177,17 @@ def assign_user(
         )
         if other_members:
             raise HTTPException(status_code=409, detail="The old workspace contains other members. Its records cannot be moved automatically.")
-        db.execute(update(Patient).where(Patient.tenant_id == old_tenant_id).values(tenant_id=tenant.id))
-        db.execute(update(UploadObject).where(UploadObject.tenant_id == old_tenant_id).values(tenant_id=tenant.id))
+        has_patients = db.scalar(
+            select(Patient.id).where(Patient.tenant_id == old_tenant_id).limit(1)
+        ) is not None
+        has_uploads = db.scalar(
+            select(UploadObject.id).where(UploadObject.tenant_id == old_tenant_id).limit(1)
+        ) is not None
+        if has_patients or has_uploads:
+            raise HTTPException(
+                status_code=409,
+                detail="This account belongs to a workspace with clinical records and cannot be reassigned automatically.",
+            )
         old_memberships[0].status = "suspended"
 
     membership = next((item for item in memberships if item.tenant_id == tenant.id), None)
