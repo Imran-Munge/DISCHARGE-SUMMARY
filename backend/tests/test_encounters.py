@@ -594,6 +594,8 @@ class DoctorReviewContractTests(unittest.TestCase):
             if comments is not None:
                 body["comments"] = comments
             json_body = body
+        if "expected_content_revision" not in json_body:
+            json_body = {**json_body, "expected_content_revision": self.draft_version.content_revision}
         return self.client.patch(
             self._url(encounter_id) + self._review_query(),
             json=json_body,
@@ -735,7 +737,11 @@ class DoctorReviewContractTests(unittest.TestCase):
         self.assertEqual(review_response.json()["summary"]["status"], "in_review")
         edited = self.client.patch(
             f"/v1/encounters/{self.encounter.id}/draft/sections/diagnosis",
-            json={"text": "Doctor-edited provisional diagnosis; final diagnosis remains undocumented."},
+            json={
+                "draft_version_id": str(self.draft_version.id),
+                "expected_content_revision": self.draft_version.content_revision,
+                "text": "Doctor-edited provisional diagnosis; final diagnosis remains undocumented.",
+            },
             headers={"Origin": "http://localhost:3000"},
         )
         self.assertEqual(edited.status_code, 200, edited.text)
@@ -774,11 +780,38 @@ class DoctorReviewContractTests(unittest.TestCase):
         self.db.commit()
         response = self.client.patch(
             f"/v1/encounters/{self.encounter.id}/draft/sections/diagnosis",
-            json={"text": "Changed text"},
+            json={
+                "draft_version_id": str(self.draft_version.id),
+                "expected_content_revision": self.draft_version.content_revision,
+                "text": "Changed text",
+            },
             headers={"Origin": "http://localhost:3000"},
         )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertIn("Changed text", response.json()["text"])
+        self.assertEqual(response.json()["draft_version_id"], str(self.draft_version.id))
+        self.assertEqual(response.json()["content_revision"], self.draft_version.content_revision)
+
+    def test_stale_review_decision_conflicts_after_section_edit(self):
+        reviewed_revision = self.draft_version.content_revision
+        edited = self.client.patch(
+            f"/v1/encounters/{self.encounter.id}/draft/sections/diagnosis",
+            json={
+                "draft_version_id": str(self.draft_version.id),
+                "expected_content_revision": reviewed_revision,
+                "text": "Updated by another review session",
+            },
+            headers={"Origin": "http://localhost:3000"},
+        )
+        self.assertEqual(edited.status_code, 200, edited.text)
+        stale_decision = self._patch(
+            json_body={
+                "decision": "approved",
+                "expected_content_revision": reviewed_revision,
+            }
+        )
+        self.assertEqual(stale_decision.status_code, 409, stale_decision.text)
+        self.assertEqual(self._refresh_summary().status, "in_review")
 
     def test_mismatched_draft_or_execution_is_rejected(self):
         self.summary.status = "draft"
