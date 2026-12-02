@@ -157,7 +157,7 @@ test("pipeline response represents every PipelineResponse field end to end", () 
 });
 
 test("runAiProcessing handles HTTP 409 without clearing state or auto-retrying", () => {
-  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/CreateSummaryClient.tsx"), "utf8");
   assert.match(page, /This summary has already been approved and cannot be regenerated\./);
   assert.match(page, /err\.status === 409/);
   const catchStart = page.indexOf("if (err.status === 409) {");
