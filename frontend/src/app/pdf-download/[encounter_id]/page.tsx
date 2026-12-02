@@ -4,7 +4,7 @@
 import React from "react";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Icon } from "../../lib/Icon";
 import { BrandLogo } from "../../lib/BrandLogo";
 import { WorkspaceHeader } from "../../lib/WorkspaceHeader";
@@ -38,6 +38,8 @@ type DraftDetails = {
 };
 
 type PdfDownloadResponse = {
+  encounter_id: string;
+  draft_version_id: string;
   download_url: string;
   expires_in_seconds: number;
 };
@@ -86,7 +88,9 @@ function PdfDownloadPageInner() {
   const router = useRouter();
   const { addToast } = useToast();
   const params = useParams<{ encounter_id: string }>();
+  const searchParams = useSearchParams();
   const encounterId = params.encounter_id;
+  const draftVersionId = searchParams.get("draft_version_id");
   const [encounter, setEncounter] = useState<Encounter | null>(null);
   const [draft, setDraft] = useState<DraftDetails | null>(null);
   const [workspaceName, setWorkspaceName] = useState<string | null>(null);
@@ -112,35 +116,39 @@ function PdfDownloadPageInner() {
       setPdfStatus("checking");
       setLoadError(null);
       try {
+        if (!draftVersionId) {
+          throw new Error("The finalized draft version was not specified.");
+        }
         const [enc, draftRow] = await Promise.all([
           requestJson<Encounter>(`/v1/encounters/${encodeURIComponent(encounterId)}`),
-          requestJson<DraftDetails>(`/v1/encounters/${encodeURIComponent(encounterId)}/draft`),
+          requestJson<DraftDetails>(
+            `/v1/encounters/${encodeURIComponent(encounterId)}/draft?draft_version_id=${encodeURIComponent(draftVersionId)}`
+          ),
         ]);
         if (cancelled) return;
+        if (
+          draftRow.encounter_id !== encounterId ||
+          draftRow.draft_version_id !== draftVersionId ||
+          enc.summary?.status !== draftRow.summary_status ||
+          !["finalized", "approved"].includes(draftRow.summary_status)
+        ) {
+          throw new Error("The selected document version is not a finalized draft for this encounter.");
+        }
         setEncounter(enc);
         setDraft(draftRow);
         try {
           const pdf = await requestJson<PdfDownloadResponse>(
-            `/v1/encounters/${encodeURIComponent(encounterId)}/pdf/download`,
+            `/v1/encounters/${encodeURIComponent(encounterId)}/pdf/download?draft_version_id=${encodeURIComponent(draftVersionId)}`,
           );
+          if (pdf.encounter_id !== encounterId || pdf.draft_version_id !== draftVersionId) {
+            throw new Error("The PDF does not match the finalized draft version.");
+          }
           setDownloadUrl(pdf.download_url);
           setPdfStatus("ready");
         } catch (pdfError) {
           const message = pdfError instanceof Error ? pdfError.message : "Unable to load PDF download.";
-          if (enc.summary?.status === "approved") {
-            setPdfStatus("failed");
-            setLoadError(message);
-          } else if (enc.summary?.status === "finalized") {
-            if (downloadUrl !== null) {
-              setPdfStatus("ready");
-            } else {
-              setPdfStatus("failed");
-              setLoadError(message);
-            }
-          } else {
-            setPdfStatus("failed");
-            setLoadError("No completed PDF is available for this encounter yet.");
-          }
+          setPdfStatus("failed");
+          setLoadError(message);
         }
       } catch (error) {
         if (!cancelled) {
@@ -151,7 +159,7 @@ function PdfDownloadPageInner() {
     }
     if (encounterId) void loadResult();
     return () => { cancelled = true; };
-  }, [encounterId]);
+  }, [encounterId, draftVersionId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -165,12 +173,15 @@ function PdfDownloadPageInner() {
   }, []);
 
   async function handleDownload() {
-    if (!downloadUrl || downloadBusy) return;
+    if (!downloadUrl || downloadBusy || !draftVersionId || !encounter) return;
     setDownloadBusy(true);
     try {
       const result = await requestJson<PdfDownloadResponse>(
-        `/v1/encounters/${encodeURIComponent(encounterId!)}/pdf/download`,
+        `/v1/encounters/${encodeURIComponent(encounter.id)}/pdf/download?draft_version_id=${encodeURIComponent(draftVersionId)}`,
       );
+      if (result.encounter_id !== encounter.id || result.draft_version_id !== draftVersionId) {
+        throw new Error("The PDF does not match the finalized draft version.");
+      }
       window.location.href = result.download_url;
       showSuccessToast("PDF download started.");
     } catch (error) {
@@ -181,12 +192,15 @@ function PdfDownloadPageInner() {
   }
 
   async function handleDownloadWord() {
-    if (wordDownloadBusy) return;
+    if (wordDownloadBusy || !draftVersionId || !encounter) return;
     setWordDownloadBusy(true);
     try {
       const result = await requestJson<WordDownloadResponse>(
-        `/v1/encounters/${encodeURIComponent(encounterId!)}/word/download`,
+        `/v1/encounters/${encodeURIComponent(encounter.id)}/word/download?draft_version_id=${encodeURIComponent(draftVersionId)}`,
       );
+      if (result.encounter_id !== encounter.id || result.draft_version_id !== draftVersionId) {
+        throw new Error("The Word document does not match the finalized draft version.");
+      }
       window.location.href = result.download_url;
       showSuccessToast("Word download started.");
     } catch (error) {
