@@ -23,6 +23,17 @@ from app.services.ai.normalization_contracts import (
     SourceReference,
     Symptom,
 )
+from app.services.ai.section_keys import (
+    ADMISSION_DETAILS,
+    CLINICAL_HISTORY,
+    DISCHARGE_MEDICATIONS,
+    EXAMINATION_FINDINGS,
+    FINAL_DIAGNOSIS,
+    FOLLOW_UP_INSTRUCTIONS,
+    INVESTIGATIONS,
+    PATIENT_AND_ENCOUNTER_DETAILS,
+    PROCEDURES_AND_TREATMENT,
+)
 
 
 class GenerationServiceInterface(ABC):
@@ -61,15 +72,15 @@ class GenerationService(GenerationServiceInterface):
     MODEL_NAME = "mock-generation-v1"
 
     # Section keys for the structured draft
-    SECTION_PATIENT_ENCOUNTER = "patient_and_encounter_details"
-    SECTION_ADMISSION = "admission_details"
-    SECTION_DIAGNOSIS = "final_diagnosis"
-    SECTION_HISTORY = "clinical_history"
-    SECTION_EXAMINATION = "examination_findings"
-    SECTION_INVESTIGATIONS = "investigations"
-    SECTION_PROCEDURES = "procedures_and_treatment"
-    SECTION_MEDICATIONS = "discharge_medications"
-    SECTION_FOLLOW_UP = "follow_up_instructions"
+    SECTION_PATIENT_ENCOUNTER = PATIENT_AND_ENCOUNTER_DETAILS
+    SECTION_ADMISSION = ADMISSION_DETAILS
+    SECTION_DIAGNOSIS = FINAL_DIAGNOSIS
+    SECTION_HISTORY = CLINICAL_HISTORY
+    SECTION_EXAMINATION = EXAMINATION_FINDINGS
+    SECTION_INVESTIGATIONS = INVESTIGATIONS
+    SECTION_PROCEDURES = PROCEDURES_AND_TREATMENT
+    SECTION_MEDICATIONS = DISCHARGE_MEDICATIONS
+    SECTION_FOLLOW_UP = FOLLOW_UP_INSTRUCTIONS
 
     def __init__(self) -> None:
         self.call_count = 0
