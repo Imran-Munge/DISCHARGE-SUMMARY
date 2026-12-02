@@ -122,6 +122,35 @@ class TestTenantKeyVerification(unittest.TestCase):
         _verify_tenant_in_key(TENANT_ID, key, "generated-pdfs")
 
 
+class TestPrivateDocumentDeletion(unittest.TestCase):
+    def setUp(self):
+        self.mock_client = MagicMock()
+        self.storage = R2Storage.__new__(R2Storage)
+        self.storage.bucket = "test-bucket"
+        self.storage.client = self.mock_client
+
+    def test_pdf_deletion_rejects_another_tenant_key(self):
+        key = f"generated-pdfs/{OTHER_TENANT_ID}/{UPLOAD_ID}"
+        with self.assertRaises(StorageUnavailable):
+            self.storage.delete_pdf(key, TENANT_ID)
+        self.mock_client.delete_object.assert_not_called()
+
+    def test_word_deletion_rejects_another_tenant_key(self):
+        key = f"generated-words/{OTHER_TENANT_ID}/{UPLOAD_ID}/versions/{uuid4()}"
+        with self.assertRaises(StorageUnavailable):
+            self.storage.delete_word(key, TENANT_ID)
+        self.mock_client.delete_object.assert_not_called()
+
+    def test_private_documents_can_be_deleted_for_their_tenant(self):
+        pdf_key = f"generated-pdfs/{TENANT_ID}/{UPLOAD_ID}"
+        word_key = f"generated-words/{TENANT_ID}/{UPLOAD_ID}/versions/{uuid4()}"
+
+        self.storage.delete_pdf(pdf_key, TENANT_ID)
+        self.storage.delete_word(word_key, TENANT_ID)
+
+        self.assertEqual(self.mock_client.delete_object.call_count, 2)
+
+
 class TestPresignedURLSecurity(unittest.TestCase):
     """Tests for presigned URL generation security properties."""
 
