@@ -292,6 +292,13 @@ def create_pdf_download_url(storage_key: str, tenant_id: UUID | None = None) -> 
     return storage.create_pdf_download_url(storage_key, tenant_id)
 
 
+def delete_pdf(storage_key: str, tenant_id: UUID | None = None) -> None:
+    storage = get_storage()
+    if tenant_id is None:
+        raise StorageUnavailable("Tenant ID required for R2 storage delete")
+    storage.delete_pdf(storage_key, tenant_id)
+
+
 def store_word(
     tenant_id: UUID,
     encounter_id: UUID,
@@ -309,6 +316,13 @@ def create_word_download_url(storage_key: str, tenant_id: UUID | None = None) ->
     if tenant_id is None:
         raise StorageUnavailable("Tenant ID required for R2 storage URL generation")
     return storage.create_word_download_url(storage_key, tenant_id)
+
+
+def delete_word(storage_key: str, tenant_id: UUID | None = None) -> None:
+    storage = get_storage()
+    if tenant_id is None:
+        raise StorageUnavailable("Tenant ID required for R2 storage delete")
+    storage.delete_word(storage_key, tenant_id)
 
 
 # =========================================================================
@@ -339,6 +353,8 @@ __all__ = [
     "delete_patient_photo",
     "store_pdf",
     "create_pdf_download_url",
+    "delete_pdf",
     "store_word",
     "create_word_download_url",
+    "delete_word",
 ]
