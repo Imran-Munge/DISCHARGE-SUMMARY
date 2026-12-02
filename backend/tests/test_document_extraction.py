@@ -748,6 +748,32 @@ class TestDocxTableExtraction(unittest.TestCase):
 class TestOcrWordLevelData(unittest.TestCase):
     """Tests for OCR word-level confidence and bounding boxes."""
 
+    def test_single_tesseract_invocation_returns_text_and_word_evidence(self):
+        service = TesseractOcrService.__new__(TesseractOcrService)
+        service._available_languages = ["eng"]
+        tsv = (
+            "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+            "5\t1\t1\t1\t1\t1\t12\t24\t70\t18\t91.5\tMetformin\n"
+        )
+        with patch("app.services.ai.tesseract_ocr.pytesseract.run_and_get_multiple_output", return_value=["Metformin 500 mg\n", tsv]) as combined, \
+             patch("app.services.ai.tesseract_ocr.pytesseract.image_to_string") as text_only, \
+             patch("app.services.ai.tesseract_ocr.pytesseract.image_to_data") as word_only:
+            result = service._ocr_single_pass(
+                Image.new("RGB", (100, 60), "white"),
+                languages_requested="eng", languages_used="eng", lang_warnings=[],
+                preprocessing_info=None, label="test",
+            )
+
+        combined.assert_called_once()
+        text_only.assert_not_called()
+        word_only.assert_not_called()
+        self.assertTrue(result.success)
+        self.assertEqual(result.text, "Metformin 500 mg")
+        self.assertEqual(len(result.words), 1)
+        self.assertEqual(result.words[0].text, "Metformin")
+        self.assertEqual(result.words[0].confidence, 91.5)
+        self.assertEqual((result.words[0].left, result.words[0].top), (12, 24))
+
     def test_ocr_word_creation(self):
         word = OcrWord(
             text="metformin",
