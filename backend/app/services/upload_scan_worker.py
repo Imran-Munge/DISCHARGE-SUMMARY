@@ -6,6 +6,7 @@ import time
 from threading import Event, Thread
 
 from app.core.config import settings
+from app.core.performance import record_duration
 from app.db.scan_worker_session import ScanWorkerSessionLocal
 from app.services.storage_factory import read_upload, validate_upload
 from app.services.malware_scanner import MalwareDetected, ScannerUnavailable, scan_bytes
@@ -52,6 +53,7 @@ def process_one() -> bool:
         daemon=True,
     )
     heartbeat.start()
+    scan_started_at = time.perf_counter()
     try:
         if not asset_id:
             raise StorageUnavailable("Quarantined upload metadata unavailable")
@@ -71,6 +73,11 @@ def process_one() -> bool:
     finally:
         stop_heartbeat.set()
         heartbeat.join(timeout=1)
+        record_duration(
+            "upload.validation_and_malware_scan",
+            scan_started_at,
+            outcome=result,
+        )
     if lease_lost.is_set():
         logger.info("scan result discarded because lease ownership was lost")
         return True
