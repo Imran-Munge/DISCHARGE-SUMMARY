@@ -100,6 +100,10 @@ class Settings(BaseSettings):
     INVITATION_PIN_TTL_SECONDS: int = 600
     INVITATION_PIN_MAX_ATTEMPTS: int = 5
     PASSWORD_RESET_BASE_URL: str = "http://localhost:3000/reset-password"
+    PASSWORD_LOGIN_USER_LIMIT: int = 10
+    PASSWORD_LOGIN_USER_WINDOW_SECONDS: int = 900
+    PASSWORD_LOGIN_IP_LIMIT: int = 30
+    PASSWORD_LOGIN_IP_WINDOW_SECONDS: int = 900
 
     UPLOAD_BUCKET: str = ""
     UPLOAD_REGION: str = "ap-south-1"
@@ -108,10 +112,7 @@ class Settings(BaseSettings):
     UPLOAD_URL_TTL_SECONDS: int = 300
 
     MALWARE_SCANNER_HOST: str = ""
-    # Malware scanning is intentionally disabled by default. Uploads are
-    # eligible after the existing signature, size, checksum and private-storage
-    # validation succeeds; this does not represent a CLEAN scan result.
-    MALWARE_SCANNING_ENABLED: bool = False
+    MALWARE_SCANNING_ENABLED: bool = True
     MALWARE_SCANNER_PORT: int = 3310
     MALWARE_SCANNER_TIMEOUT_SECONDS: int = 90
     MALWARE_SCAN_WORKER_POLL_SECONDS: float = 2.0
@@ -244,6 +245,24 @@ class Settings(BaseSettings):
     # Transcription language configuration
     TRANSCRIPTION_LANGUAGE: str = "en"
     TRANSCRIPTION_ALLOWED_LANGUAGES: str = "en,hi"
+
+    @model_validator(mode="after")
+    def _require_malware_scanning_in_production(self: Self) -> Self:
+        if self.APP_ENV.lower() == "production" and not self.MALWARE_SCANNING_ENABLED:
+            raise ValueError("MALWARE_SCANNING_ENABLED must be true in production")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_password_login_throttling(self: Self) -> Self:
+        limits = (
+            self.PASSWORD_LOGIN_USER_LIMIT,
+            self.PASSWORD_LOGIN_USER_WINDOW_SECONDS,
+            self.PASSWORD_LOGIN_IP_LIMIT,
+            self.PASSWORD_LOGIN_IP_WINDOW_SECONDS,
+        )
+        if any(value <= 0 for value in limits):
+            raise ValueError("Password login throttle limits and windows must be positive")
+        return self
 
     @model_validator(mode="after")
     def _validate_ai_provider_credentials(self: Self) -> Self:
