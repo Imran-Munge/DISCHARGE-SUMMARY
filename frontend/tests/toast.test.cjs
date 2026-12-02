@@ -40,26 +40,26 @@ test("Toast has dismiss button with accessible label", () => {
 });
 
 test("Create summary page uses ToastProvider", () => {
-  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
-  assert.match(page, /import \{ ToastProvider, useToast \} from "..\/lib\/Toast"/);
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/CreateSummaryClient.tsx"), "utf8") + fs.readFileSync(path.join(__dirname, "../src/app/create-summary/steps/Step2Documents.tsx"), "utf8");
+  assert.match(page, /import \{ ToastProvider, useToast \} from "@\/app\/lib\/Toast"/);
   assert.match(page, /<ToastProvider>/);
   assert.match(page, /<CreateSummaryPageInner \/>/);
   assert.match(page, /const \{ addToast \} = useToast\(\)/);
 });
 
 test("Document upload success triggers success toast", () => {
-  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/CreateSummaryClient.tsx"), "utf8") + fs.readFileSync(path.join(__dirname, "../src/app/create-summary/steps/Step2Documents.tsx"), "utf8");
   assert.match(page, /showSuccessToast\("Document uploaded successfully"\)/);
 });
 
 test("Audio upload success triggers success toast", () => {
-  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/CreateSummaryClient.tsx"), "utf8") + fs.readFileSync(path.join(__dirname, "../src/app/create-summary/steps/Step2Documents.tsx"), "utf8");
   // Audio upload step removed in Phase 7; document upload toast expected instead
   assert.match(page, /showSuccessToast\("Document uploaded successfully"\)/);
 });
 
 test("Toast does not show on file selection or preview", () => {
-  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/page.tsx"), "utf8");
+  const page = fs.readFileSync(path.join(__dirname, "../src/app/create-summary/CreateSummaryClient.tsx"), "utf8") + fs.readFileSync(path.join(__dirname, "../src/app/create-summary/steps/Step2Documents.tsx"), "utf8");
   // Files are queued directly in addFiles; showSuccessToast is only called in uploadFile after a successful upload.
   const addFilesMatch = page.match(/function addFiles\(/);
   const uploadFileMatch = page.match(/async function uploadFile\(/);
