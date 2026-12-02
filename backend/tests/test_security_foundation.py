@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import asyncio
 import unittest
 from uuid import uuid4
 from unittest.mock import patch
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.core.authz import AuthenticatedUser, get_authenticated_user, require_tenant_membership, token_digest
 from app.core.config import settings
+from app.main import apply_security_headers
 from app.core.provider_auth import VerifiedIdentity
 from app.api.auth import _resolve_user, accept_email_invitation
 from app.db.base import Base
@@ -44,6 +46,33 @@ class SecurityFoundationTests(unittest.TestCase):
     def tearDown(self) -> None:
         Base.metadata.drop_all(self.engine)
         self.engine.dispose()
+
+    def test_security_headers_are_applied_to_api_responses(self) -> None:
+        request = Request({
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "https",
+            "path": "/health/live",
+            "raw_path": b"/health/live",
+            "query_string": b"",
+            "root_path": "",
+            "headers": [],
+            "client": ("testclient", 50000),
+            "server": ("testserver", 443),
+        })
+
+        async def call_next(_request):
+            return Response(status_code=204)
+
+        with patch.object(settings, "APP_ENV", "production"):
+            response = asyncio.run(apply_security_headers(request, call_next))
+
+        self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(response.headers["X-Frame-Options"], "DENY")
+        self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
+        self.assertEqual(response.headers["Strict-Transport-Security"], "max-age=31536000")
 
     def _user_tenant(self, session: Session):
         user = User(email="staff@example.invalid", status="active")
@@ -97,7 +126,7 @@ class SecurityFoundationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 session.commit()
 
-    def test_quarantined_upload_is_available_when_scanning_disabled(self):
+    def test_quarantined_upload_is_available_when_scanning_explicitly_disabled(self):
         """Quarantined uploads are available for AI when malware scanning is disabled."""
         with Session(self.engine) as session:
             user, tenant, _membership = self._user_tenant(session)
@@ -112,11 +141,21 @@ class SecurityFoundationTests(unittest.TestCase):
             )
             session.add(upload)
             session.commit()
-            # When MALWARE_SCANNING_ENABLED=False (default in tests), quarantined is allowed
-            fetched = _get_upload(session, tenant_id=tenant.id, upload_id=upload.id)
+            with patch.object(settings, "MALWARE_SCANNING_ENABLED", False):
+                fetched = _get_upload(session, tenant_id=tenant.id, upload_id=upload.id)
             self.assertIsNotNone(fetched)
             self.assertEqual(fetched.id, upload.id)
             self.assertEqual(fetched.status, "quarantined")
+
+    def test_malware_scanning_defaults_on_and_cannot_be_disabled_in_production(self):
+        from pydantic import ValidationError
+        from app.core.config import Settings
+
+        self.assertTrue(Settings(_env_file=None).MALWARE_SCANNING_ENABLED)
+        with self.assertRaises(ValidationError):
+            Settings(_env_file=None, APP_ENV="production", MALWARE_SCANNING_ENABLED=False)
+        with self.assertRaises(ValidationError):
+            Settings(_env_file=None, PASSWORD_LOGIN_USER_WINDOW_SECONDS=0)
 
     def test_quarantined_upload_is_not_available_when_scanning_enabled(self):
         """Quarantined uploads are NOT available for AI when malware scanning is enabled."""
