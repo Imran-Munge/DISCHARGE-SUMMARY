@@ -7,6 +7,7 @@ and stores them securely in private R2 storage.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import lru_cache
 import io
 import os
 import re
@@ -17,7 +18,21 @@ from app.models.identity import (
     DoctorReview, DraftVersion, Encounter, GeneratedPDF, HospitalProfile, Patient,
     TenantMembership, User, ValidationResult,
 )
+from app.core.performance import measure_operation
 from app.services.ai.extraction_schema import PDFTemplateData
+from app.services.ai.section_keys import (
+    ADMISSION_DETAILS,
+    CANONICAL_DRAFT_SECTION_KEYS,
+    CHIEF_COMPLAINTS,
+    CLINICAL_HISTORY,
+    DISCHARGE_MEDICATIONS,
+    EXAMINATION_FINDINGS,
+    FINAL_DIAGNOSIS,
+    FOLLOW_UP_INSTRUCTIONS,
+    INVESTIGATIONS,
+    PATIENT_AND_ENCOUNTER_DETAILS,
+    PROCEDURES_AND_TREATMENT,
+)
 from app.services.pdf_template import create_pdf_template
 from app.services.storage import StorageUnavailable
 from app.services.storage_factory import get_pdf_storage
@@ -30,10 +45,29 @@ from app.services.validation_acknowledgment import (
 from sqlalchemy import select
 
 
+@lru_cache(maxsize=1)
+def _load_hospital_branding_assets() -> tuple[bytes | None, bytes | None]:
+    """Read immutable hospital branding images once per worker process."""
+    module_dir = os.path.dirname(os.path.abspath(__file__))
+    backend_dir = os.path.dirname(os.path.dirname(module_dir))
+    images_dir = os.path.join(backend_dir, "app", "static", "images")
+
+    def read_asset(filename: str) -> bytes | None:
+        path = os.path.join(images_dir, filename)
+        try:
+            with open(path, "rb") as asset_file:
+                return asset_file.read()
+        except FileNotFoundError:
+            return None
+
+    return read_asset("hospital_logo.png"), read_asset("hospital_emblem.png")
+
+
 class PDFGenerationError(Exception):
     """Raised when PDF generation fails."""
 
 
+@measure_operation("document_generation.pdf_total")
 def generate_discharge_summary_pdf(
     *,
     db_session,
@@ -121,25 +155,12 @@ def generate_discharge_summary_pdf(
             hospital_address = hospital_profile.settings.get("hospital_address") or hospital_address
             hospital_phone = hospital_profile.settings.get("hospital_phone") or hospital_phone
 
-        # Read hospital logo and emblem images from project static assets
-        # Path resolved relative to this module file (not CWD)
-        _module_dir = os.path.dirname(os.path.abspath(__file__))  # backend/app/services
-        _project_root = os.path.dirname(os.path.dirname(_module_dir))  # backend
-        _images_dir = os.path.join(_project_root, 'app', 'static', 'images')
-        _hospital_logo: bytes | None = None
-        _hospital_emblem: bytes | None = None
-        _logo_path = os.path.join(_images_dir, 'hospital_logo.png')
-        _emblem_path = os.path.join(_images_dir, 'hospital_emblem.png')
-        if os.path.exists(_logo_path):
-            with open(_logo_path, 'rb') as _f:
-                _hospital_logo = _f.read()
-        if os.path.exists(_emblem_path):
-            with open(_emblem_path, 'rb') as _f:
-                _hospital_emblem = _f.read()
+        _hospital_logo, _hospital_emblem = _load_hospital_branding_assets()
 
-        patient_section = _section_text(sections, "patient_and_encounter_details")
-        admission_section = _section_text(sections, "admission_details")
-        follow_up_section = _section_text(sections, "follow_up_instructions")
+        document_sections = _document_section_texts(sections)
+        patient_section = document_sections[PATIENT_AND_ENCOUNTER_DETAILS]
+        admission_section = document_sections[ADMISSION_DETAILS]
+        follow_up_section = document_sections[FOLLOW_UP_INSTRUCTIONS]
         approval_user = db_session.scalar(
             select(User.username)
             .join(TenantMembership, TenantMembership.user_id == User.id)
@@ -156,24 +177,78 @@ def generate_discharge_summary_pdf(
             hospital_phone=hospital_phone,
             hospital_logo=_hospital_logo,
             hospital_emblem=_hospital_emblem,
-            uhid=_escape(_label_value(patient_section, "Medical Record Number") or patient.patient_code),
-            ipd_number=_escape(encounter.encounter_number),
-            patient_name=_escape(patient.name),
-            gender=_escape(_label_value(patient_section, "Gender")),
+            uhid=_escape(
+                _label_value_or_fallback(patient_section, "Medical Record Number", patient.patient_code)
+            ),
+            ipd_number=_escape(
+                _label_value_or_fallback(patient_section, "IPD Number", encounter.encounter_number)
+            ),
+            patient_name=_escape(
+                _label_value_or_fallback(patient_section, "Patient Name", patient.name)
+            ),
+            date_of_birth=_escape(_label_value(patient_section, "Date of Birth") or ""),
+            age=_escape(_label_value(patient_section, "Age") or ""),
+            gender=_escape(_label_value(patient_section, "Gender") or ""),
+            address=_escape(_label_value(patient_section, "Address") or ""),
             treating_consultant=_escape(approval_user or ""),
-            admission_date=_escape(_format_date(encounter.admission_date) or _label_value(admission_section, "Admission Date")),
-            admission_time=_escape(_format_time(encounter.admission_date)),
-            discharge_date=_escape(_format_date(encounter.discharge_date) or _label_value(admission_section, "Discharge Date")),
-            discharge_time=_escape(_format_time(encounter.discharge_date)),
-            clinical_history=_escape(_section_text(sections, "clinical_history")),
-            examination_findings=_escape(_section_text(sections, "examination_findings")),
-            condition_at_discharge=_escape(encounter.discharge_condition or ""),
-            diagnosis=_escape(_section_text(sections, "final_diagnosis")),
-            investigation=_escape(_section_text(sections, "investigations")),
-            procedures_and_treatment=_escape(_section_text(sections, "procedures_and_treatment")),
-            treatment_advised=_medication_rows(_section_text(sections, "discharge_medications")),
+            admission_date=_escape(
+                _label_value_or_fallback(
+                    admission_section, "Admission Date", _format_date(encounter.admission_date)
+                )
+            ),
+            admission_time=_escape(
+                _label_value_or_fallback(
+                    admission_section, "Admission Time", _format_time(encounter.admission_date)
+                )
+            ),
+            discharge_date=_escape(
+                _label_value_or_fallback(
+                    admission_section, "Discharge Date", _format_date(encounter.discharge_date)
+                )
+            ),
+            discharge_time=_escape(
+                _label_value_or_fallback(
+                    admission_section, "Discharge Time", _format_time(encounter.discharge_date)
+                )
+            ),
+            patient_and_encounter_details_note=_escape(
+                patient_section
+                if _section_needs_raw_display(
+                    patient_section,
+                    {
+                        "patient name",
+                        "address",
+                        "date of birth",
+                        "gender",
+                        "medical record number",
+                        "age",
+                        "ipd number",
+                    },
+                )
+                else ""
+            ),
+            admission_details_note=_escape(
+                admission_section
+                if _section_needs_raw_display(
+                    admission_section,
+                    {"admission date", "discharge date", "admission time", "discharge time"},
+                )
+                else ""
+            ),
+            chief_complaints=_escape(document_sections[CHIEF_COMPLAINTS]),
+            clinical_history=_escape(document_sections[CLINICAL_HISTORY]),
+            examination_findings=_escape(document_sections[EXAMINATION_FINDINGS]),
+            condition_at_discharge=_escape(document_sections["condition_at_discharge"]),
+            diagnosis=_escape(document_sections[FINAL_DIAGNOSIS]),
+            investigation=_escape(document_sections[INVESTIGATIONS]),
+            procedures_and_treatment=_escape(document_sections[PROCEDURES_AND_TREATMENT]),
+            treatment_advised=_medication_rows(document_sections[DISCHARGE_MEDICATIONS]),
             follow_up_date=_escape(_follow_up_dates(follow_up_section)),
             advice_on_follow_up=_escape(follow_up_section),
+            investigation_advised_on_fu=_escape(document_sections["investigation_advised_on_fu"]),
+            advice_at_discharge=_escape(document_sections["advice_at_discharge"]),
+            emergency_instructions=_escape(document_sections["emergency_instructions"]),
+            emergency_contact=_escape(document_sections["emergency_contact"]),
             discharge_summary_finalized_by=_escape(approval_user or ""),
         )
         pdf_bytes = create_pdf_template(template_data)
@@ -200,6 +275,7 @@ def generate_discharge_summary_pdf(
         raise PDFGenerationError(str(exc)) from exc
 
 
+@measure_operation("document_generation.docx")
 def generate_discharge_summary_docx(
     *,
     db_session,
@@ -246,24 +322,12 @@ def generate_discharge_summary_docx(
         hospital_address = hospital_profile.settings.get("hospital_address") or hospital_address
         hospital_phone = hospital_profile.settings.get("hospital_phone") or hospital_phone
 
-    patient_section = _section_text(sections, "patient_and_encounter_details")
-    admission_section = _section_text(sections, "admission_details")
-    follow_up_section = _section_text(sections, "follow_up_instructions")
+    document_sections = _document_section_texts(sections)
+    patient_section = document_sections[PATIENT_AND_ENCOUNTER_DETAILS]
+    admission_section = document_sections[ADMISSION_DETAILS]
+    follow_up_section = document_sections[FOLLOW_UP_INSTRUCTIONS]
 
-    # Read hospital logo and emblem images from project static assets
-    _module_dir = os.path.dirname(os.path.abspath(__file__))  # backend/app/services
-    _project_root = os.path.dirname(os.path.dirname(_module_dir))  # backend
-    _images_dir = os.path.join(_project_root, 'app', 'static', 'images')
-    _hospital_logo: bytes | None = None
-    _hospital_emblem: bytes | None = None
-    _logo_path = os.path.join(_images_dir, 'hospital_logo.png')
-    _emblem_path = os.path.join(_images_dir, 'hospital_emblem.png')
-    if os.path.exists(_logo_path):
-        with open(_logo_path, 'rb') as _f:
-            _hospital_logo = _f.read()
-    if os.path.exists(_emblem_path):
-        with open(_emblem_path, 'rb') as _f:
-            _hospital_emblem = _f.read()
+    _hospital_logo, _hospital_emblem = _load_hospital_branding_assets()
 
     approval_user = db_session.scalar(
         select(User.username)
@@ -455,20 +519,44 @@ def generate_discharge_summary_docx(
 
     # Build patient rows (matching PDF order)
     rows_data = [
-        ("UHID No.:", _escape(_label_value(patient_section, "Medical Record Number") or patient.patient_code),
-         "IPD No.:", encounter.encounter_number),
-        ("Name of Patient:", patient.name,
-         "Age:", _escape(_label_value(patient_section, "Age"))),
-        ("Address:", "",
-         "Gender:", _escape(_label_value(patient_section, "Gender"))),
+        ("UHID No.:", _escape(
+            _label_value_or_fallback(patient_section, "Medical Record Number", patient.patient_code)
+        ),
+         "IPD No.:", _escape(
+            _label_value_or_fallback(patient_section, "IPD Number", encounter.encounter_number)
+        )),
+        ("Name of Patient:", _escape(
+            _label_value_or_fallback(patient_section, "Patient Name", patient.name)
+        ),
+         "Age:", _escape(_label_value(patient_section, "Age") or "")),
+        ("Date of Birth:", _escape(_label_value(patient_section, "Date of Birth") or ""),
+         "Gender:", _escape(_label_value(patient_section, "Gender") or "")),
+        ("Address:", _escape(_label_value(patient_section, "Address") or ""),
+         "", ""),
         ("Treating Consultant:", _escape(approval_user or ""),
          "Ref. By:", ""),
         ("TPA:", "",
          "Insurance:", ""),
-        ("Date of Admission:", _escape(_format_date(encounter.admission_date) or _label_value(admission_section, "Admission Date")),
-         "Time:", _escape(_format_time(encounter.admission_date))),
-        ("Date of Discharge:", _escape(_format_date(encounter.discharge_date) or _label_value(admission_section, "Discharge Date")),
-         "Time:", _escape(_format_time(encounter.discharge_date))),
+        ("Date of Admission:", _escape(
+            _label_value_or_fallback(
+                admission_section, "Admission Date", _format_date(encounter.admission_date)
+            )
+        ),
+         "Time:", _escape(
+            _label_value_or_fallback(
+                admission_section, "Admission Time", _format_time(encounter.admission_date)
+            )
+        )),
+        ("Date of Discharge:", _escape(
+            _label_value_or_fallback(
+                admission_section, "Discharge Date", _format_date(encounter.discharge_date)
+            )
+        ),
+         "Time:", _escape(
+            _label_value_or_fallback(
+                admission_section, "Discharge Time", _format_time(encounter.discharge_date)
+            )
+        )),
     ]
     for label1, val1, label2, val2 in rows_data:
         row = add_patient_row(label1, val1)
@@ -479,6 +567,19 @@ def generate_discharge_summary_docx(
         if row._element is not patient_table.rows[-1]._element:
             for cell in row.cells:
                 set_cell_borders(cell, edges=("bottom",), sz=4, color="808080")
+
+    if _section_needs_raw_display(
+        patient_section,
+        {"patient name", "address", "date of birth", "gender", "medical record number", "age", "ipd number"},
+    ):
+        add_section_title("PATIENT AND ENCOUNTER DETAILS", space_before=6, space_after=2)
+        add_body_text(patient_section)
+    if _section_needs_raw_display(
+        admission_section,
+        {"admission date", "discharge date", "admission time", "discharge time"},
+    ):
+        add_section_title("ADMISSION DETAILS", space_before=6, space_after=2)
+        add_body_text(admission_section)
 
     # Set column widths on all rows
     for row in patient_table.rows:
@@ -515,21 +616,17 @@ def generate_discharge_summary_docx(
 
     # ---------- Clinical sections ----------
     section_titles = [
-        ("CHIEF COMPLAINTS", "chief_complaints"),
-        ("CLINICAL HISTORY", "clinical_history"),
-        ("EXAMINATION FINDINGS", "examination_findings"),
+        ("CHIEF COMPLAINTS", CHIEF_COMPLAINTS),
+        ("CLINICAL HISTORY", CLINICAL_HISTORY),
+        ("EXAMINATION FINDINGS", EXAMINATION_FINDINGS),
         ("CONDITION AT THE TIME OF DISCHARGE", "condition_at_discharge"),
-        ("DIAGNOSIS", "diagnosis"),
-        ("INVESTIGATION", "investigations"),
+        ("DIAGNOSIS", FINAL_DIAGNOSIS),
+        ("INVESTIGATION", INVESTIGATIONS),
     ]
 
     for title_text, section_key in section_titles:
         add_section_title(title_text, space_before=6, space_after=2)
-        section_text_value = _section_text(sections, section_key)
-        if section_key == "condition_at_discharge":
-            section_text_value = encounter.discharge_condition or section_text_value
-        if section_key == "diagnosis":
-            section_text_value = _section_text(sections, "final_diagnosis") or section_text_value
+        section_text_value = document_sections[section_key]
         add_body_text(section_text_value or "—")
 
     # ---------- Treatment Given ----------
@@ -539,7 +636,8 @@ def generate_discharge_summary_docx(
     add_paragraph("Notes: M: Morning, A: Afternoon, E: Evening, N: Night, AF: After Food, BF: Before Food",
                   size=6.5, space_after=2)
 
-    treatment_given_rows = _medication_rows(_section_text(sections, "discharge_medications"))
+    treatment_given_rows = _medication_rows(document_sections[DISCHARGE_MEDICATIONS])
+    treatment_advised_rows = treatment_given_rows
     if treatment_given_rows:
         med_table = doc.add_table(rows=1, cols=10)
         med_table.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -618,13 +716,14 @@ def generate_discharge_summary_docx(
         tbl_pr.addnext(tbl_grid)
 
         # Procedures and treatment
-        procedures = _section_text(sections, "procedures_and_treatment")
-        if procedures:
-            add_paragraph("", space_after=2)
-            add_section_title("PROCEDURES AND TREATMENT", space_before=6, space_after=2)
-            add_body_text(procedures)
     else:
         add_body_text("—")
+
+    procedures = document_sections[PROCEDURES_AND_TREATMENT]
+    if procedures:
+        add_paragraph("", space_after=2)
+        add_section_title("PROCEDURES AND TREATMENT", space_before=6, space_after=2)
+        add_body_text(procedures)
 
     # ---------- Page break ----------
     doc.add_page_break()
@@ -644,7 +743,6 @@ def generate_discharge_summary_docx(
     add_paragraph("Notes: M: Morning, A: Afternoon, E: Evening, N: Night, AF: After Food, BF: Before Food",
                   size=6.5, space_after=2)
 
-    treatment_advised_rows = _medication_rows(_section_text(sections, "discharge_medications"))
     if treatment_advised_rows:
         med_table2 = doc.add_table(rows=1, cols=10)
         med_table2.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -722,10 +820,10 @@ def generate_discharge_summary_docx(
 
     # Advice On Follow Up
     add_section_title("ADVICE ON FOLLOW UP", space_before=6, space_after=2)
-    add_body_text(_section_text(sections, "advice_on_follow_up") or "—")
+    add_body_text(follow_up_section or "—")
 
     # Warning Signs and Return Precautions
-    warning_text = _section_text(sections, "advice_on_follow_up") or ""
+    warning_text = follow_up_section
     if "Return precautions:" in warning_text:
         add_section_title("WARNING SIGNS AND RETURN PRECAUTIONS", space_before=6, space_after=2)
         add_body_text(warning_text)
@@ -742,11 +840,11 @@ def generate_discharge_summary_docx(
 
     # Investigation Advised On F/U
     add_section_title("INVESTIGATION ADVISED ON F/U", space_before=6, space_after=2)
-    add_body_text(_section_text(sections, "investigation_advised_on_fu") or "—")
+    add_body_text(document_sections["investigation_advised_on_fu"] or "—")
 
     # Advice at Discharge
     add_section_title("ADVICE AT DISCHARGE", space_before=6, space_after=2)
-    add_body_text(_section_text(sections, "advice_at_discharge") or "—")
+    add_body_text(document_sections["advice_at_discharge"] or "—")
 
     # Discharge Summary Finalized By
     add_section_title("DISCHARGE SUMMARY FINALIZED BY", space_before=6, space_after=2)
@@ -754,12 +852,12 @@ def generate_discharge_summary_docx(
     add_body_text(finalized_by_name or "—")
 
     # Emergency instructions
-    emergency = _section_text(sections, "emergency_instructions")
+    emergency = document_sections["emergency_instructions"]
     if emergency:
         add_section_title("EMERGENCY MEDICAL ATTENTION", space_before=6, space_after=2)
         add_body_text(emergency)
 
-    emergency_contact = _section_text(sections, "emergency_contact")
+    emergency_contact = document_sections["emergency_contact"]
     if emergency_contact:
         add_section_title("EMERGENCY CONTACT", space_before=6, space_after=2)
         add_body_text(emergency_contact)
@@ -1113,8 +1211,7 @@ def generate_discharge_summary_docx(
     # Save to bytes
     buffer = BytesIO()
     doc.save(buffer)
-    buffer.seek(0)
-    return buffer.read()
+    return buffer.getvalue()
 
 
 def _build_docx_header(header, hospital_name, hospital_address,
@@ -1344,12 +1441,49 @@ def _section_text(sections: dict, key: str) -> str:
     return section.get("text", "") if isinstance(section, dict) and isinstance(section.get("text", ""), str) else ""
 
 
-def _label_value(text: str, label: str) -> str:
+def _document_section_texts(sections: dict) -> dict[str, str]:
+    values = {key: _section_text(sections, key) for key in CANONICAL_DRAFT_SECTION_KEYS}
+    optional_keys = (
+        CHIEF_COMPLAINTS,
+        "condition_at_discharge",
+        "investigation_advised_on_fu",
+        "advice_at_discharge",
+        "emergency_instructions",
+        "emergency_contact",
+    )
+    values.update({key: _section_text(sections, key) for key in optional_keys})
+    if FINAL_DIAGNOSIS not in sections:
+        values[FINAL_DIAGNOSIS] = _section_text(sections, "diagnosis")
+    if FOLLOW_UP_INSTRUCTIONS not in sections:
+        values[FOLLOW_UP_INSTRUCTIONS] = _section_text(sections, "advice_on_follow_up")
+    return values
+
+
+def _section_needs_raw_display(text: str, recognized_labels: set[str]) -> bool:
+    if not text.strip():
+        return False
+    labels = {label.casefold() for label in recognized_labels}
+    seen: set[str] = set()
+    for part in re.split(r"\s*\|\s*", text):
+        key, separator, _ = part.partition(":")
+        normalized = key.strip().casefold()
+        if not separator or normalized not in labels or normalized in seen:
+            return True
+        seen.add(normalized)
+    return False
+
+
+def _label_value(text: str, label: str) -> str | None:
     for part in re.split(r"\s*\|\s*", text):
         key, separator, value = part.partition(":")
         if separator and key.strip().casefold() == label.casefold():
             return value.strip()
-    return ""
+    return None
+
+
+def _label_value_or_fallback(text: str, label: str, fallback: str) -> str:
+    value = _label_value(text, label)
+    return fallback if value is None else value
 
 
 def _format_date(value) -> str:
@@ -1375,16 +1509,29 @@ def _medication_rows(text: str) -> list[dict[str, str]]:
             if not separator:
                 continue
             normalized = key.strip().casefold()
-            if normalized == "dosage":
-                fields["instructions"] = value.strip()
+            if normalized in ("strength", "dosage", "frequency"):
+                instruction = f"{key.strip()}: {value.strip()}"
+                fields["instructions"] = "; ".join(
+                    filter(None, (fields["instructions"], instruction))
+                )
             elif normalized == "route":
                 fields["route"] = value.strip()
-            elif normalized == "frequency":
-                fields["instructions"] = "; ".join(filter(None, (fields["instructions"], value.strip())))
             elif normalized == "duration":
                 fields["duration"] = value.strip()
         if fields["medicine"]:
             rows.append({key: _escape(value) for key, value in fields.items()})
+    if not rows and text.strip():
+        rows.append({
+            "medicine": _escape(text.strip()),
+            "route": "",
+            "m_qty": "",
+            "a_qty": "",
+            "e_qty": "",
+            "n_qty": "",
+            "af_bf": "",
+            "duration": "",
+            "instructions": "",
+        })
     return rows
 
 
