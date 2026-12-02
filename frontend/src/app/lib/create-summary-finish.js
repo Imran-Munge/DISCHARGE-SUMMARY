@@ -159,4 +159,10 @@ function processingTimeline(uploads, finishState, response, pdfStatus, doctorRev
   ];
 }
 
-module.exports = { isValidEncounterId, assertPersistedDraft, isReviewablePersistedDraft, finishSummary, createFinishRunner, processingTimeline };
+function formatSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+module.exports = { isValidEncounterId, assertPersistedDraft, isReviewablePersistedDraft, finishSummary, createFinishRunner, processingTimeline, formatSize };
