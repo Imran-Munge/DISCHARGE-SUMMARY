@@ -668,10 +668,7 @@ class DraftSection(UUIDPrimaryKey, Timestamped, Base):
 
 
 class DraftVersion(UUIDPrimaryKey, Timestamped, Base):
-    """Immutable snapshot of a discharge summary version.
-
-    Approved versions are never modified; corrections create a new version.
-    """
+    """Versioned discharge-summary snapshot with optimistic edit concurrency."""
 
     __tablename__ = "draft_versions"
     __table_args__ = (
@@ -708,6 +705,7 @@ class DraftVersion(UUIDPrimaryKey, Timestamped, Base):
     encounter_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     generation_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     version_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    content_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft", server_default="draft")
     content: Mapped[dict[str, Any]] = mapped_column(JSONValue, nullable=False, default=dict, server_default="{}")
     source_references: Mapped[list[str]] = mapped_column(JSONList, nullable=False, default=list, server_default="[]")
