@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import { Icon } from "../lib/Icon";
 import { WorkspaceHeader } from "../lib/WorkspaceHeader";
 import { ToastProvider, useToast } from "../lib/Toast";
+import { isReviewablePersistedDraft } from "../lib/create-summary-finish.js";
+import type { DraftDetails, PipelineStatus } from "../create-summary/types";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
@@ -27,7 +29,10 @@ type Encounter = {
   status: string;
   summary: { id: string; status: string; clinical_notes: string | null } | null;
   updated_at: string;
+  draft_version_id?: string;
 };
+
+type ResumableEncounter = Encounter & { draft_version_id: string };
 
 function canDeleteDraft(encounter: Encounter) {
   return encounter.summary?.status === "draft" || encounter.summary?.status === "in_review";
@@ -114,7 +119,25 @@ function DraftsPageInner() {
       try {
         const rows = await requestJson<Encounter[]>("/v1/encounters/drafts");
         if (cancelled) return;
-        setDrafts(rows);
+        const resumableRows: Array<ResumableEncounter | null> = await Promise.all(rows.map(async (row) => {
+          try {
+            const status = await requestJson<PipelineStatus>(
+              `/v1/encounters/${encodeURIComponent(row.id)}/pipeline-status`
+            );
+            if (status.job_status !== "completed" || !status.draft_exists || !status.draft_version_id) return null;
+            const draftQuery = new URLSearchParams({ draft_version_id: status.draft_version_id });
+            if (status.execution_id) draftQuery.set("execution_id", status.execution_id);
+            const draft = await requestJson<DraftDetails>(
+              `/v1/encounters/${encodeURIComponent(row.id)}/draft?${draftQuery.toString()}`
+            );
+            return draft.draft_version_id && isReviewablePersistedDraft(status, draft, row.id)
+              ? { ...row, draft_version_id: draft.draft_version_id }
+              : null;
+          } catch {
+            return null;
+          }
+        }));
+        if (!cancelled) setDrafts(resumableRows.filter((row): row is ResumableEncounter => row !== null));
       } catch (error) {
         if (!cancelled) showErrorToast(error instanceof Error ? error.message : "Unable to load drafts.");
       } finally {
@@ -126,7 +149,15 @@ function DraftsPageInner() {
   }, [showErrorToast]);
 
   async function handleContinue(draft: Encounter) {
-    router.push(`/create-summary?draft_id=${draft.id}`);
+    if (!draft.draft_version_id) {
+      showErrorToast("The saved draft version could not be confirmed. Refresh the list and try again.");
+      return;
+    }
+    const query = new URLSearchParams({
+      draft_id: draft.id,
+      draft_version_id: draft.draft_version_id,
+    });
+    router.push(`/create-summary?${query.toString()}`);
   }
 
   function openConfirmDelete(draftId: string) {
