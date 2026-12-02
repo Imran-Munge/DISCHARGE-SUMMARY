@@ -181,6 +181,7 @@ class UploadScanPipelineTests(unittest.TestCase):
             identity = SimpleNamespace(user=SimpleNamespace(id=self.user_id))
             storage = MagicMock()
             with patch("app.api.uploads.get_upload_storage", return_value=storage), \
+                 patch.object(settings, "MALWARE_SCANNING_ENABLED", False), \
                  patch("app.api.uploads.finalize_upload", return_value=f"discharge-uploads/{self.tenant_id}/{self.upload_id}"):
                 response = complete_upload(self.tenant_id, self.upload_id, request, None, identity, db)
             self.assertEqual(response.status, "ready")
@@ -409,8 +410,8 @@ class UploadScanPipelineTests(unittest.TestCase):
             rows = list_encounter_uploads(self.tenant_id, encounter.id, identity, db)
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0].upload_id, self.upload_id)
-            self.assertEqual(rows[0].status, "ready")
-            self.assertTrue(rows[0].processing_eligible)
+            self.assertEqual(rows[0].status, "quarantined")
+            self.assertFalse(rows[0].processing_eligible)
 
     def test_completion_is_tenant_scoped_and_rejects_non_pending_uploads(self):
         self._make_pending()
@@ -457,7 +458,8 @@ class UploadScanPipelineTests(unittest.TestCase):
             storage = MagicMock()
             with patch("app.api.uploads.get_upload_storage", return_value=storage), \
                  patch("app.api.uploads.finalize_upload", return_value=f"discharge-uploads/{self.tenant_id}/{self.upload_id}"), \
-                 patch("app.api.uploads.record_event", side_effect=fail_after_audit):
+                 patch("app.api.uploads.record_event", side_effect=fail_after_audit), \
+                 patch.object(settings, "MALWARE_SCANNING_ENABLED", False):
                 with self.assertRaises(HTTPException) as caught:
                     complete_upload(self.tenant_id, self.upload_id, request, None, identity, db)
             self.assertEqual(caught.exception.status_code, 503)
@@ -569,12 +571,9 @@ class UploadScanPipelineTests(unittest.TestCase):
         with Session(self.engine) as db:
             # Different tenant cannot see the upload
             self.assertIsNone(_get_upload(db, tenant_id=uuid4(), upload_id=self.upload_id))
-            # Same tenant can see quarantined upload
+            # Quarantined uploads cannot pass the AI gate while scanning is enabled.
             upload = _get_upload(db, tenant_id=self.tenant_id, upload_id=self.upload_id)
-            self.assertIsNotNone(upload)
-            self.assertEqual(upload.id, self.upload_id)
-            self.assertEqual(upload.tenant_id, self.tenant_id)
-            self.assertEqual(upload.status, "quarantined")
+            self.assertIsNone(upload)
 
     def test_clamd_protocol_clean_and_infected(self):
         for reply, expected in ((b"stream: OK\0", "clean"), (b"stream: Eicar FOUND\0", "infected")):
