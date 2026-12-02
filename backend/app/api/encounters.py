@@ -40,7 +40,13 @@ from app.services.ai.pipeline import PipelineOrchestrator
 from app.services.audit import record_event
 from app.services.pdf import generate_discharge_summary_pdf, generate_discharge_summary_docx, get_pdf_download_url
 from app.services.storage import StorageUnavailable
-from app.services.storage_factory import create_word_download_url, store_word
+from app.services.storage_factory import (
+    create_word_download_url,
+    delete_pdf,
+    delete_upload,
+    delete_word,
+    store_word,
+)
 from app.services.validation_acknowledgment import (
     acknowledged_findings,
     approval_comments,
@@ -1926,8 +1932,16 @@ def update_encounter(
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_tenant_db),
 ):
-    encounter = _get(db, encounter_id)
-    patient = db.get(Patient, encounter.patient_id)
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    encounter = _get(db, encounter_id, tenant_id)
+    patient = db.scalar(
+        select(Patient).where(
+            Patient.id == encounter.patient_id,
+            Patient.tenant_id == tenant_id,
+        )
+    )
+    if patient is None:
+        raise HTTPException(status_code=404, detail="Encounter not found")
     summary = encounter.summary
     if summary and summary.status == "approved":
         raise HTTPException(status_code=409, detail="An approved summary cannot be edited")
@@ -1973,18 +1987,13 @@ def delete_all_drafts(
         .options(joinedload(Encounter.summary))
         .where(Encounter.id.in_(eligible_encounter_ids))
     ).all()
-    uploads = (
-        db.scalars(
-            select(UploadObject).where(
-                UploadObject.tenant_id == tenant_id,
-                UploadObject.encounter_id.in_(eligible_encounter_ids),
-            )
-        ).all()
-        if draft_encounters
-        else []
+    uploads, generated_pdfs = _delete_encounter_storage(
+        db, tenant_id, [encounter.id for encounter in draft_encounters]
     )
     for upload in uploads:
         db.delete(upload)
+    for generated_pdf in generated_pdfs:
+        db.delete(generated_pdf)
 
     deleted_count = 0
     for encounter in draft_encounters:
@@ -2002,6 +2011,52 @@ def delete_all_drafts(
     return {"deleted_count": deleted_count}
 
 
+def _delete_encounter_storage(
+    db: Session,
+    tenant_id: UUID,
+    encounter_ids: list[UUID],
+) -> tuple[list[UploadObject], list[GeneratedPDF]]:
+    if not encounter_ids:
+        return [], []
+
+    uploads = db.scalars(
+        select(UploadObject).where(
+            UploadObject.tenant_id == tenant_id,
+            UploadObject.encounter_id.in_(encounter_ids),
+        )
+    ).all()
+    versions = db.scalars(
+        select(DraftVersion).where(
+            DraftVersion.tenant_id == tenant_id,
+            DraftVersion.encounter_id.in_(encounter_ids),
+        )
+    ).all()
+    generated_pdfs = db.scalars(
+        select(GeneratedPDF).where(
+            GeneratedPDF.tenant_id == tenant_id,
+            GeneratedPDF.encounter_id.in_(encounter_ids),
+        )
+    ).all()
+
+    try:
+        for upload in uploads:
+            if not upload.storage_key.startswith("pending/"):
+                delete_upload(upload.storage_key, upload.content_type, tenant_id)
+        for generated_pdf in generated_pdfs:
+            delete_pdf(generated_pdf.storage_key, tenant_id)
+        for version in versions:
+            delete_word(
+                f"generated-words/{tenant_id}/{version.encounter_id}/versions/{version.id}",
+                tenant_id,
+            )
+    except StorageUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Associated private files could not be deleted; the clinical records were retained.",
+        ) from exc
+    return uploads, generated_pdfs
+
+
 @router.delete("/encounters/{encounter_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_encounter(
     encounter_id: UUID,
@@ -2014,14 +2069,11 @@ def delete_encounter(
     summary = encounter.summary
     if summary and summary.status not in ("draft", "in_review"):
         raise HTTPException(status_code=409, detail="Only draft summaries can be deleted")
-    # Delete associated uploads for this encounter in this tenant
-    uploads = db.scalars(
-        select(UploadObject).where(
-            UploadObject.encounter_id == encounter_id
-        )
-    ).all()
+    uploads, generated_pdfs = _delete_encounter_storage(db, tenant_id, [encounter_id])
     for upload in uploads:
         db.delete(upload)
+    for generated_pdf in generated_pdfs:
+        db.delete(generated_pdf)
     # Delete the summary (cascades via relationship)
     if summary:
         db.delete(summary)
