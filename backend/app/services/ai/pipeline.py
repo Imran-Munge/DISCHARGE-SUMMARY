@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.performance import measure_operation
 from app.services.ai.contracts import EncounterContext, EvidenceSourceInfo, GenerationResult
 from app.services.ai.document_extractor import DocumentExtractorService
 from app.services.ai.extraction_contracts import DocumentExtractionResult, ExtractionStatus
@@ -239,6 +240,7 @@ class PipelineOrchestrator:
         self.generation_service = generation_service
         self.validation_service = validation_service
 
+    @measure_operation("document_processing.pipeline")
     def process_encounter(
         self,
         *,
@@ -923,6 +925,7 @@ class PipelineOrchestrator:
 
         return result
 
+    @measure_operation("background.document_processing_job")
     def process_encounter_with_job(
         self,
         *,
