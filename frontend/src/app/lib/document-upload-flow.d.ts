@@ -11,6 +11,7 @@ export function uploadDocumentFile(options: {
   encounterId: string;
   api: (path: string, init?: RequestInit) => Promise<unknown>;
   fetcher?: typeof fetch;
+  xhrFactory?: () => XMLHttpRequest;
   onUploadId: (id: string) => void;
   onProgress: (progress: number) => void;
   onUnauthorized?: () => void;
