@@ -237,6 +237,7 @@ class PDFTemplateData(BaseModel):
     ipd_number: str = ""
     patient_name: str = ""
     address: str = ""
+    date_of_birth: str = ""
     age: str = ""
     gender: str = ""
     treating_consultant: str = ""
@@ -247,6 +248,8 @@ class PDFTemplateData(BaseModel):
     admission_time: str = ""
     discharge_date: str = ""
     discharge_time: str = ""
+    patient_and_encounter_details_note: str = ""
+    admission_details_note: str = ""
 
     # Clinical sections
     chief_complaints: str = ""
