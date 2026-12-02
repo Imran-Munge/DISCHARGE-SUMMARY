@@ -8,8 +8,10 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
-from sqlalchemy import func, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.authz import AuthenticatedUser, get_authenticated_user, require_trusted_origin, token_digest
@@ -461,6 +463,66 @@ def _request_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _increment_password_login_counter(
+    db: Session,
+    scope: str,
+    scope_key: str,
+    window_seconds: int,
+    now: datetime,
+) -> int:
+    window_start_epoch = int(now.timestamp()) // window_seconds * window_seconds
+    window_started_at = datetime.fromtimestamp(window_start_epoch, timezone.utc)
+    values = {
+        "scope": scope,
+        "scope_key": scope_key,
+        "window_started_at": window_started_at,
+        "window_expires_at": window_started_at + timedelta(seconds=window_seconds),
+        "send_count": 1,
+    }
+    table = SmsSendCounter.__table__
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
+        statement = postgresql_insert(table).values(**values)
+    elif dialect == "sqlite":
+        statement = sqlite_insert(table).values(**values)
+    else:
+        raise RuntimeError("Password login throttling requires PostgreSQL or SQLite")
+    statement = statement.on_conflict_do_update(
+        index_elements=[
+            table.c.scope,
+            table.c.scope_key,
+            table.c.window_started_at,
+        ],
+        set_={"send_count": table.c.send_count + 1},
+    ).returning(table.c.send_count)
+    return int(db.execute(statement).scalar_one())
+
+
+def _password_login_allowed(
+    db: Session,
+    username: str,
+    user: User | None,
+    ip_address: str,
+    now: datetime,
+) -> tuple[bool, str]:
+    db.execute(delete(SmsSendCounter).where(SmsSendCounter.window_expires_at <= now))
+    user_key = _digest(
+        f"account:{user.id}" if user is not None else f"username:{username}"
+    )
+    ip_key = _digest(f"ip:{ip_address}")
+    user_attempts = _increment_password_login_counter(
+        db, "login_username", user_key, settings.PASSWORD_LOGIN_USER_WINDOW_SECONDS, now
+    )
+    ip_attempts = _increment_password_login_counter(
+        db, "login_ip", ip_key, settings.PASSWORD_LOGIN_IP_WINDOW_SECONDS, now
+    )
+    return (
+        user_attempts <= settings.PASSWORD_LOGIN_USER_LIMIT
+        and ip_attempts <= settings.PASSWORD_LOGIN_IP_LIMIT,
+        user_key,
+    )
+
+
 def _active_rate_counter(
     db: Session,
     scope: str,
@@ -869,9 +931,47 @@ def password_login(
 ) -> LoginResponse:
     username = payload.username.strip().lower()
     user = db.scalar(select(User).where((func.lower(User.username) == username) | (func.lower(User.email) == username)))
-    if user is None or (user.email is not None and user.email.strip().lower() == settings.PLATFORM_ADMIN_EMAIL.strip().lower()) or user.status != "active" or not user.email_verified or not user.password_hash or not verify_password(payload.password, user.password_hash) or not _has_access(db, user):
+    now = datetime.now(timezone.utc)
+    try:
+        login_allowed, user_rate_key = _password_login_allowed(
+            db, username, user, _request_ip(request), now
+        )
+    except (RuntimeError, SQLAlchemyError) as exc:
         db.rollback()
+        logger.error("password_login_throttle_failed error_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Sign-in is temporarily unavailable") from exc
+    if not login_allowed:
+        record_event(
+            db,
+            action="auth.password_login",
+            resource_type="authentication",
+            outcome="denied",
+            reason_code="rate_limited",
+            request_id=request.headers.get("x-request-id"),
+        )
+        db.commit()
+        raise HTTPException(status_code=429, detail="Too many sign-in attempts. Try again later.")
+
+    valid_password = bool(
+        user is not None
+        and user.status == "active"
+        and user.email_verified
+        and user.password_hash
+        and not (
+            user.email is not None
+            and user.email.strip().lower() == settings.PLATFORM_ADMIN_EMAIL.strip().lower()
+        )
+        and verify_password(payload.password, user.password_hash)
+    )
+    if not valid_password or user is None or not _has_access(db, user):
+        db.commit()
         raise HTTPException(status_code=401, detail="Username or password is incorrect")
+    db.execute(
+        delete(SmsSendCounter).where(
+            SmsSendCounter.scope == "login_username",
+            SmsSendCounter.scope_key == user_rate_key,
+        )
+    )
     _set_session(response, db, user, request)
     user_response = _current_user_response(db, user)
     db.commit()
