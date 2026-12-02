@@ -294,7 +294,8 @@ class EncounterWorkflowTests(unittest.TestCase):
             # Add an upload
             upload = UploadObject(
                 tenant_id=tenant.id, encounter_id=encounter_id, uploaded_by_user_id=user.id,
-                original_filename="test.pdf", storage_key="asset-key", content_type="application/pdf",
+                original_filename="test.pdf", storage_key=f"discharge-uploads/{tenant.id}/{uuid4()}",
+                content_type="application/pdf",
                 expected_bytes=10, checksum_sha256="A" * 43 + "=", status="clean"
             )
             db.add(upload)
@@ -302,10 +303,42 @@ class EncounterWorkflowTests(unittest.TestCase):
             upload_id = upload.id
 
             # Delete the draft encounter
-            delete_encounter(encounter_id, identity, db)
+            with patch("app.api.encounters.delete_upload") as delete_upload_mock:
+                delete_encounter(encounter_id, identity, db)
 
             # Verify upload is deleted
             self.assertIsNone(db.get(UploadObject, upload_id))
+            delete_upload_mock.assert_called_once_with(
+                upload.storage_key, upload.content_type, tenant.id
+            )
+
+    def test_delete_draft_encounter_retains_records_when_r2_cleanup_fails(self) -> None:
+        with Session(self.engine) as db:
+            tenant, user, patient, identity = self.workspace(db)
+            encounter = create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+            upload = UploadObject(
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                uploaded_by_user_id=user.id,
+                original_filename="test.pdf",
+                storage_key=f"discharge-uploads/{tenant.id}/{uuid4()}",
+                content_type="application/pdf",
+                expected_bytes=10,
+                checksum_sha256="A" * 43 + "=",
+                status="clean",
+            )
+            db.add(upload)
+            db.commit()
+
+            with patch(
+                "app.api.encounters.delete_upload",
+                side_effect=StorageUnavailable("storage unavailable"),
+            ), self.assertRaises(HTTPException) as caught:
+                delete_encounter(encounter.id, identity, db)
+
+            self.assertEqual(caught.exception.status_code, 503)
+            self.assertIsNotNone(db.get(Encounter, encounter.id))
+            self.assertIsNotNone(db.get(UploadObject, upload.id))
 
     def test_delete_approved_encounter_returns_409(self) -> None:
         with Session(self.engine) as db:
@@ -344,6 +377,27 @@ class EncounterWorkflowTests(unittest.TestCase):
             # Verify encounter still exists for original tenant
             self.assertIsNotNone(db.get(Encounter, encounter_id))
 
+    def test_cross_tenant_encounter_update_is_rejected(self) -> None:
+        with Session(self.engine) as db:
+            tenant, user, patient, identity = self.workspace(db, "Tenant A")
+            encounter_response = create_encounter(EncounterCreate(patient_id=patient.id), identity, db)
+            encounter_id = encounter_response.id
+            original_tenant_id = tenant.id
+
+            _other_tenant, _other_user, _other_patient, other_identity = self.workspace(db, "Tenant B")
+            with self.assertRaises(HTTPException) as caught:
+                update_encounter(
+                    encounter_id,
+                    EncounterUpdate(clinical_notes="unauthorized change"),
+                    other_identity,
+                    db,
+                )
+
+            self.assertEqual(caught.exception.status_code, 404)
+            encounter = db.get(Encounter, encounter_id)
+            self.assertEqual(encounter.tenant_id, original_tenant_id)
+            self.assertIsNone(encounter.summary.clinical_notes)
+
     def test_delete_all_drafts_removes_multiple_drafts(self) -> None:
         with Session(self.engine) as db:
             tenant, user, patient, identity = self.workspace(db)
@@ -379,11 +433,13 @@ class EncounterWorkflowTests(unittest.TestCase):
             db.add_all([upload1, upload2])
             db.commit()
 
-            result = delete_all_drafts(identity, db)
+            with patch("app.api.encounters.delete_upload") as delete_upload_mock:
+                result = delete_all_drafts(identity, db)
             self.assertEqual(result["deleted_count"], 2)
 
             self.assertIsNone(db.get(UploadObject, upload1.id))
             self.assertIsNone(db.get(UploadObject, upload2.id))
+            self.assertEqual(delete_upload_mock.call_count, 2)
 
     def test_delete_all_drafts_tenant_isolation(self) -> None:
         with Session(self.engine) as db:
