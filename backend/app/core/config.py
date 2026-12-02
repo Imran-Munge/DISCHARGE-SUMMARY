@@ -52,6 +52,19 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql://test:test@localhost/test"
     APP_ENV: str = "development"
 
+    # Database connection pool settings
+    # These are calculated for the deployment architecture:
+    # - Main API process: 1 process with pool_size connections
+    # - Scan worker process: 1 separate process with its own pool (via UPLOAD_SCAN_DATABASE_URL)
+    # - Potential AI pipeline workers: N processes (if deployed separately)
+    # Total connections = (main_pool + scan_worker_pool + N * worker_pool) ≤ provider limit
+    # Default provider limit for managed PostgreSQL (e.g., Supabase, Neon, RDS) is often 100-500.
+    # Conservative defaults for a single API + scan worker deployment:
+    DATABASE_POOL_SIZE: int = 10
+    DATABASE_MAX_OVERFLOW: int = 5
+    DATABASE_POOL_TIMEOUT: int = 30
+    DATABASE_POOL_RECYCLE: int = 300
+
     GOOGLE_CLIENT_IDS: str = ""
     APPLE_CLIENT_IDS: str = ""
     APPLE_WEB_CLIENT_ID: str = ""
