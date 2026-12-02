@@ -30,6 +30,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.base import Base
+from app.core.config import settings
 from app.models.identity import (
     AudioTranscription,
     DocumentExtraction,
@@ -223,13 +224,14 @@ class RepositoryPersistenceTests(unittest.TestCase):
                 page_count=2,
             )
 
-            extraction = save_document_extraction(
-                db=db,
-                tenant_id=tenant.id,
-                encounter_id=encounter.id,
-                artifact=artifact,
-                result=result,
-            )
+            with patch.object(settings, "MALWARE_SCANNING_ENABLED", False):
+                extraction = save_document_extraction(
+                    db=db,
+                    tenant_id=tenant.id,
+                    encounter_id=encounter.id,
+                    artifact=artifact,
+                    result=result,
+                )
             db.commit()
 
             # Verify DocumentExtraction row
@@ -325,14 +327,15 @@ class RepositoryPersistenceTests(unittest.TestCase):
                 full_text="Should be persisted when scanning disabled.",
             )
 
-            # Should succeed - quarantined is allowed when scanning disabled
-            extraction = save_document_extraction(
-                db=db,
-                tenant_id=tenant.id,
-                encounter_id=encounter.id,
-                artifact=artifact,
-                result=result,
-            )
+            # Should succeed - quarantined is allowed when scanning disabled.
+            with patch.object(settings, "MALWARE_SCANNING_ENABLED", False):
+                extraction = save_document_extraction(
+                    db=db,
+                    tenant_id=tenant.id,
+                    encounter_id=encounter.id,
+                    artifact=artifact,
+                    result=result,
+                )
             self.assertIsNotNone(extraction.id)
             self.assertEqual(extraction.full_text, "Should be persisted when scanning disabled.")
 
@@ -470,12 +473,13 @@ class RepositoryPersistenceTests(unittest.TestCase):
                 ],
             )
 
-            transcription = save_audio_transcription(
-                db=db,
-                tenant_id=tenant.id,
-                encounter_id=encounter.id,
-                result=result,
-            )
+            with patch.object(settings, "MALWARE_SCANNING_ENABLED", False):
+                transcription = save_audio_transcription(
+                    db=db,
+                    tenant_id=tenant.id,
+                    encounter_id=encounter.id,
+                    result=result,
+                )
             db.commit()
 
             # Verify AudioTranscription row
@@ -536,13 +540,14 @@ class RepositoryPersistenceTests(unittest.TestCase):
                 provider="mock",
             )
 
-            # Should succeed - quarantined is allowed when scanning disabled
-            transcription = save_audio_transcription(
-                db=db,
-                tenant_id=tenant.id,
-                encounter_id=encounter.id,
-                result=result,
-            )
+            # Should succeed - quarantined is allowed when scanning is disabled.
+            with patch.object(settings, "MALWARE_SCANNING_ENABLED", False):
+                transcription = save_audio_transcription(
+                    db=db,
+                    tenant_id=tenant.id,
+                    encounter_id=encounter.id,
+                    result=result,
+                )
             self.assertIsNotNone(transcription.id)
             self.assertEqual(transcription.text, "Should be persisted when scanning disabled.")
 
