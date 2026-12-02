@@ -40,6 +40,7 @@ type DraftDetails = {
   execution_id: string | null;
   summary_status: string;
   version_number: number;
+  content_revision: number;
   sections: Record<string, DraftSection>;
   validation_issues: ValidationIssue[];
   missing_information: string[];
@@ -72,6 +73,8 @@ function ReviewPageInner() {
   const [lastDecision, setLastDecision] = useState<"approved" | "rejected" | "requested_changes" | null>(null);
   const reviewReadyRef = useRef(false);
   const reviewErrorRef = useRef<string | null>(null);
+  const sectionSaveInFlightRef = useRef(false);
+  const decisionInFlightRef = useRef(false);
 
   const showSuccessToast = useCallback((message: string) => addToast(message, "success"), [addToast]);
   const showErrorToast = useCallback((message: string) => addToast(message, "error"), [addToast]);
@@ -111,10 +114,20 @@ function ReviewPageInner() {
       setLoading(true);
       setLoadError(null);
       try {
-        const executionId = new URLSearchParams(window.location.search).get("execution_id");
-        const executionQuery = executionId ? `?execution_id=${encodeURIComponent(executionId)}` : "";
-        const data = await requestJson<DraftDetails>(`/v1/encounters/${encounterId}/draft${executionQuery}`);
-        if (data.encounter_id !== encounterId || (executionId && data.execution_id !== executionId)) {
+        const searchParams = new URLSearchParams(window.location.search);
+        const executionId = searchParams.get("execution_id");
+        const draftVersionId = searchParams.get("draft_version_id");
+        const draftQuery = new URLSearchParams();
+        if (draftVersionId) draftQuery.set("draft_version_id", draftVersionId);
+        if (executionId) draftQuery.set("execution_id", executionId);
+        const data = await requestJson<DraftDetails>(
+          `/v1/encounters/${encounterId}/draft${draftQuery.toString() ? `?${draftQuery.toString()}` : ""}`
+        );
+        if (
+          data.encounter_id !== encounterId ||
+          (executionId && data.execution_id !== executionId) ||
+          (draftVersionId && data.draft_version_id !== draftVersionId)
+        ) {
           throw new Error("The server returned a draft for a different encounter or processing run.");
         }
         if (!data.draft_version_id || !Object.values(data.sections || {}).some((section) => section.text.trim())) {
@@ -158,7 +171,7 @@ function ReviewPageInner() {
           throw new Error("The server did not confirm that doctor review started.");
         }
         const refreshed = await requestJson<DraftDetails>(
-          `/v1/encounters/${encounterId}/draft${draft!.execution_id ? `?execution_id=${encodeURIComponent(draft!.execution_id)}` : ""}`,
+          `/v1/encounters/${encounterId}/draft${reviewQuery(draft!)}`
         );
         if (
           refreshed.encounter_id !== encounterId
@@ -218,20 +231,44 @@ function ReviewPageInner() {
   }
 
   async function editSection(sectionKey: string, text: string) {
-    if (busy) return;
+    if (busy || sectionSaveInFlightRef.current) return;
+    if (!draft || !editSectionKey || editSectionKey !== sectionKey) return;
+    sectionSaveInFlightRef.current = true;
     setBusy(true);
     try {
-      const updated = await requestJson<{ section_key: string; text: string; source_references: string[]; missing_information: string[]; conflicts: string[] }>(
-        `/v1/encounters/${encounterId}/draft/sections/${sectionKey}`,
+      const updated = await requestJson<{
+        encounter_id: string;
+        draft_version_id: string;
+        content_revision: number;
+        section_key: string;
+        text: string;
+        source_references: string[];
+        missing_information: string[];
+        conflicts: string[];
+      }>(
+        `/v1/encounters/${encounterId}/draft/sections/${encodeURIComponent(sectionKey)}`,
         {
           method: "PATCH",
-          body: JSON.stringify({ text }),
+          body: JSON.stringify({
+            draft_version_id: draft.draft_version_id,
+            expected_content_revision: draft.content_revision,
+            text,
+          }),
         },
       );
+      if (
+        updated.encounter_id !== encounterId ||
+        updated.draft_version_id !== draft.draft_version_id ||
+        updated.content_revision !== draft.content_revision + 1 ||
+        updated.section_key !== sectionKey
+      ) {
+        throw new Error("The server did not confirm the requested section update.");
+      }
       setDraft((current) => {
-        if (!current) return current;
+        if (!current || current.draft_version_id !== updated.draft_version_id) return current;
         return {
           ...current,
+          content_revision: updated.content_revision,
           sections: {
             ...current.sections,
             [sectionKey]: {
@@ -250,6 +287,7 @@ function ReviewPageInner() {
     } catch (error) {
       showErrorToast(error instanceof Error ? error.message : "Section could not be updated.");
     } finally {
+      sectionSaveInFlightRef.current = false;
       setBusy(false);
     }
   }
@@ -257,10 +295,13 @@ function ReviewPageInner() {
   async function runPdfGeneration(draftVersionId: string): Promise<boolean> {
     setPdfStatus("generating");
     try {
-      const result = await requestJson<{ encounter_id: string; status: string; generation_date: string | null; download_url: string | null; failure_reason: string | null }>(
+      const result = await requestJson<{ encounter_id: string; draft_version_id: string; status: string; generation_date: string | null; download_url: string | null; failure_reason: string | null }>(
         `/v1/encounters/${encounterId}/pdf/generate?draft_version_id=${encodeURIComponent(draftVersionId)}`,
         { method: "POST" },
       );
+      if (result.encounter_id !== encounterId || result.draft_version_id !== draftVersionId) {
+        throw new Error("The PDF response did not match the reviewed draft version.");
+      }
       if (result.status === "completed" && result.download_url) {
         setPdfStatus("ready");
         setPdfUrl(result.download_url);
@@ -282,18 +323,25 @@ function ReviewPageInner() {
   }
 
   async function generatePDF() {
-    if (busy || !draft) return;
+    if (busy || decisionInFlightRef.current || !draft) return;
+    decisionInFlightRef.current = true;
     setBusy(true);
     try {
       const ok = await runPdfGeneration(draft.draft_version_id);
       if (ok) showSuccessToast("PDF generated successfully");
     } finally {
+      decisionInFlightRef.current = false;
       setBusy(false);
     }
   }
 
   async function approveAndGeneratePdf() {
-    if (busy || !draft) return;
+    if (editSectionKey) {
+      showErrorToast("Save or cancel the active section edit before approving.");
+      return;
+    }
+    if (busy || decisionInFlightRef.current || !draft) return;
+    decisionInFlightRef.current = true;
     setBusy(true);
     try {
       // Determine if explicit acknowledgment of unresolved findings is needed
@@ -303,17 +351,22 @@ function ReviewPageInner() {
       const needsAcknowledgment = blockingFindings.length > 0;
 
       if (draft.summary_status !== "approved") {
-        const result = await requestJson<{ id: string; summary: { status: string } | null }>(
+        const result = await requestJson<{ id: string; draft_version_id: string; summary: { status: string } | null }>(
           `/v1/encounters/${encounterId}/doctor-review${reviewQuery(draft)}`,
           {
             method: "PATCH",
             body: JSON.stringify({
               decision: "approved",
+              expected_content_revision: draft.content_revision,
               acknowledge_unresolved_findings: needsAcknowledgment,
             }),
           },
         );
-        if (result.id !== encounterId || result.summary?.status !== "approved") {
+        if (
+          result.id !== encounterId ||
+          result.draft_version_id !== draft.draft_version_id ||
+          result.summary?.status !== "approved"
+        ) {
           throw new Error("The server did not confirm the requested approval.");
         }
         setDraft((current) => (current ? { ...current, summary_status: "approved" } : current));
@@ -328,16 +381,20 @@ function ReviewPageInner() {
     } catch (error) {
       showErrorToast(error instanceof Error ? error.message : "Approval could not be recorded.");
     } finally {
+      decisionInFlightRef.current = false;
       setBusy(false);
     }
   }
 
   async function downloadPDF() {
-    if (!pdfUrl) return;
+    if (!pdfUrl || !draft) return;
     try {
-      const result = await requestJson<{ download_url: string; expires_in_seconds: number }>(
+      const result = await requestJson<{ encounter_id: string; draft_version_id: string; download_url: string; expires_in_seconds: number }>(
         `/v1/encounters/${encounterId}/pdf/download?draft_version_id=${encodeURIComponent(draft!.draft_version_id)}`,
       );
+      if (result.encounter_id !== encounterId || result.draft_version_id !== draft.draft_version_id) {
+        throw new Error("The PDF download did not match the reviewed draft version.");
+      }
       window.location.href = result.download_url;
       showSuccessToast("PDF download started.");
     } catch (error) {
@@ -346,22 +403,28 @@ function ReviewPageInner() {
   }
 
   async function decideReview(decision: "reject" | "request_changes") {
-    if (busy) return;
+    if (busy || decisionInFlightRef.current || !draft) return;
+    decisionInFlightRef.current = true;
     setBusy(true);
     try {
       const apiDecision = decision === "reject" ? "rejected" : "requested_changes";
-      const result = await requestJson<{ id: string; summary: { status: string } | null }>(
-        `/v1/encounters/${encounterId}/doctor-review${draft ? reviewQuery(draft) : ""}`,
+      const result = await requestJson<{ id: string; draft_version_id: string; summary: { status: string } | null }>(
+        `/v1/encounters/${encounterId}/doctor-review${reviewQuery(draft)}`,
         {
           method: "PATCH",
           body: JSON.stringify({
             decision: apiDecision,
+            expected_content_revision: draft?.content_revision,
             acknowledge_unresolved_findings: false,
           }),
         },
       );
       const expectedStatus = "draft";
-      if (result.id !== encounterId || result.summary?.status !== expectedStatus) {
+      if (
+        result.id !== encounterId ||
+        result.draft_version_id !== draft.draft_version_id ||
+        result.summary?.status !== expectedStatus
+      ) {
         throw new Error("The server did not confirm the requested review decision.");
       }
       showSuccessToast(`Summary ${decision} successfully`);
@@ -376,6 +439,7 @@ function ReviewPageInner() {
     } catch (error) {
       showErrorToast(error instanceof Error ? error.message : "Review decision could not be recorded.");
     } finally {
+      decisionInFlightRef.current = false;
       setBusy(false);
     }
   }
@@ -464,7 +528,7 @@ function ReviewPageInner() {
                   className="primary-button approve-button"
                   type="button"
                   onClick={() => void approveAndGeneratePdf()}
-                  disabled={busy}
+                  disabled={busy || Boolean(editSectionKey)}
                 >
                   <Icon name="check" size={16} /> {busy ? "Approving & Generating PDF…" : "Approve and Generate PDF"}
                 </button>
@@ -513,10 +577,10 @@ function ReviewPageInner() {
                     <div className="draft-section-actions">
                       {editSectionKey === sectionKey ? (
                         <>
-                          <button className="secondary-button" type="button" onClick={() => editSection(sectionKey, editText)} disabled={busy}>
+                          <button className="secondary-button" type="button" onClick={() => void editSection(sectionKey, editText)} disabled={busy}>
                             {busy ? "Saving…" : "Save"}
                           </button>
-                          <button className="secondary-button outline" type="button" onClick={() => { setEditSectionKey(null); setEditText(""); }}>
+                          <button className="secondary-button outline" type="button" onClick={() => { setEditSectionKey(null); setEditText(""); }} disabled={busy}>
                             Cancel
                           </button>
                         </>
@@ -524,7 +588,7 @@ function ReviewPageInner() {
                         <button className="secondary-button" type="button" onClick={() => {
                           setEditSectionKey(sectionKey);
                           setEditText(section.text);
-                        }} disabled={busy || draft.summary_status === "approved"}>
+                        }} disabled={busy || Boolean(editSectionKey) || draft.summary_status === "approved"}>
                           Edit
                         </button>
                       )}
