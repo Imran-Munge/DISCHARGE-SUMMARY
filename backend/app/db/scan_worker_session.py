@@ -26,7 +26,17 @@ if settings.UPLOAD_SCAN_DATABASE_URL:
             "(optionally project-qualified as upload_scan_worker.<SUPABASE_PROJECT_ID>)"
         )
 
-    _worker_engine = create_engine(settings.UPLOAD_SCAN_DATABASE_URL, pool_pre_ping=True)
+    # Scan worker uses a smaller pool since it's a single-threaded process.
+    # Total connections = main_pool (10) + scan_pool (3) + overflow (5+2) = 20 max.
+    # Well within typical provider limits (100-500).
+    _worker_engine = create_engine(
+        settings.UPLOAD_SCAN_DATABASE_URL,
+        pool_pre_ping=True,
+        pool_size=3,
+        max_overflow=2,
+        pool_timeout=30,
+        pool_recycle=300,
+    )
 else:
     _worker_engine = None
 
