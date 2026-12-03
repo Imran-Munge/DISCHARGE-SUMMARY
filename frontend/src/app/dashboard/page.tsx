@@ -53,6 +53,7 @@ export default function DashboardPage() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [trend, setTrend] = useState<TrendPoint[]>([]);
   const [encounters, setEncounters] = useState<RecentEncounter[]>([]);
+  const [currentTime, setCurrentTime] = useState<number | null>(null);
   const [period, setPeriod] = useState(30);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -74,6 +75,7 @@ export default function DashboardPage() {
       setStats(await statsRes.json());
       if (trendRes.ok) setTrend(await trendRes.json());
       if (encRes.ok) setEncounters(await encRes.json());
+      setCurrentTime(Date.now());
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Unable to load dashboard data.");
     } finally {
@@ -111,8 +113,8 @@ export default function DashboardPage() {
   // The trend API returns one point per day that had activity, grouped by created_at date.
   // We bucket into periods suited to the selected reporting range.
   const buckets = useMemo(() => {
-    if (!trend.length) return [];
-    const end = new Date();
+    if (!trend.length || currentTime === null) return [];
+    const end = new Date(currentTime);
     end.setUTCHours(0, 0, 0, 0);
     const start = new Date(end);
     start.setUTCDate(start.getUTCDate() - period + 1);
@@ -136,7 +138,7 @@ export default function DashboardPage() {
       out.push({ label, value });
     }
     return out;
-  }, [trend, period]);
+  }, [trend, period, currentTime]);
 
   const maxValue = buckets.length ? Math.max(1, ...buckets.map((b) => b.value)) : 1;
 
@@ -230,7 +232,10 @@ export default function DashboardPage() {
   };
 
   const relativeTime = (iso: string) => {
-    const secs = (Date.now() - new Date(iso).getTime()) / 1000;
+    if (currentTime === null) {
+      return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+    }
+    const secs = (currentTime - new Date(iso).getTime()) / 1000;
     if (secs < 60) return "Just now";
     const hours = Math.floor(secs / 3600);
     if (hours < 24) return `${hours}h ago`;
