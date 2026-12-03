@@ -538,6 +538,7 @@ class AiWorkflowIntegrationTests(unittest.TestCase):
             )
 
             with patch("app.services.ai.pipeline.build_encounter_context", return_value=context), \
+                 patch("app.services.ai.pipeline.get_upload_storage", return_value=MagicMock()), \
                  patch("app.services.ai.pipeline._read_storage_with_retry", return_value=b"%PDF synthetic"):
                 result = orchestrator.process_encounter_with_job(
                     db=db, tenant_id=tenant.id, encounter_id=encounter.id,
