@@ -296,8 +296,6 @@ export function CreateSummaryPageInner() {
     const restoredEncounterId = encounterId;
 
     let cancelled = false;
-    setBusy(true);
-    setNotice("");
 
     async function restoreDraft() {
       try {
@@ -437,25 +435,30 @@ export function CreateSummaryPageInner() {
       }
     }
 
-    void restoreDraft();
-    return () => { cancelled = true; };
+    const restoreTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      setBusy(true);
+      void restoreDraft();
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(restoreTimer);
+    };
   }, []);
 
-  useEffect(() => {
-    if (!patientId) {
-      setSelectedPatient(null);
-      return;
+  function selectPatient(id: string) {
+    const changed = id !== patientId;
+    setPatientId(id);
+    setSelectedPatient(patients.find((item) => item.id === id) || null);
+    if (changed) {
+      setEncounter(null);
+      setStoredUploads([]);
     }
-    const patient = patients.find((item) => item.id === patientId);
-    if (patient) setSelectedPatient(patient);
-  }, [patientId, patients]);
+  }
 
   // Load encounter once for each selected patient.
   useEffect(() => {
-    if (!patientId) {
-      setEncounter(null);
-      return;
-    }
+    if (!patientId) return;
     if (skipNextEncounterLookupForPatientRef.current === patientId) {
       skipNextEncounterLookupForPatientRef.current = null;
       return;
@@ -630,6 +633,9 @@ export function CreateSummaryPageInner() {
       );
       setPatients((current) => [created, ...current]);
       setPatientId(created.id);
+      setSelectedPatient(created);
+      setEncounter(null);
+      setStoredUploads([]);
       setNotice("Patient created successfully.");
       closeAddPatient(true);
     } catch (error) {
@@ -1369,7 +1375,7 @@ export function CreateSummaryPageInner() {
               {step === 1 && (
                 <Step1PatientSelection
                   patientId={patientId}
-                  setPatientId={setPatientId}
+                  setPatientId={selectPatient}
                   selectedPatient={selectedPatient}
                   encounter={encounter}
                   step={step}
