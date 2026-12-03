@@ -28,17 +28,12 @@ router = APIRouter(prefix="/v1/patients", tags=["patients"])
 
 
 def _response(patient: Patient) -> PatientResponse:
-    photo_version = (
-        hashlib.sha256(patient.photo_asset_id.encode()).hexdigest()[:16]
-        if patient.photo_asset_id
-        else None
-    )
     return PatientResponse(
         id=patient.id, patient_code=patient.patient_code, name=patient.name,
         phone=patient.phone, email=patient.email, created_at=patient.created_at,
         photo_url=(
-            f"/v1/patients/{patient.id}/photo?v={photo_version}"
-            if photo_version
+            f"/v1/patients/{patient.id}/photo"
+            if patient.photo_asset_id
             else None
         ),
         archived_at=patient.archived_at,
