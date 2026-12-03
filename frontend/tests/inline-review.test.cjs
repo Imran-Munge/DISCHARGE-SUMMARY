@@ -73,11 +73,13 @@ test("finalizeAndGeneratePdf finalizes via POST /finalize with conditional ackno
   assert.match(block, /issue\.severity === "error" || issue\.severity === "critical"/);
   // Server confirmation of finalized state (not doctor approval).
   assert.match(block, /result\.summary\?\.status !== "finalized"/);
-  // PDF generated from the finalized draft.
-  assert.match(block, /runPdfGeneration\(aiResponse\.draft_version_id\)/);
+  // PDF generation and navigation stay pinned to the server-confirmed version.
+  assert.match(block, /runPdfGeneration\(result\.draft_version_id\)/);
   assert.match(page, /pdf\/generate/);
-  // Navigation to the dedicated download page after generation completes.
-  assert.match(block, /router\.push\(`\/pdf-download\/\$\{encounter\.id\}`\)/);
+  assert.match(
+    block,
+    /router\.push\(`\/pdf-download\/\$\{encounter\.id\}\?draft_version_id=\$\{encodeURIComponent\(result\.draft_version_id\)\}`\)/,
+  );
 });
 
 test("download page shows the success heading and uses the authorized download endpoint", () => {
