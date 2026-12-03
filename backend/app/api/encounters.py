@@ -1121,8 +1121,8 @@ def finalize_summary(
 )
 def get_draft_details(
     encounter_id: UUID,
-    execution_id: UUID | None = Query(default=None),
-    draft_version_id: UUID | None = Query(default=None),
+    execution_id: UUID | None = None,
+    draft_version_id: UUID | None = None,
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_tenant_db),
 ) -> DraftDetailsResponse:
