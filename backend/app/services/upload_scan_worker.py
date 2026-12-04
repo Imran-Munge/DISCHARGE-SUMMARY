@@ -25,7 +25,12 @@ logger = logging.getLogger("upload_scan_worker")
 
 def process_one() -> bool:
     with ScanWorkerSessionLocal() as db:
-        enqueue_backfill(db, settings.MALWARE_SCAN_BATCH_SIZE)
+        try:
+            enqueue_backfill(db, settings.MALWARE_SCAN_BATCH_SIZE)
+        except Exception:
+            # Database connection issues (e.g. pooler auth block) are non-fatal;
+            # log the full traceback for debugging but continue with the scan job.
+            logger.exception("enqueue_backfill failed in scan worker iteration")
     with ScanWorkerSessionLocal() as db:
         claim = claim_scan_job(db)
     if claim is None:
@@ -93,8 +98,9 @@ def main() -> None:
             if not process_one():
                 time.sleep(settings.MALWARE_SCAN_WORKER_POLL_SECONDS)
         except Exception:
-            # Avoid exception details in logs; retry on the next poll.
-            logger.error("scan worker iteration failed")
+            # Log the full traceback so operators can diagnose the root cause
+            # without needing to tail the process output manually.
+            logger.exception("scan worker iteration failed")
             time.sleep(settings.MALWARE_SCAN_WORKER_POLL_SECONDS)
 
 
