@@ -30,6 +30,49 @@ function removeDocumentSelection(items, id) {
   return items.filter((item) => item.id !== id);
 }
 
+const UPLOAD_VALIDATION_MAX_POLLS = 30;
+
+function pendingUploadValidationIds(uploads, expectedUploadIds = []) {
+  const uploadsById = new Map(uploads.map((upload) => [upload.upload_id, upload]));
+  const missingUploadIds = expectedUploadIds.filter((uploadId) => !uploadsById.has(uploadId));
+  const quarantinedUploadIds = uploads
+    .filter((upload) =>
+      upload.status === "quarantined" &&
+      !upload.processing_eligible &&
+      upload.scan_job_status !== "failed"
+    )
+    .map((upload) => upload.upload_id);
+  return [...new Set([...missingUploadIds, ...quarantinedUploadIds])];
+}
+
+function shouldRefreshUploadValidation(uploads, expectedUploadIds = []) {
+  return pendingUploadValidationIds(uploads, expectedUploadIds).length > 0;
+}
+
+function shouldContinueUploadValidationPolling(uploads, expectedUploadIds, pollCount) {
+  return pollCount < UPLOAD_VALIDATION_MAX_POLLS &&
+    shouldRefreshUploadValidation(uploads, expectedUploadIds);
+}
+
+function uploadValidationDetails(upload) {
+  const details = [
+    `Upload status: ${upload.status}`,
+    `scan job: ${upload.scan_job_status || "not reported"}`,
+  ];
+  if (upload.scan_error_code) details.push(`error code: ${upload.scan_error_code}`);
+  if (upload.scan_attempt_count != null && upload.scan_max_attempts != null) {
+    details.push(`attempts: ${upload.scan_attempt_count}/${upload.scan_max_attempts}`);
+  }
+  return details.join("; ");
+}
+
+async function requestUploadScanRetry({ tenantId, uploadId, api }) {
+  return api(
+    `/v1/tenants/${encodeURIComponent(tenantId)}/uploads/${encodeURIComponent(uploadId)}/scan/retry`,
+    { method: "POST" },
+  );
+}
+
 async function ensureDocumentCanBeReplaced(item, deleteReservation) {
   if (item?.state === "uploading") throw new Error("Wait for the current document upload to finish before replacing it.");
   if (item?.uploadId) await deleteReservation(item.uploadId);
@@ -104,5 +147,8 @@ async function uploadDocumentFile({ item, tenantId, encounterId, api, fetcher = 
 
 module.exports = {
   createPdfPreview, createImagePreview, replacePdfPreview, revokeDocumentPreview,
-  replaceDocumentSelection, removeDocumentSelection, ensureDocumentCanBeReplaced, uploadDocumentFile,
+  replaceDocumentSelection, removeDocumentSelection, ensureDocumentCanBeReplaced,
+  UPLOAD_VALIDATION_MAX_POLLS, pendingUploadValidationIds, shouldRefreshUploadValidation,
+  shouldContinueUploadValidationPolling, uploadValidationDetails, requestUploadScanRetry,
+  uploadDocumentFile,
 };
