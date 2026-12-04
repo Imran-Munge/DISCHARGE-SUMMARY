@@ -7,6 +7,12 @@ import { Icon } from "@/app/lib/Icon";
 import { WorkspaceHeader } from "@/app/lib/WorkspaceHeader";
 import { ToastProvider, useToast } from "@/app/lib/Toast";
 import { createPatientWithOptionalPhoto } from "@/app/lib/patient-photo-flow.js";
+import {
+  UPLOAD_VALIDATION_MAX_POLLS,
+  pendingUploadValidationIds,
+  requestUploadScanRetry,
+  shouldContinueUploadValidationPolling,
+} from "@/app/lib/document-upload-flow.js";
 import { createFinishRunner, isReviewablePersistedDraft } from "@/app/lib/create-summary-finish.js";
 import { Step1PatientSelection } from "./steps/Step1PatientSelection";
 import type {
@@ -209,6 +215,13 @@ export function CreateSummaryPageInner() {
   // Document upload
   const [documentQueue, setDocumentQueue] = useState<FileItem[]>([]);
   const [storedUploads, setStoredUploads] = useState<StoredUpload[]>([]);
+  const [validationTimedOutUploadIds, setValidationTimedOutUploadIds] = useState<string[]>([]);
+  const [validationRetryingUploadIds, setValidationRetryingUploadIds] = useState<string[]>([]);
+  const [validationRetryErrors, setValidationRetryErrors] = useState<Record<string, string>>({});
+  const [validationRefreshError, setValidationRefreshError] = useState("");
+  const [validationPollRevision, setValidationPollRevision] = useState(0);
+  const validationRetryInFlightRef = useRef(new Set<string>());
+  const shownUploadIdsRef = useRef(new Set<string>());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const [replaceTargetId, setReplaceTargetId] = useState<string | null>(null);
@@ -287,6 +300,21 @@ export function CreateSummaryPageInner() {
     void loadPatients();
     return () => { cancelled = true; };
   }, [showErrorToast]);
+
+  // Read patient_id from URL to preselect patient from card navigation
+  useEffect(() => {
+    if (!patientId && patients.length > 0) {
+      const searchParams = new URLSearchParams(window.location.search);
+      const urlPatientId = searchParams.get("patient_id");
+      if (urlPatientId) {
+        const matchingPatient = patients.find((p) => p.id === urlPatientId);
+        if (matchingPatient) {
+          setPatientId(matchingPatient.id);
+          setSelectedPatient(matchingPatient);
+        }
+      }
+    }
+  }, [patients]);
 
   useEffect(() => {
     const searchParams = new URLSearchParams(window.location.search);
@@ -452,6 +480,7 @@ export function CreateSummaryPageInner() {
     setSelectedPatient(patients.find((item) => item.id === id) || null);
     if (changed) {
       setEncounter(null);
+      shownUploadIdsRef.current.clear();
       setStoredUploads([]);
     }
   }
@@ -464,8 +493,24 @@ export function CreateSummaryPageInner() {
       return;
     }
     let cancelled = false;
+    // Determine if we're restoring a saved draft (draft_id in URL) or starting fresh
+    const searchParams = new URLSearchParams(window.location.search);
+    const draftIdFromUrl = searchParams.get("draft_id");
+
     async function loadEncounter() {
       try {
+        // When starting a new session (no draft_id in URL), start completely fresh
+        // without loading any old encounter data or draft content
+        if (!draftIdFromUrl) {
+          if (!cancelled) {
+            setEncounter(null);
+            shownUploadIdsRef.current.clear();
+            setStoredUploads([]);
+            setFinishState("idle");
+          }
+          return;
+        }
+        // restoring a saved draft — use original logic
         const encounters = await requestJson<Encounter[]>(
           `/v1/patients/${encodeURIComponent(patientId)}/encounters`
         );
@@ -476,7 +521,7 @@ export function CreateSummaryPageInner() {
             await loadEncounterUploads(enc);
             await restoreExistingEncounterDraft(enc, () => cancelled);
           }
-          else setStoredUploads([]);
+          else { shownUploadIdsRef.current.clear(); setStoredUploads([]); }
         }
       } catch (error) {
         if (!cancelled) {
@@ -502,6 +547,102 @@ export function CreateSummaryPageInner() {
       }
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Unable to load uploads.");
+    }
+  }
+
+  // Upload completion may precede the asynchronous malware scan. Keep the
+  // Documents step's persisted state current until validation reaches a result.
+  const scanEncounterId = encounter?.id;
+  const scanTenantId = encounter?.tenant_id;
+  const uploadedDocumentIds = documentQueue
+    .filter((item) => item.kind === "document" && item.state === "uploaded" && item.uploadId)
+    .map((item) => item.uploadId as string);
+  const trackedValidationUploadIds = [...new Set([
+    ...uploadedDocumentIds,
+    ...storedUploads
+      .filter((upload) => upload.status === "quarantined" && !upload.processing_eligible)
+      .map((upload) => upload.upload_id),
+  ])].sort();
+  const trackedValidationUploadIdsKey = trackedValidationUploadIds.join("\0");
+  const hasPendingUploadScan = storedUploads.some((upload) =>
+    upload.status === "quarantined" && !upload.processing_eligible
+  );
+  useEffect(() => {
+    if (!scanEncounterId || !scanTenantId || step !== 2) return;
+    let cancelled = false;
+    let timeout: number | undefined;
+    let pollCount = 0;
+    let latestRows: StoredUpload[] = [];
+    const expectedUploadIds = trackedValidationUploadIdsKey
+      ? trackedValidationUploadIdsKey.split("\0")
+      : [];
+    const refreshPendingScans = async () => {
+      pollCount += 1;
+      try {
+        const rows = await requestJson<StoredUpload[]>(
+          `/v1/tenants/${scanTenantId}/uploads?encounter_id=${encodeURIComponent(scanEncounterId)}`
+        );
+        if (cancelled) return;
+        latestRows = rows;
+        setStoredUploads(rows);
+        setFinishState(uploadFinishState(rows));
+        setValidationRefreshError("");
+      } catch {
+        if (cancelled) return;
+        setValidationRefreshError("The latest document validation status could not be loaded from the server.");
+      }
+      if (!shouldContinueUploadValidationPolling(latestRows, expectedUploadIds, pollCount)) {
+        if (pollCount >= UPLOAD_VALIDATION_MAX_POLLS) {
+          const timedOutIds = pendingUploadValidationIds(latestRows, expectedUploadIds);
+          if (timedOutIds.length > 0) {
+            setValidationTimedOutUploadIds((current) => [...new Set([...current, ...timedOutIds])]);
+          }
+        }
+        return;
+      }
+      if (!cancelled) timeout = window.setTimeout(() => void refreshPendingScans(), 1000);
+    };
+    if (trackedValidationUploadIdsKey || hasPendingUploadScan) void refreshPendingScans();
+    return () => {
+      cancelled = true;
+      if (timeout !== undefined) window.clearTimeout(timeout);
+    };
+  }, [scanEncounterId, scanTenantId, step, trackedValidationUploadIdsKey, hasPendingUploadScan, validationPollRevision]);
+
+  async function retryUploadValidation(uploadId: string) {
+    const activeEncounter = encounter;
+    const upload = storedUploads.find((storedUpload) => storedUpload.upload_id === uploadId);
+    if (
+      !activeEncounter ||
+      !upload ||
+      upload.status !== "quarantined" ||
+      upload.processing_eligible ||
+      validationRetryInFlightRef.current.has(uploadId)
+    ) return;
+
+    validationRetryInFlightRef.current.add(uploadId);
+    setValidationRetryingUploadIds((current) => [...new Set([...current, uploadId])]);
+    setValidationTimedOutUploadIds((current) => current.filter((id) => id !== uploadId));
+    setValidationRetryErrors((current) => {
+      const next = { ...current };
+      delete next[uploadId];
+      return next;
+    });
+    try {
+      await requestUploadScanRetry({
+        tenantId: activeEncounter.tenant_id,
+        uploadId,
+        api: requestJson,
+      });
+      setValidationPollRevision((revision) => revision + 1);
+    } catch {
+      setValidationRetryErrors((current) => ({
+        ...current,
+        [uploadId]: "The validation retry request failed. Check the connection and try again.",
+      }));
+    } finally {
+      validationRetryInFlightRef.current.delete(uploadId);
+      setValidationRetryingUploadIds((current) => current.filter((id) => id !== uploadId));
     }
   }
 
@@ -635,6 +776,7 @@ export function CreateSummaryPageInner() {
       setPatientId(created.id);
       setSelectedPatient(created);
       setEncounter(null);
+      shownUploadIdsRef.current.clear();
       setStoredUploads([]);
       setNotice("Patient created successfully.");
       closeAddPatient(true);
@@ -764,7 +906,13 @@ export function CreateSummaryPageInner() {
         onUnauthorized: () => window.dispatchEvent(new Event("summary-auth-required")),
       });
       updateQueued(item.id, { state: "uploaded", progress: 100, error: undefined });
-      showSuccessToast("Document uploaded successfully");
+      // Show success toast only once per upload ID to prevent duplicates from
+      // polling rerenders or concurrent worker races.
+      const uid = item.uploadId || item.id;
+      if (!shownUploadIdsRef.current.has(uid)) {
+        shownUploadIdsRef.current.add(uid);
+        showSuccessToast("Document uploaded successfully");
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : "The file was not uploaded.";
       updateQueued(item.id, { state: "failed", error: message });
@@ -1411,6 +1559,11 @@ export function CreateSummaryPageInner() {
                   uploadQueued={uploadQueued}
                   canContinueFromDocuments={canContinueFromDocuments}
                   documents={documents}
+                  validationTimedOutUploadIds={validationTimedOutUploadIds}
+                  validationRetryingUploadIds={validationRetryingUploadIds}
+                  validationRetryErrors={validationRetryErrors}
+                  validationRefreshError={validationRefreshError}
+                  onRetryValidation={retryUploadValidation}
                   onDrop={onDrop}
                   fileInputRef={fileInputRef}
                   replaceInputRef={replaceInputRef}
