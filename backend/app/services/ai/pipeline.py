@@ -459,6 +459,21 @@ class PipelineOrchestrator:
                     ]
                     document_texts[artifact.upload_id] = extraction_result.full_text
 
+                # Diagnostics are best-effort and must not affect extraction.
+                try:
+                    extraction_status = extraction_result.status
+                    has_full_text = bool(document_texts.get(artifact.upload_id, ""))
+                    has_page_text = any((page.text or "").strip() for page in extraction_result.pages)
+                    ocr_applied_any = any(page.ocr_applied for page in extraction_result.pages)
+                    logger.debug(
+                        f"[diag] artifact {artifact.upload_id}: status={extraction_status}, "
+                        f"full_text_nonempty={has_full_text}, page_text_nonempty={has_page_text}, "
+                        f"ocr_applied={ocr_applied_any}"
+                    )
+                except Exception:
+                    # A diagnostics failure must never change extraction outcome.
+                    pass
+
                 if any(text.strip() for _, text in document_page_sources.get(artifact.upload_id, [])) or document_texts.get(artifact.upload_id, "").strip():
                     successful_document_ids.add(artifact.upload_id)
                 else:
