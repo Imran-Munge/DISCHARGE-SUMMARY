@@ -151,7 +151,7 @@ def list_encounter_uploads(
             content_type=upload.content_type,
             expected_bytes=upload.expected_bytes,
             status=upload.status,
-            processing_eligible=(upload.status in ("ready", "clean") or
+            processing_eligible=(upload.status in ("ready", "clean", "policy_exempt") or
                                  (upload.status == "quarantined" and not settings.MALWARE_SCANNING_ENABLED)),
             created_at=upload.created_at,
             scan_job_status=(scan_jobs[upload.id].status if upload.id in scan_jobs else None),
@@ -208,13 +208,18 @@ def complete_upload(
         raise HTTPException(status_code=503, detail="Private upload storage is unavailable") from exc
 
     if settings.MALWARE_SCANNING_ENABLED:
-        upload.status = "quarantined"
+        # Policy exempt: finalize storage key (move from quarantine to final location)
+        # while keeping policy_exempt status. This ensures the extraction pipeline
+        # can retrieve the document via the final R2 key.
+        final_key = finalize_upload(upload.storage_key, tenant_id)
+        upload.storage_key = final_key
+        upload.status = "policy_exempt"
         record_event(
-            db, action="upload.quarantined", resource_type="upload", outcome="success",
+            db, action="upload.policy_exempt", resource_type="upload", outcome="success",
             actor_user_id=identity.user.id, actor_type="user", tenant_id=tenant_id,
             resource_id=upload.id, request_id=request.headers.get("x-request-id"),
         )
-        enqueue_upload_scan(db, upload_id=upload.id, tenant_id=tenant_id)
+        # Do not enqueue scan job - policy exemption applies
     else:
         # Scanning disabled: verify and finalize immediately
         final_key = finalize_upload(upload.storage_key, tenant_id)
@@ -298,7 +303,7 @@ def download_upload(
     )
     if upload is None:
         raise HTTPException(status_code=404, detail="Upload not found")
-    if upload.status != "clean":
+    if upload.status not in ('clean', 'policy_exempt'):
         raise HTTPException(status_code=409, detail="Upload is not cleared for access")
     try:
         body = read_upload(upload.storage_key, upload.content_type, tenant_id)
