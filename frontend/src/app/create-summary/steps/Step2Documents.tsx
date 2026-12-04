@@ -28,6 +28,11 @@ interface Step2DocumentsProps {
   onDrop: (event: React.DragEvent) => void;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   replaceInputRef: React.RefObject<HTMLInputElement | null>;
+  validationTimedOutUploadIds: string[];
+  validationRetryingUploadIds: string[];
+  validationRetryErrors: Record<string, string>;
+  validationRefreshError: string;
+  onRetryValidation: (uploadId: string) => Promise<void>;
   replaceTargetId: string | null;
   setReplaceTargetId: (id: string | null) => void;
   notice: string;
