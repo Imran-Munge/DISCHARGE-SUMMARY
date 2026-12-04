@@ -23,7 +23,10 @@ export type StoredUpload = {
   content_type: string;
   expected_bytes: number;
   status: string;
-  scan_job_status: "clean" | "rejected" | "failed" | null;
+  scan_job_status: "queued" | "running" | "clean" | "rejected" | "failed" | null;
+  scan_attempt_count?: number | null;
+  scan_max_attempts?: number | null;
+  scan_error_code?: string | null;
   processing_eligible: boolean;
 };
 
