@@ -154,7 +154,7 @@ export function Step3SummaryGeneration({
                     ? "shield-alert"
                     : storedUploads.some((u) => u.status === "rejected")
                     ? "shield-alert"
-                    : storedUploads.some((u) => !["ready", "clean", "quarantined", "rejected"].includes(u.status))
+                    : storedUploads.some((u) => !["ready", "clean", "policy_exempt", "quarantined", "rejected"].includes(u.status))
                     ? "clock"
                     : "shield-check"
                 }
@@ -168,7 +168,7 @@ export function Step3SummaryGeneration({
                     ? "Processing needs attention."
                     : storedUploads.some((u) => u.status === "rejected")
                     ? "A file failed upload validation."
-                    : storedUploads.some((u) => !["ready", "clean", "quarantined", "rejected"].includes(u.status))
+                    : storedUploads.some((u) => !["ready", "clean", "policy_exempt", "quarantined", "rejected"].includes(u.status))
                     ? "Waiting for upload validation to complete."
                     : finishState === "scan_complete"
                     ? "Document ready for processing."
@@ -181,7 +181,7 @@ export function Step3SummaryGeneration({
                     ? finishError || "AI processing could not be completed."
                     : storedUploads.some((u) => u.status === "rejected")
                     ? "Remove the rejected file before processing."
-                    : storedUploads.some((u) => !["ready", "clean", "quarantined", "rejected"].includes(u.status))
+                    : storedUploads.some((u) => !["ready", "clean", "policy_exempt", "quarantined", "rejected"].includes(u.status))
                     ? "Wait for upload validation to finish before processing."
                     : finishState === "scan_complete"
                     ? "Generate the discharge-summary draft from your verified documents."
@@ -203,7 +203,7 @@ export function Step3SummaryGeneration({
                     ? "Preparing…"
                     : finishState === "failed"
                     ? "Retry AI Processing"
-                    : storedUploads.some((u) => !["ready", "clean", "quarantined", "rejected"].includes(u.status))
+                    : storedUploads.some((u) => !["ready", "clean", "policy_exempt", "quarantined", "rejected"].includes(u.status))
                     ? "Waiting for upload…"
                     : storedUploads.some((u) => u.status === "rejected")
                     ? "Remove rejected file"
