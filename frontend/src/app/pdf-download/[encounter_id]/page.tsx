@@ -324,9 +324,8 @@ function PdfDownloadPageInner() {
               const isCurrent = stepNum === 5;
               const showConnector = index < steps.length - 1;
               return (
-                <>
+                <React.Fragment key={label}>
                   <div
-                    key={label}
                     className={`workflow-step ${isComplete ? "complete" : isCurrent ? "current" : ""}`}
                     role="tab"
                     aria-selected={isCurrent}
@@ -340,7 +339,7 @@ function PdfDownloadPageInner() {
                   {showConnector && (
                     <div className={`workflow-connector ${isComplete ? "connected" : ""}`} />
                   )}
-                </>
+                </React.Fragment>
               );
             })}
           </nav>
