@@ -4,8 +4,62 @@ const fs = require("node:fs");
 const path = require("node:path");
 const {
   createPdfPreview, createImagePreview, replacePdfPreview, revokeDocumentPreview,
-  replaceDocumentSelection, removeDocumentSelection, ensureDocumentCanBeReplaced, uploadDocumentFile,
+  replaceDocumentSelection, removeDocumentSelection, ensureDocumentCanBeReplaced,
+  UPLOAD_VALIDATION_MAX_POLLS, pendingUploadValidationIds,
+  shouldRefreshUploadValidation, shouldContinueUploadValidationPolling,
+  uploadValidationDetails, requestUploadScanRetry, uploadDocumentFile,
 } = require("../src/app/lib/document-upload-flow.js");
+
+test("upload validation refresh continues for late persisted records and pending scans, then stops at a terminal state", () => {
+  assert.equal(shouldRefreshUploadValidation([], ["upload-1"]), true);
+  assert.equal(shouldRefreshUploadValidation([
+    { upload_id: "upload-1", status: "quarantined", processing_eligible: false, scan_job_status: "running" },
+  ], ["upload-1"]), true);
+  assert.equal(shouldRefreshUploadValidation([
+    { upload_id: "upload-1", status: "clean", processing_eligible: true, scan_job_status: "clean" },
+  ], ["upload-1"]), false);
+  assert.equal(shouldRefreshUploadValidation([
+    { upload_id: "upload-1", status: "quarantined", processing_eligible: false, scan_job_status: "failed" },
+  ], ["upload-1"]), false);
+});
+
+test("upload validation polling is bounded and returns the unresolved persisted upload IDs", () => {
+  const pending = [
+    { upload_id: "upload-1", status: "quarantined", processing_eligible: false, scan_job_status: "running" },
+  ];
+  assert.deepEqual(pendingUploadValidationIds(pending, ["upload-2"]), ["upload-2", "upload-1"]);
+  assert.equal(shouldContinueUploadValidationPolling(pending, [], UPLOAD_VALIDATION_MAX_POLLS - 1), true);
+  assert.equal(shouldContinueUploadValidationPolling(pending, [], UPLOAD_VALIDATION_MAX_POLLS), false);
+  assert.equal(shouldContinueUploadValidationPolling([
+    { upload_id: "upload-1", status: "clean", processing_eligible: true, scan_job_status: "clean" },
+  ], [], 1), false);
+});
+
+test("validation details expose backend state and safe scanner metadata", () => {
+  assert.equal(
+    uploadValidationDetails({
+      status: "quarantined",
+      scan_job_status: "failed",
+      scan_error_code: "SCANNER_UNAVAILABLE",
+      scan_attempt_count: 3,
+      scan_max_attempts: 3,
+    }),
+    "Upload status: quarantined; scan job: failed; error code: SCANNER_UNAVAILABLE; attempts: 3/3",
+  );
+});
+
+test("scan retry calls the existing authenticated retry route without re-uploading file data", async () => {
+  const calls = [];
+  await requestUploadScanRetry({
+    tenantId: "tenant/id",
+    uploadId: "upload id",
+    api: async (...args) => { calls.push(args); },
+  });
+  assert.deepEqual(calls, [[
+    "/v1/tenants/tenant%2Fid/uploads/upload%20id/scan/retry",
+    { method: "POST" },
+  ]]);
+});
 
 test("PDF selection creates a local preview URL; replacement and removal revoke the old URL", () => {
   const created = [];
@@ -191,6 +245,10 @@ test("Create Summary keeps the five-step top navigation with correct order", () 
   assert.match(page, /const steps = \["Patient & Encounter", "Documents", "Summary Generation", "Doctor Approval", "Download PDF"\]/);
   assert.match(page, /steps\.map\(\(label, index\) =>/);
   assert.match(page, /Continue to Summary Generation/);
+  assert.match(page, /disabled={!canContinueFromDocuments}/);
+  assert.match(page, /Retry Validation/);
+  assert.match(page, /requestUploadScanRetry/);
+  assert.match(page, /documentsStepComplete = storedUploads\.length > 0 && storedUploads\.every\(\(u\) => u\.processing_eligible\)/);
   assert.doesNotMatch(page, /Additional notes|setNotes|clinical_notes|summary-notes-field/);
   assert.doesNotMatch(page, /Audio & Notes|audioInputRef|MediaRecorder|audioQueue|audioUploads|<audio/i);
 });
