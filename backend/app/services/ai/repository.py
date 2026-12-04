@@ -65,7 +65,7 @@ def _get_upload(
     scanning is disabled. When scanning is enabled, quarantined uploads are
     not yet safe for AI extraction.
     """
-    statuses = ["clean", "ready"]
+    statuses = ["clean", "ready", "policy_exempt"]
     if not settings.MALWARE_SCANNING_ENABLED:
         statuses.append("quarantined")
     return db.scalar(
