@@ -368,6 +368,45 @@ class RepositoryPersistenceTests(unittest.TestCase):
                 )
             self.assertIn("not clean", str(ctx.exception).lower())
 
+    def test_policy_exempt_upload_allowed_for_extraction_persistence(self):
+        """A policy_exempt upload can have its extraction persisted.
+
+        policy_exempt uploads have passed validation and been finalized
+        (moved from quarantine to final R2 location). They are safe for
+        AI extraction and must be accepted by _get_upload regardless of
+        the MALWARE_SCANNING_ENABLED setting.
+        """
+        with Session(self.engine) as db:
+            tenant, user, patient, encounter = self._create_workspace(db)
+            upload = self._create_upload(
+                db, tenant.id, encounter.id, user.id, "note.pdf",
+                "application/pdf", f"authenticated/{tenant.id}/{uuid4()}",
+                status="policy_exempt",
+            )
+            artifact = self._make_artifact(upload.id, storage_key=upload.storage_key)
+
+            result = DocumentExtractionResult(
+                upload_id=upload.id,
+                filename="note.pdf",
+                content_type="application/pdf",
+                status="success",
+                full_text="Patient DOB: 01/15/1980. Diagnosis: Pneumonia.",
+                page_count=1,
+            )
+
+            # Should succeed - policy_exempt is always accepted (scanning exemption)
+            extraction = save_document_extraction(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                artifact=artifact,
+                result=result,
+            )
+            self.assertIsNotNone(extraction.id)
+            self.assertEqual(
+                extraction.full_text, "Patient DOB: 01/15/1980. Diagnosis: Pneumonia."
+            )
+
     def test_wrong_tenant_rejected(self):
         """Results cannot be associated with an upload from another tenant."""
         with Session(self.engine) as db:
@@ -717,6 +756,130 @@ class RepositoryPersistenceTests(unittest.TestCase):
             )
             self.assertEqual(len(transcriptions), 1)
             self.assertEqual(transcriptions[0].status, "success")
+
+    def test_pipeline_policy_exempt_document_reaches_normalization(self):
+        """Valid extracted text from a policy_exempt upload reaches normalization.
+
+        Reproduces the Phase 3 failure: a policy_exempt document's extraction
+        was previously rejected because _get_upload did not accept the
+        policy_exempt status, causing save_document_extraction to raise
+        ValueError and the pipeline to mark the document as failed. After the
+        fix, save_document_extraction succeeds and the extracted text reaches
+        the normalization service.
+        """
+        with Session(self.engine) as db:
+            tenant, user, patient, encounter = self._create_workspace(db)
+
+            upload_doc = self._create_upload(
+                db, tenant.id, encounter.id, user.id, "note.pdf",
+                "application/pdf", f"authenticated/{tenant.id}/{uuid4()}",
+                status="policy_exempt",
+            )
+            artifact_doc = self._make_artifact(
+                upload_doc.id, storage_key=upload_doc.storage_key,
+            )
+
+            valid_extraction = DocumentExtractionResult(
+                upload_id=upload_doc.id,
+                filename="note.pdf",
+                content_type="application/pdf",
+                status="success",
+                pages=[
+                    PageExtraction(
+                        page_number=1,
+                        text="Patient DOB: 01/15/1980. Diagnosis: Pneumonia.",
+                        source_reference=f"upload:{upload_doc.id}#page:1",
+                        ocr_applied=False,
+                    ),
+                ],
+                full_text="Patient DOB: 01/15/1980. Diagnosis: Pneumonia.",
+                page_count=1,
+            )
+
+            mock_storage = MagicMock()
+            mock_storage.read_private_object.return_value = b"%PDF-1.4 valid document"
+
+            mock_extractor = MagicMock()
+            mock_extractor.extract.return_value = valid_extraction
+
+            from app.services.ai.normalization_service import (
+                MockNormalizationService as NormalizationService,
+            )
+            from app.services.ai.generation_service import GenerationService
+            from app.services.ai.validation_service import ValidationService
+
+            norm_service = NormalizationService()
+            gen_service = GenerationService()
+            val_service = ValidationService()
+
+            # Spy on normalize to verify extracted text reaches it
+            normalize_mock = MagicMock(wraps=norm_service.normalize)
+            norm_service.normalize = normalize_mock
+
+            orchestrator = PipelineOrchestrator(
+                transcription_service=MagicMock(spec=TranscriptionService),
+                document_extractor=mock_extractor,
+                normalization_service=norm_service,
+                generation_service=gen_service,
+                validation_service=val_service,
+            )
+
+            from app.services.ai.contracts import EncounterContext
+            mock_build_context = EncounterContext(
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                patient_id=patient.id,
+                encounter_number="ENC-TEST-1",
+                template_type="standard",
+                artifacts=[artifact_doc],
+                transcripts=[],
+                transcript_sources={},
+                transcription_results={},
+                warnings=[],
+            )
+
+            with patch(
+                "app.services.ai.pipeline.get_upload_storage",
+                return_value=mock_storage,
+            ), patch(
+                "app.services.ai.pipeline.build_encounter_context",
+                return_value=mock_build_context,
+            ):
+                result = orchestrator.process_encounter(
+                    db=db,
+                    tenant_id=tenant.id,
+                    encounter_id=encounter.id,
+                )
+
+            db.commit()
+
+            # Verify document extraction was persisted (not rejected)
+            doc_extractions = (
+                db.query(DocumentExtraction)
+                .filter(DocumentExtraction.upload_id == upload_doc.id)
+                .all()
+            )
+            self.assertEqual(len(doc_extractions), 1)
+            self.assertEqual(doc_extractions[0].status, "success")
+
+            # Verify extraction stage succeeded (document was not dropped)
+            self.assertEqual(result.stage_statuses["extract_documents"], "success")
+
+            # Verify normalization was called (text reached normalization)
+            normalize_mock.assert_called_once()
+            norm_context = normalize_mock.call_args.args[0]
+            self.assertIn(
+                "Patient DOB: 01/15/1980. Diagnosis: Pneumonia.",
+                norm_context.transcripts,
+            )
+
+            # Verify normalization run was persisted
+            norm_runs = (
+                db.query(NormalizationRun)
+                .filter(NormalizationRun.encounter_id == encounter.id)
+                .all()
+            )
+            self.assertEqual(len(norm_runs), 1)
 
     def test_persistence_rollback_on_child_failure(self):
         """If a child record fails, the parent is not persisted."""
