@@ -499,6 +499,58 @@ class TestPipelineOrchestrator(unittest.TestCase):
         self.assertEqual(result.stage_statuses["generate"], "success")
         self.assertEqual(result.stage_statuses["validate"], "success")
 
+    def test_successful_extraction_diagnostic_does_not_drop_document(self):
+        """A non-empty extraction survives diagnostics and reaches normalization."""
+        upload_id = uuid4()
+        artifact = _make_artifact(upload_id, filename="note.pdf")
+        extraction_result = _make_extraction_result(
+            upload_id=upload_id,
+            filename="note.pdf",
+            content_type="application/pdf",
+            full_text="Non-empty extracted clinical text.",
+        )
+        extractor = _make_mock_extractor({upload_id: extraction_result})
+        normalizer = _make_mock_normalization_service()
+        service = PipelineOrchestrator(
+            transcription_service=_make_mock_transcription_service(),
+            document_extractor=extractor,
+            normalization_service=normalizer,
+            generation_service=_make_mock_generation_service(),
+            validation_service=_make_mock_validation_service(),
+        )
+
+        context = EncounterContext(
+            tenant_id=self.tenant_id,
+            encounter_id=self.encounter_id,
+            patient_id=uuid4(),
+            encounter_number="ENC-2026-TEST",
+            template_type="standard",
+            artifacts=[artifact],
+            transcripts=[],
+            warnings=[],
+        )
+        with patch("app.services.ai.pipeline.build_encounter_context", return_value=context), \
+             patch("app.services.ai.pipeline.logger.debug", side_effect=RuntimeError("logging unavailable")), \
+             patch("app.services.ai.pipeline.save_document_extraction"), \
+             patch("app.services.ai.pipeline.save_normalization_run"), \
+             patch("app.services.ai.pipeline.save_generation_run"), \
+             patch("app.services.ai.pipeline.save_validation_result"), \
+             patch("app.services.ai.pipeline.save_draft_version"):
+            result = service.process_encounter(
+                db=MagicMock(),
+                tenant_id=self.tenant_id,
+                encounter_id=self.encounter_id,
+            )
+
+        extractor.extract.assert_called_once()
+        normalizer.normalize.assert_called_once()
+        normalized_context = normalizer.normalize.call_args.args[0]
+        self.assertEqual([item.upload_id for item in normalized_context.artifacts], [upload_id])
+        self.assertIn("Non-empty extracted clinical text.", normalized_context.transcripts)
+        self.assertEqual(result.stage_statuses["extract_documents"], "success")
+        self.assertEqual(result.stage_statuses["normalize"], "success")
+        self.assertEqual(result.status, "success")
+
     def test_audio_only_transcription(self):
         """Audio-only encounter: transcription → normalization → generation → validation."""
         upload_id = uuid4()
