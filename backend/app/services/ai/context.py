@@ -67,7 +67,7 @@ def build_encounter_context(
     ).order_by(UploadObject.created_at.asc())).all()
     eligible_uploads = []
     for upload in uploads:
-        if upload.status in ("ready", "clean"):
+        if upload.status in ("ready", "clean", "policy_exempt"):
             eligible_uploads.append(upload)
         elif not settings.MALWARE_SCANNING_ENABLED and upload.status == "quarantined":
             eligible_uploads.append(upload)
