@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timezone
 from io import BytesIO
 from types import SimpleNamespace
 from zipfile import ZipFile
@@ -27,9 +28,14 @@ from app.api.uploads import create_upload
 from app.core.authz import AuthenticatedUser
 from app.db.base import Base
 from app.models import (
+    AuditEvent,
     AuthSession,
     DischargeSummary,
+    DoctorReview,
+    DraftVersion,
     Encounter,
+    GeneratedPDF,
+    GenerationRun,
     Patient,
     PatientBatch,
     PatientBatchItem,
@@ -884,6 +890,51 @@ class PatientBatchTests(unittest.TestCase):
                 self.assertTrue(archive.namelist()[0].startswith(result.items[0].patient.patient_code))
                 self.assertEqual(archive.read(archive.namelist()[0]), b"%PDF-1.7 finalized")
             get_storage.return_value.read_pdf.assert_called_once_with(fake_pdf.storage_key, tenant.id)
+
+    def test_batch_zip_includes_exact_doctor_approved_version_with_audit_and_completed_pdf(self):
+        with Session(self.engine) as db:
+            tenant, user, patient, identity = self.workspace(db)
+            batch = self.create_batch(db, identity, [BatchPatientSelection(patient_id=patient.id)])
+            item = batch.items[0]
+            encounter = db.get(Encounter, item.encounter.id)
+            summary = encounter.summary
+            summary.status = "approved"
+            generation = GenerationRun(
+                tenant_id=tenant.id, encounter_id=encounter.id, status="success", provider="test-provider",
+            )
+            db.add(generation)
+            db.flush()
+            draft = DraftVersion(
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                generation_id=generation.id,
+                version_number=1,
+                status="approved",
+                approved_by_user_id=user.id,
+                approved_at=datetime.now(timezone.utc),
+                content={"status": "draft", "requires_clinician_review": True, "sections": {"diagnosis": {"text": "Verified diagnosis"}}},
+            )
+            db.add(draft)
+            db.flush()
+            db.add_all([
+                DoctorReview(tenant_id=tenant.id, encounter_id=encounter.id, draft_version_id=draft.id, reviewer_user_id=user.id, decision="approved"),
+                GeneratedPDF(tenant_id=tenant.id, encounter_id=encounter.id, draft_version_id=draft.id, storage_key=f"generated-pdfs/{tenant.id}/{encounter.id}/versions/{draft.id}", status="completed"),
+                AuditEvent(tenant_id=tenant.id, actor_user_id=user.id, actor_type="user", action="encounter.doctor_review.approved", resource_type="encounter", resource_id=encounter.id, outcome="success", reason_code="approved"),
+            ])
+            db.commit()
+            restored = get_patient_batch(batch.id, identity, db)
+            self.assertTrue(restored.items[0].finalized_pdf_available)
+            self.assertEqual(restored.items[0].finalized_draft_version_id, draft.id)
+            pdf_key = f"generated-pdfs/{tenant.id}/{encounter.id}/versions/{draft.id}"
+            with patch("app.api.batches.get_pdf_storage") as get_storage:
+                get_storage.return_value.read_pdf.return_value = b"%PDF-1.7 approved patient summary"
+                response = download_finalized_batch_pdfs(batch.id, identity, db)
+            self.assertEqual(response.media_type, "application/zip")
+            with ZipFile(BytesIO(response.body)) as archive:
+                self.assertEqual(len(archive.namelist()), 1)
+                self.assertTrue(archive.namelist()[0].startswith(patient.patient_code))
+                self.assertEqual(archive.read(archive.namelist()[0]), b"%PDF-1.7 approved patient summary")
+            get_storage.return_value.read_pdf.assert_called_once_with(pdf_key, tenant.id)
 
     def test_batch_zip_is_tenant_scoped(self):
         with Session(self.engine) as db:
