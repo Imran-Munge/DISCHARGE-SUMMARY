@@ -440,9 +440,9 @@ export default function PatientBatchesPage() {
   const uploadedCount = Object.values(queuedFiles).flat().filter((entry) => entry.status === "uploaded").length;
 
   return (
-    <main className={styles.page}>
+    <main className={`${styles.page} patient-directory`}>
       <WorkspaceHeader active="patients" />
-      <section className={styles.content}>
+      <section className={`${styles.content} patient-workspace-content`}>
         <div className={styles.heading}>
           <div>
             <p className={styles.eyebrow}>HOSPITAL WORKSPACE</p>
