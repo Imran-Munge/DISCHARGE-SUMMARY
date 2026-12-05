@@ -34,12 +34,41 @@ def create_upload(
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_tenant_db_for_path),
 ) -> UploadCreateResponse:
-    encounter = db.scalar(select(Encounter).where(
-        Encounter.id == payload.encounter_id,
-        Encounter.tenant_id == tenant_id,
-    ))
+    encounter = db.scalar(
+        select(Encounter)
+        .where(
+            Encounter.id == payload.encounter_id,
+            Encounter.tenant_id == tenant_id,
+        )
+        .with_for_update()
+    )
     if encounter is None:
         raise HTTPException(status_code=404, detail="Encounter not found")
+
+    # Lock the active batch row before reserving an upload. The batch-start
+    # endpoint locks the same row, so a single-patient upload cannot race with
+    # submission and appear after the batch's upload validation has completed.
+    active_batch = db.scalar(
+        select(PatientBatch)
+        .join(
+            PatientBatchItem,
+            (PatientBatchItem.batch_id == PatientBatch.id)
+            & (PatientBatchItem.tenant_id == PatientBatch.tenant_id),
+        )
+        .where(
+            PatientBatch.tenant_id == tenant_id,
+            PatientBatchItem.tenant_id == tenant_id,
+            PatientBatchItem.encounter_id == encounter.id,
+            PatientBatch.status.in_(("created", "queued", "processing")),
+        )
+        .with_for_update(of=PatientBatch)
+    )
+
+    if payload.batch_id is None and active_batch is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This encounter is reserved by an active patient batch. Upload documents through that batch's patient section.",
+        )
 
     if payload.batch_id is not None and payload.batch_item_id is not None:
         require_tenant_membership(
@@ -48,17 +77,13 @@ def create_upload(
             tenant_id,
             allowed_roles={"doctor", "medical_staff", "hospital_admin"},
         )
-        batch_item = db.scalar(
-            select(PatientBatchItem)
-            .join(
-                PatientBatch,
-                (PatientBatch.id == PatientBatchItem.batch_id)
-                & (PatientBatch.tenant_id == PatientBatchItem.tenant_id),
+        if active_batch is None or active_batch.id != payload.batch_id or active_batch.status != "created":
+            raise HTTPException(
+                status_code=404,
+                detail="Batch item not found for this encounter.",
             )
-            .where(
-                PatientBatch.id == payload.batch_id,
-                PatientBatch.tenant_id == tenant_id,
-                PatientBatch.status == "created",
+        batch_item = db.scalar(
+            select(PatientBatchItem).where(
                 PatientBatchItem.id == payload.batch_item_id,
                 PatientBatchItem.batch_id == payload.batch_id,
                 PatientBatchItem.tenant_id == tenant_id,

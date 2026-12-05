@@ -355,6 +355,42 @@ class PatientBatchTests(unittest.TestCase):
             self.assertEqual(upload.tenant_id, tenant.id)
             self.assertEqual(upload.encounter_id, item.encounter.id)
 
+    def test_single_patient_upload_cannot_bypass_an_active_batch(self):
+        with Session(self.engine) as db:
+            tenant, _user, patient, identity = self.workspace(db)
+            created = self.create_batch(
+                db,
+                identity,
+                [BatchPatientSelection(patient_id=patient.id)],
+            )
+            item = created.items[0]
+            payload = UploadCreateRequest(
+                content_type="application/pdf",
+                size_bytes=128,
+                checksum_sha256="D" * 43 + "=",
+                encounter_id=item.encounter.id,
+                original_filename="outside-batch.pdf",
+            )
+
+            with patch("app.api.uploads.get_upload_storage") as storage_factory:
+                with self.assertRaises(HTTPException) as blocked:
+                    create_upload(
+                        tenant.id,
+                        payload,
+                        self.request(),
+                        Response(),
+                        None,
+                        identity,
+                        db,
+                    )
+
+            self.assertEqual(blocked.exception.status_code, 409)
+            storage_factory.assert_not_called()
+            self.assertEqual(
+                db.scalar(select(func.count()).select_from(UploadObject)),
+                0,
+            )
+
     def test_batch_upload_rejects_item_from_different_encounter(self):
         with Session(self.engine) as db:
             tenant, user, first_patient, identity = self.workspace(db)

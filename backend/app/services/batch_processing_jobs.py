@@ -221,7 +221,10 @@ def claim_batch_item(db: Session) -> BatchProcessingClaim | None:
             PatientBatchItem.created_at,
             PatientBatchItem.id,
         )
-        .with_for_update(skip_locked=True)
+        # Only lock the queue item row. Locking the joined PatientBatch
+        # row would serialize patients within the same batch and defeat
+        # configured per-patient worker concurrency.
+        .with_for_update(skip_locked=True, of=PatientBatchItem)
         .limit(1)
     )
     if candidate is None:
