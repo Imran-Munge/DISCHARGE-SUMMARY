@@ -1,7 +1,19 @@
 export type BatchProgressItem = {
+  id: string;
   status: string;
-  patient?: { name?: string; patient_code?: string };
-  encounter?: { encounter_number?: string };
+  patient: {
+    id: string;
+    name: string;
+    patient_code: string;
+  };
+  encounter: {
+    id: string;
+    encounter_number: string;
+    status: string;
+  };
+  attempt_count: number;
+  max_attempts: number;
+  last_error_code?: string | null;
 };
 
 export type BatchProgressRecord = {
