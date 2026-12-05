@@ -11,6 +11,7 @@ from starlette.responses import Response
 
 from app.api.batches import (
     create_patient_batch,
+    download_finalized_batch_pdfs,
     get_patient_batch,
     list_patient_batches,
     retry_patient_batch_item,
@@ -691,6 +692,37 @@ class PatientBatchTests(unittest.TestCase):
                     db,
                 )
             self.assertEqual(retry_denied.exception.status_code, 404)
+
+    def test_batch_zip_rejects_batches_without_individually_finalized_pdfs(self):
+        with Session(self.engine) as db:
+            _tenant, _user, patient, identity = self.workspace(db)
+            result = self.create_batch(
+                db,
+                identity,
+                [BatchPatientSelection(patient_id=patient.id)],
+            )
+
+            self.assertFalse(result.items[0].finalized_pdf_available)
+            self.assertIsNone(result.items[0].finalized_draft_version_id)
+            with self.assertRaises(HTTPException) as not_finalized:
+                download_finalized_batch_pdfs(result.id, identity, db)
+            self.assertEqual(not_finalized.exception.status_code, 409)
+            self.assertIn("No finalized PDFs", not_finalized.exception.detail)
+
+    def test_batch_zip_is_tenant_scoped(self):
+        with Session(self.engine) as db:
+            tenant_a, _user_a, patient_a, identity_a = self.workspace(db, "First")
+            _tenant_b, _user_b, _patient_b, identity_b = self.workspace(db, "Second")
+            db.info["tenant_id"] = tenant_a.id
+            result = self.create_batch(
+                db,
+                identity_a,
+                [BatchPatientSelection(patient_id=patient_a.id)],
+            )
+            db.info["tenant_id"] = identity_b.session.user_id
+            with self.assertRaises(HTTPException) as not_found:
+                download_finalized_batch_pdfs(result.id, identity_b, db)
+            self.assertEqual(not_found.exception.status_code, 404)
 
     def test_list_and_detail_are_tenant_scoped(self):
         with Session(self.engine) as db:
