@@ -28,7 +28,6 @@ export function matchesBatchFilter(batch, filter, query = "") {
     ...(batch?.items || []).flatMap((item) => [
       item.patient?.name,
       item.patient?.patient_code,
-      item.encounter?.encounter_number,
     ]),
   ].filter(Boolean).join(" ").toLowerCase();
 
