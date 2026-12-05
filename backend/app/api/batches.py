@@ -229,8 +229,8 @@ def create_patient_batch(
         allowed_roles={"doctor", "medical_staff", "hospital_admin"},
     )
 
-    # Validate the entire selection before creating any rows. This prevents a
-    # partially-created batch if one patient or encounter is invalid.
+    # Validate the entire patient selection before creating any rows. This
+    # prevents a partially-created batch if any patient is invalid.
     plans: list[dict] = []
     for selection in payload.patients:
         patient = db.scalar(
