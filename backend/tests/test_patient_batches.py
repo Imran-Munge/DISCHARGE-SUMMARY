@@ -745,7 +745,7 @@ class PatientBatchTests(unittest.TestCase):
             self.assertEqual(response.media_type, "application/zip")
             with ZipFile(BytesIO(response.body)) as archive:
                 self.assertEqual(len(archive.namelist()), 1)
-                self.assertTrue(archive.namelist()[0].startswith(patient_a.patient_code))
+                self.assertTrue(archive.namelist()[0].startswith(result.items[0].patient.patient_code))
                 self.assertEqual(archive.read(archive.namelist()[0]), b"%PDF-1.7 finalized")
             get_storage.return_value.read_pdf.assert_called_once_with(fake_pdf.storage_key, tenant.id)
 
