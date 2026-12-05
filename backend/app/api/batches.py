@@ -514,6 +514,19 @@ def retry_patient_batch_item(
         tenant_id,
         allowed_roles={"doctor", "medical_staff", "hospital_admin"},
     )
+    # Match the worker's item-then-batch lock order. Retry only locks the
+    # requested item first, then serializes the aggregate batch status update.
+    item = db.scalar(
+        select(PatientBatchItem)
+        .where(
+            PatientBatchItem.id == item_id,
+            PatientBatchItem.batch_id == batch_id,
+            PatientBatchItem.tenant_id == tenant_id,
+        )
+        .with_for_update()
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Batch patient not found")
     batch = db.scalar(
         select(PatientBatch)
         .where(PatientBatch.id == batch_id, PatientBatch.tenant_id == tenant_id)
@@ -521,17 +534,6 @@ def retry_patient_batch_item(
     )
     if batch is None:
         raise HTTPException(status_code=404, detail="Batch not found")
-    item = db.scalar(
-        select(PatientBatchItem)
-        .where(
-            PatientBatchItem.id == item_id,
-            PatientBatchItem.batch_id == batch.id,
-            PatientBatchItem.tenant_id == tenant_id,
-        )
-        .with_for_update()
-    )
-    if item is None:
-        raise HTTPException(status_code=404, detail="Batch patient not found")
     if item.status != "failed" or item.processing_job_id is None:
         raise HTTPException(
             status_code=409,

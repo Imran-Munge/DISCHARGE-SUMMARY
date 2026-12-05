@@ -149,11 +149,16 @@ def _requeue_or_fail_item(
 
 def refresh_batch_status(db: Session, *, batch_id: UUID, tenant_id: UUID) -> str:
     """Recompute the aggregate batch state from its persisted item states."""
+    # Serialize aggregate status recomputation. Different workers can
+    # finish separate patients in the same batch concurrently; the batch lock
+    # ensures the final writer observes each committed item transition.
     batch = db.scalar(
-        select(PatientBatch).where(
+        select(PatientBatch)
+        .where(
             PatientBatch.id == batch_id,
             PatientBatch.tenant_id == tenant_id,
         )
+        .with_for_update()
     )
     if batch is None:
         raise ValueError("Patient batch is not available in the worker tenant context")
