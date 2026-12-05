@@ -169,6 +169,19 @@ class PatientBatchTests(unittest.TestCase):
             self.assertEqual(result.items[0].encounter.id, encounter_response.id)
             self.assertFalse(result.items[0].encounter_created)
 
+            with self.assertRaises(HTTPException) as duplicate_batch:
+                self.create_batch(
+                    db,
+                    identity,
+                    [
+                        BatchPatientSelection(
+                            patient_id=patient.id,
+                            encounter_id=encounter_response.id,
+                        )
+                    ],
+                )
+            self.assertEqual(duplicate_batch.exception.status_code, 409)
+
     def test_batch_accepts_five_patients_and_rejects_six_or_duplicate_ids(self):
         with Session(self.engine) as db:
             tenant, user, first_patient, identity = self.workspace(db)
