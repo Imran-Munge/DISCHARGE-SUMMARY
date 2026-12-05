@@ -54,7 +54,14 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const data = await response.json().catch(() => null);
   if (!response.ok) {
     const detail = data?.detail;
-    throw new Error(typeof detail === "string" ? detail : "The request could not be completed.");
+    const message = typeof detail === "string"
+      ? detail
+      : typeof detail?.message === "string"
+        ? detail.message
+        : response.status === 503
+          ? "The batch service is temporarily unavailable. Try again after the database setup is repaired."
+          : "The request could not be completed.";
+    throw new Error(message);
   }
   return data as T;
 }
