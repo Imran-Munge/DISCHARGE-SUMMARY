@@ -33,7 +33,7 @@ from app.services.audit import record_event
 router = APIRouter(prefix="/v1/batches", tags=["patient-batches"])
 MAX_PATIENTS_PER_BATCH = 5
 ACTIVE_ENCOUNTER_STATUSES = ("draft", "in_progress")
-FINAL_SUMMARY_STATUSES = ("approved", "finalized")
+NON_REUSABLE_SUMMARY_STATUSES = ("in_review", "approved", "finalized")
 
 
 def _new_encounter_number(db: Session, tenant_id: UUID) -> str:
@@ -171,10 +171,25 @@ def create_patient_batch(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Only an active encounter can be added to a new batch.",
                 )
-            if encounter.summary and encounter.summary.status in FINAL_SUMMARY_STATUSES:
+            if encounter.summary and encounter.summary.status in NON_REUSABLE_SUMMARY_STATUSES:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="An approved or finalized encounter cannot be added to a new batch.",
+                    detail="An encounter already under review, approved, or finalized cannot be added to a new batch.",
+                )
+            existing_batch_item = db.scalar(
+                select(PatientBatchItem.id)
+                .join(PatientBatch, PatientBatch.id == PatientBatchItem.batch_id)
+                .where(
+                    PatientBatchItem.tenant_id == tenant_id,
+                    PatientBatchItem.encounter_id == encounter.id,
+                    PatientBatch.status.in_(("created", "queued", "processing")),
+                )
+                .limit(1)
+            )
+            if existing_batch_item is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This encounter is already included in an active batch.",
                 )
             plans.append(
                 {
@@ -248,6 +263,7 @@ def create_patient_batch(
                 created_by_user_id=identity.user.id,
                 updated_by_user_id=identity.user.id,
             )
+            encounter.summary = summary
             db.add(summary)
 
         db.add(
