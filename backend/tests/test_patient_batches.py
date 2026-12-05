@@ -372,7 +372,9 @@ class PatientBatchTests(unittest.TestCase):
                     BatchPatientSelection(patient_id=second_patient.id),
                 ],
             )
-            first_item, second_item = result.items
+            items_by_patient = {item.patient.id: item for item in result.items}
+            first_item = items_by_patient[first_patient.id]
+            second_item = items_by_patient[second_patient.id]
             payload = UploadCreateRequest(
                 content_type="application/pdf",
                 size_bytes=128,

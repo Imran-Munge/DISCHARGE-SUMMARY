@@ -456,7 +456,7 @@ export default function PatientBatchesPage() {
                       <span className={styles.encounterTag}>{item.encounter_created ? "New encounter" : "Existing encounter confirmed"}</span>
                     </div>
                     <label className={styles.filePicker}>
-                      <Icon name="file-up" size={19} />
+                      <Icon name="upload" size={19} />
                       <span><strong>Add documents</strong><small>PDF, DOCX, XLSX, PNG, JPEG, TIFF, WebP · up to 20 MB each</small></span>
                       <input
                         type="file"
@@ -471,7 +471,7 @@ export default function PatientBatchesPage() {
                         {files.map((entry) => (
                           <li key={entry.key}>
                             <span className={styles.fileName}><Icon name="file-text" size={15} />{entry.file.name}</span>
-                            <span className={styles.fileStatus}>
+                            <span className={styles.fileStatus} aria-live="polite">
                               {entry.status === "uploading" ? `Uploading ${Math.round(entry.progress)}%` :
                                entry.status === "uploaded" ? "Transferred" :
                                entry.status === "failed" ? entry.error || "Failed" : "Ready"}
@@ -479,7 +479,18 @@ export default function PatientBatchesPage() {
                             {entry.status !== "uploading" && entry.status !== "uploaded" && (
                               <button type="button" className={styles.removeFile} onClick={() => setQueuedFiles((current) => ({ ...current, [item.id]: (current[item.id] || []).filter((file) => file.key !== entry.key) }))}>Remove</button>
                             )}
-                            {entry.status === "uploading" && <span className={styles.progressTrack}><span style={{ width: `${entry.progress}%` }} /></span>}
+                            {entry.status === "uploading" && (
+                              <span
+                                className={styles.progressTrack}
+                                role="progressbar"
+                                aria-label={`Uploading ${entry.file.name}`}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-valuenow={Math.round(entry.progress)}
+                              >
+                                <span style={{ width: `${entry.progress}%` }} />
+                              </span>
+                            )}
                           </li>
                         ))}
                       </ul>
