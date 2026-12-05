@@ -106,10 +106,16 @@ export default function BatchProgressPage() {
   }, []);
 
   useEffect(() => {
-    void loadBatches(true);
+    // Defer the initial fetch so its state updates run after the effect has completed.
+    const initialLoad = window.setTimeout(() => {
+      void loadBatches(true);
+    }, 0);
     const redirectToLogin = () => { window.location.href = "/login"; };
     window.addEventListener("summary-auth-required", redirectToLogin);
-    return () => window.removeEventListener("summary-auth-required", redirectToLogin);
+    return () => {
+      window.clearTimeout(initialLoad);
+      window.removeEventListener("summary-auth-required", redirectToLogin);
+    };
   }, [loadBatches]);
 
   const hasActiveBatches = batches.some((batch) => summarizeBatch(batch).active);
