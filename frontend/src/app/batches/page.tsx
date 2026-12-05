@@ -635,7 +635,7 @@ export default function PatientBatchesPage() {
                 );
               })}
             </div>
-            <p className={styles.mappingNotice}>Each patient's documents are isolated to their new summary workspace. At least one validated document is required per patient; rejected files are excluded from processing.</p>
+            <p className={styles.mappingNotice}>Each patient&apos;s documents are isolated to their new summary workspace. At least one validated document is required per patient; rejected files are excluded from processing.</p>
           </>
         )}
       </section>
