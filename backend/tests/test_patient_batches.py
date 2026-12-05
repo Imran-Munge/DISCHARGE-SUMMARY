@@ -519,6 +519,47 @@ class PatientBatchTests(unittest.TestCase):
             self.assertEqual(queued.status, "queued")
             self.assertEqual(queued.queued_count, 1)
 
+    def test_batch_submission_is_atomic_when_a_later_patient_has_pending_uploads(self):
+        with Session(self.engine) as db:
+            tenant, user, first_patient, identity = self.workspace(db)
+            second_patient = Patient(
+                tenant_id=tenant.id,
+                owner_user_id=user.id,
+                patient_code=f"PT-{uuid4().hex[:10].upper()}",
+                name="Second Patient",
+                phone="+919876543214",
+            )
+            db.add(second_patient)
+            db.commit()
+
+            created = self.create_batch(
+                db,
+                identity,
+                [
+                    BatchPatientSelection(patient_id=first_patient.id),
+                    BatchPatientSelection(patient_id=second_patient.id),
+                ],
+            )
+            items_by_patient = {item.patient.id: item for item in created.items}
+            first_encounter = db.get(Encounter, items_by_patient[first_patient.id].encounter.id)
+            second_encounter = db.get(Encounter, items_by_patient[second_patient.id].encounter.id)
+            self._add_upload(db, tenant, user, first_encounter, status="clean", filename="first.pdf")
+            self._add_upload(db, tenant, user, second_encounter, status="quarantined", filename="second-pending.pdf")
+            db.commit()
+
+            with self.assertRaises(HTTPException) as blocked:
+                start_patient_batch_processing(created.id, self.request(), None, identity, db)
+
+            self.assertEqual(blocked.exception.status_code, 409)
+            self.assertEqual(
+                db.scalar(select(func.count()).select_from(ProcessingJob)),
+                0,
+            )
+            self.assertEqual(db.get(PatientBatch, created.id).status, "created")
+            self.assertTrue(
+                all(db.get(PatientBatchItem, item.id).status == "selected" for item in created.items)
+            )
+
     def test_start_batch_processing_requires_at_least_one_document_per_patient(self):
         with Session(self.engine) as db:
             _tenant, _user, patient, identity = self.workspace(db)

@@ -323,7 +323,7 @@ def start_patient_batch_processing(
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_tenant_db),
 ) -> PatientBatchResponse:
-    """Validate each patient's documents and enqueue one independent pipeline job."""
+    """Validate every patient first, then enqueue one independent job per patient."""
     tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
     require_tenant_membership(
         db,
@@ -356,10 +356,9 @@ def start_patient_batch_processing(
     if not items:
         raise HTTPException(status_code=409, detail="This batch has no patients.")
 
-    now = datetime.now(timezone.utc)
-    # Validate the complete batch before writing queue records. One invalid
-    # patient must not leave a partially-submitted batch.
-    plans: list[tuple[PatientBatchItem, ProcessingJob]] = []
+    # No ProcessingJob rows are inserted until every patient and every upload
+    # has passed validation. This keeps a failed batch submission all-or-nothing.
+    validated_items: list[PatientBatchItem] = []
     for item in items:
         encounter = db.scalar(
             select(Encounter).where(
@@ -372,17 +371,18 @@ def start_patient_batch_processing(
             raise HTTPException(status_code=404, detail="Encounter not found for a batch patient.")
         if encounter.status not in ACTIVE_ENCOUNTER_STATUSES:
             raise HTTPException(
-                status_code=409,
+                status_code=status.HTTP_409_CONFLICT,
                 detail="A batch patient no longer has an active encounter.",
             )
+
         summary = encounter.summary
         if summary is None or summary.status != "draft":
             raise HTTPException(
-                status_code=409,
+                status_code=status.HTTP_409_CONFLICT,
                 detail="Every batch patient must have a draft summary that is not under review or finalized.",
             )
 
-            uploads = db.scalars(
+        uploads = db.scalars(
             select(UploadObject)
             .where(
                 UploadObject.tenant_id == tenant_id,
@@ -391,69 +391,76 @@ def start_patient_batch_processing(
             .order_by(UploadObject.created_at, UploadObject.id)
             .with_for_update()
         ).all()
+
         eligible_statuses = {"ready", "clean", "policy_exempt"}
         pending_statuses = {"pending_upload"}
         if not settings.MALWARE_SCANNING_ENABLED:
             eligible_statuses.add("quarantined")
         else:
             pending_statuses.add("quarantined")
+
         eligible_uploads = [
             upload for upload in uploads if upload.status in eligible_statuses
         ]
         if not eligible_uploads:
             raise HTTPException(
-                status_code=409,
+                status_code=status.HTTP_409_CONFLICT,
                 detail="Every patient needs at least one document that has completed the configured security validation policy.",
             )
+
         # Rejected uploads are excluded from the processing context and do not
         # block a later clean replacement. In-flight or unknown states fail
         # closed so no upload can be processed before validation is complete.
         unknown_statuses = {
-            upload.status for upload in uploads
+            upload.status
+            for upload in uploads
             if upload.status not in eligible_statuses | pending_statuses | {"rejected"}
         }
         if any(upload.status in pending_statuses for upload in uploads) or unknown_statuses:
             raise HTTPException(
-                status_code=409,
+                status_code=status.HTTP_409_CONFLICT,
                 detail="All non-rejected uploads must finish security validation before batch processing can start.",
             )
 
         active_job = db.scalar(
-            select(ProcessingJob.id).where(
+            select(ProcessingJob.id)
+            .where(
                 ProcessingJob.tenant_id == tenant_id,
                 ProcessingJob.encounter_id == encounter.id,
                 ProcessingJob.job_type == "discharge_summary_generation",
                 ProcessingJob.status.in_(("queued", "running")),
-            ).limit(1)
+            )
+            .limit(1)
         )
         if active_job is not None:
             raise HTTPException(
-                status_code=409,
+                status_code=status.HTTP_409_CONFLICT,
                 detail="One of the selected encounters already has a processing job in progress.",
             )
+        validated_items.append(item)
 
+    now = datetime.now(timezone.utc)
+    for item in validated_items:
         job = ProcessingJob(
             tenant_id=tenant_id,
-            encounter_id=encounter.id,
+            encounter_id=item.encounter_id,
             job_type="discharge_summary_generation",
             status="queued",
             retry_count=0,
             max_retries=settings.BATCH_PROCESSING_MAX_ATTEMPTS,
         )
         try:
-            # Savepoint keeps the all-or-nothing batch transaction intact if
-            # a concurrent single-patient request wins the job unique index.
+            # Savepoint catches a concurrent single-patient job insert without
+            # poisoning the batch transaction or persisting partial queue rows.
             with db.begin_nested():
                 db.add(job)
                 db.flush()
         except IntegrityError as exc:
             raise HTTPException(
-                status_code=409,
+                status_code=status.HTTP_409_CONFLICT,
                 detail="One of the selected encounters already has a processing job in progress.",
             ) from exc
-        plans.append((item, job))
 
-    for item, job in plans:
         item.processing_job_id = job.id
         item.status = "queued"
         item.attempt_count = 0
@@ -556,7 +563,8 @@ def retry_patient_batch_item(
     item.lease_token = None
     item.finished_at = None
     item.last_error_code = None
-    batch.status = "queued"
+    from app.services.batch_processing_jobs import refresh_batch_status
+    refresh_batch_status(db, batch_id=batch.id, tenant_id=tenant_id)
     record_event(
         db,
         action="patient_batch.item.manual_retry",
