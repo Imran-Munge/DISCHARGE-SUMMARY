@@ -158,31 +158,40 @@ def run_worker(stop_event: Event | None = None) -> None:
     ) as executor:
         running: set[Future] = set()
         while not stop.is_set():
-            # Fill available worker slots with distinct, atomically claimed
-            # patient items. PostgreSQL SKIP LOCKED supports multiple replicas.
-            while not stop.is_set() and len(running) < max_workers:
-                with SessionLocal() as db:
-                    claim = claim_batch_item(db)
-                if claim is None:
-                    break
-                running.add(executor.submit(process_claimed_batch_item, claim))
+            try:
+                # Fill available worker slots with distinct, atomically claimed
+                # patient items. PostgreSQL SKIP LOCKED supports multiple replicas.
+                while not stop.is_set() and len(running) < max_workers:
+                    with SessionLocal() as db:
+                        claim = claim_batch_item(db)
+                    if claim is None:
+                        break
+                    running.add(executor.submit(process_claimed_batch_item, claim))
 
-            if running:
-                completed, running = wait(
-                    running,
-                    timeout=poll_seconds,
-                    return_when=FIRST_COMPLETED,
+                if running:
+                    completed, running = wait(
+                        running,
+                        timeout=poll_seconds,
+                        return_when=FIRST_COMPLETED,
+                    )
+                    for future in completed:
+                        try:
+                            future.result()
+                        except Exception as exc:
+                            # A task must not terminate the queue consumer.
+                            logger.error(
+                                "batch worker task exited unexpectedly error_type=%s",
+                                type(exc).__name__,
+                            )
+                else:
+                    stop.wait(poll_seconds)
+            except Exception as exc:
+                # Database/queue outages are transient. Keep the consumer alive
+                # and retry on the next poll without logging connection strings.
+                logger.error(
+                    "batch worker queue iteration failed error_type=%s",
+                    type(exc).__name__,
                 )
-                for future in completed:
-                    try:
-                        future.result()
-                    except Exception as exc:
-                        # A task must not terminate the queue consumer.
-                        logger.error(
-                            "batch worker task exited unexpectedly error_type=%s",
-                            type(exc).__name__,
-                        )
-            else:
                 stop.wait(poll_seconds)
 
     logger.info("batch worker stopped; in-flight patient jobs have drained")

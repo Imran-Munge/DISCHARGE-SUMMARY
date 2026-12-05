@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import unittest
 from datetime import datetime, timedelta, timezone
+from threading import Event
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 from sqlalchemy import create_engine, event, select
@@ -19,6 +21,7 @@ from app.models import (
     Tenant,
     User,
 )
+from app.services import batch_processing_worker
 from app.services.batch_processing_jobs import (
     claim_batch_item,
     refresh_batch_status,
@@ -266,6 +269,32 @@ class BatchProcessingQueueTests(unittest.TestCase):
             other_item = items[1][0]
             self.assertEqual(db.get(PatientBatchItem, other_item.id).status, "queued")
             self.assertEqual(db.get(PatientBatch, batch.id).status, "queued")
+
+    def test_worker_recovers_after_transient_queue_poll_failure(self):
+        stop = Event()
+        calls = 0
+
+        def claim_once_then_stop(_db):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("temporary database outage")
+            stop.set()
+            return None
+
+        session_context = MagicMock()
+        session_context.__enter__.return_value = MagicMock()
+        session_context.__exit__.return_value = None
+
+        with (
+            patch.object(batch_processing_worker, "SessionLocal", return_value=session_context),
+            patch.object(batch_processing_worker, "claim_batch_item", side_effect=claim_once_then_stop),
+            patch.object(batch_processing_worker.settings, "BATCH_PROCESSING_MAX_CONCURRENCY", 1),
+            patch.object(batch_processing_worker.settings, "BATCH_PROCESSING_WORKER_POLL_SECONDS", 0.001),
+        ):
+            batch_processing_worker.run_worker(stop)
+
+        self.assertEqual(calls, 2)
 
     def test_refresh_batch_status_aggregates_terminal_items(self):
         with Session(self.engine) as db:
