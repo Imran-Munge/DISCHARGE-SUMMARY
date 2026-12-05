@@ -239,7 +239,7 @@ export default function BatchProgressPage() {
           <div>
             <p className={styles.eyebrow}>HOSPITAL WORKSPACE</p>
             <h1>Batch progress</h1>
-            <p className={styles.lead}>Monitor processing across patient batches, identify failures, and retry an individual patient without restarting the batch.</p>
+            <p className={styles.lead}>Monitor each patient independently, retry failures, and download finalized PDFs individually or as a ZIP. Only doctor-finalized summaries are included.</p>
           </div>
           <div className={styles.headingActions}>
             <button type="button" className={styles.secondaryButton} onClick={() => void loadBatches()} disabled={refreshing}>
