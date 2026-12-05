@@ -736,8 +736,8 @@ class PatientBatchTests(unittest.TestCase):
                 storage_key=f"generated-pdfs/{tenant.id}/{result.items[0].encounter.id}/versions/{uuid4()}"
             )
             with patch(
-                "app.api.batches._finalized_pdf_for_encounter",
-                side_effect=[(object(), fake_pdf), (None, None)],
+                "app.api.batches._finalized_pdf_map",
+                return_value={result.items[0].encounter.id: (object(), fake_pdf)},
             ), patch("app.api.batches.get_pdf_storage") as get_storage:
                 get_storage.return_value.read_pdf.return_value = b"%PDF-1.7 finalized"
                 response = download_finalized_batch_pdfs(result.id, identity, db)
