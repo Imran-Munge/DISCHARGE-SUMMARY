@@ -60,7 +60,7 @@ interface Step3SummaryGenerationProps {
   continueGenerating: () => Promise<void>;
   finalizeAndGeneratePdf: () => Promise<void>;
   loadPipelineStatus: (encounterId: string) => Promise<PipelineStatus | null>;
-  processingTimeline: (storedUploads: StoredUpload[], finishState: string, aiResponse: AiSummaryResponse | null, pdfStatus: string, doctorReviewCompleted: boolean, canProceedToDoctorReview: boolean, pdfReadyForReview: boolean) => Array<{ name: string; state: string; detail?: string }>;
+  processingTimeline: (storedUploads: StoredUpload[], finishState: string, aiResponse: AiSummaryResponse | null, pdfStatus: string, doctorReviewCompleted: boolean, canProceedToDoctorReview: boolean, pdfReadyForReview: boolean, pipelineStatus: PipelineStatus | null) => Array<{ name: string; state: string; detail?: string }>;
 }
 
 export function Step3SummaryGeneration({
@@ -233,6 +233,8 @@ export function Step3SummaryGeneration({
                     ? "AI draft generated"
                     : finishState === "processing_accepted"
                     ? "AI processing accepted"
+                    : finishState === "processing" && pipelineStatus?.job_status === "queued"
+                    ? "Waiting for local processing worker"
                     : finishState === "processing"
                     ? "Processing in progress"
                     : "Generating your discharge summary…"}
@@ -244,6 +246,8 @@ export function Step3SummaryGeneration({
                     ? "The draft awaits clinician review and approval before a PDF can be generated."
                     : finishState === "processing_accepted"
                     ? "The backend has accepted the processing request. Results will appear below as each stage completes."
+                    : finishState === "processing" && pipelineStatus?.job_status === "queued"
+                    ? "Your documents are validated. The pipeline will begin when the local background worker picks up this patient's job. This page will update automatically."
                     : finishState === "processing"
                     ? "Pipeline stages are running. Keep this page open while processing is running."
                     : "This page reflects the backend pipeline response. Keep this page open while processing is running."}
@@ -260,6 +264,7 @@ export function Step3SummaryGeneration({
                 pipelineStatus?.doctor_review_completed ?? false,
                 pipelineStatus?.can_proceed_to_doctor_review ?? false,
                 pdfReadyForReview,
+                pipelineStatus,
               ).map((stage: { name: string; state: string; detail?: string }, idx: number) => {
                 const isCompleted = stage.state === "Completed";
                 const isProcessing = stage.state === "Processing" || stage.state === "Running";
