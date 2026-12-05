@@ -534,7 +534,7 @@ export default function PatientBatchesPage() {
                       <div>
                         <p className={styles.eyebrow}>PATIENT DOCUMENTS</p>
                         <h2>{item.patient.name}</h2>
-                        <p>{item.patient.patient_code} · Encounter {item.encounter.encounter_number}</p>
+                        <p>{item.patient.patient_code} · New discharge summary</p>
                       </div>
                       <span className={styles.summaryTag}>New summary workspace</span>
                     </div>
