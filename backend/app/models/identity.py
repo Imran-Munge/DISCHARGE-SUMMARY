@@ -935,3 +935,89 @@ class ProcessingJob(UUIDPrimaryKey, Timestamped, Base):
         Uuid(as_uuid=True), nullable=True
     )
 
+
+
+# ---------------------------------------------------------------------------
+# Patient batch foundation
+# ---------------------------------------------------------------------------
+
+
+class PatientBatch(UUIDPrimaryKey, Timestamped, Base):
+    """Tenant-scoped grouping of up to five independent patient encounters."""
+
+    __tablename__ = "patient_batches"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('created', 'queued', 'processing', 'completed', 'partially_failed', 'failed', 'cancelled')",
+            name="ck_patient_batches_status",
+        ),
+        UniqueConstraint("tenant_id", "id", name="uq_patient_batches_tenant_id"),
+        Index("ix_patient_batches_tenant_created", "tenant_id", "created_at"),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    created_by_user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="created", server_default="created"
+    )
+
+    items: Mapped[list["PatientBatchItem"]] = relationship(
+        back_populates="batch",
+        cascade="all, delete-orphan",
+        order_by="PatientBatchItem.created_at",
+    )
+
+
+class PatientBatchItem(UUIDPrimaryKey, Timestamped, Base):
+    """One patient's independent encounter association inside a batch."""
+
+    __tablename__ = "patient_batch_items"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('selected', 'queued', 'processing', 'completed', 'failed', 'cancelled')",
+            name="ck_patient_batch_items_status",
+        ),
+        UniqueConstraint(
+            "batch_id", "patient_id", name="uq_patient_batch_items_batch_patient"
+        ),
+        UniqueConstraint(
+            "batch_id", "encounter_id", name="uq_patient_batch_items_batch_encounter"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "batch_id"],
+            ["patient_batches.tenant_id", "patient_batches.id"],
+            name="fk_patient_batch_items_batch_tenant",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "patient_id"],
+            ["patients.tenant_id", "patients.id"],
+            name="fk_patient_batch_items_patient_tenant",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "patient_id", "encounter_id"],
+            ["encounters.tenant_id", "encounters.patient_id", "encounters.id"],
+            name="fk_patient_batch_items_encounter_tenant_patient",
+            ondelete="CASCADE",
+        ),
+        Index("ix_patient_batch_items_batch_created", "batch_id", "created_at"),
+        Index("ix_patient_batch_items_tenant_encounter", "tenant_id", "encounter_id"),
+    )
+
+    tenant_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    batch_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    patient_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    encounter_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    encounter_created: Mapped[bool] = mapped_column(
+        nullable=False, default=False, server_default="false"
+    )
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="selected", server_default="selected"
+    )
+
+    batch: Mapped[PatientBatch] = relationship(back_populates="items")
