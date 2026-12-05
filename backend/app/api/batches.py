@@ -487,9 +487,10 @@ def start_patient_batch_processing(
         new_status="queued",
         request_id=request.headers.get("x-request-id"),
     )
+    db.flush()
+    response = _batch_response(db, batch, tenant_id)
     db.commit()
-    db.refresh(batch)
-    return _batch_response(db, batch, tenant_id)
+    return response
 
 
 @router.post(
