@@ -1,0 +1,328 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { Icon } from "../../lib/Icon";
+import { WorkspaceHeader } from "../../lib/WorkspaceHeader";
+import { matchesBatchFilter, summarizeBatch } from "../../lib/batch-progress";
+import type { BatchProgressRecord } from "../../lib/batch-progress";
+import styles from "./progress.module.css";
+
+const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
+
+type BatchItem = {
+  id: string;
+  patient: { id: string; patient_code: string; name: string };
+  encounter: { id: string; encounter_number: string; status: string };
+  status: string;
+  attempt_count: number;
+  max_attempts: number;
+  last_error_code?: string | null;
+};
+
+type PatientBatch = BatchProgressRecord & {
+  patient_count: number;
+  queued_count: number;
+  processing_count: number;
+  completed_count: number;
+  failed_count: number;
+  created_at: string;
+  updated_at: string;
+  items: BatchItem[];
+};
+
+type Filter = "all" | "active" | "ready" | "attention" | "completed";
+
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(API + path, {
+      ...init,
+      credentials: "include",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    });
+  } catch {
+    throw new Error("Unable to reach the server. Check your connection and try again.");
+  }
+  if (response.status === 401) {
+    window.dispatchEvent(new Event("summary-auth-required"));
+    throw new Error("Your session has expired. Sign in again to continue.");
+  }
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = data?.detail;
+    throw new Error(typeof detail === "string" ? detail : "The request could not be completed.");
+  }
+  return data as T;
+}
+
+function statusLabel(status: string): string {
+  const labels: Record<string, string> = {
+    created: "Ready to process",
+    queued: "Queued",
+    processing: "Processing",
+    completed: "Completed",
+    partially_failed: "Partially completed",
+    failed: "Failed",
+    cancelled: "Cancelled",
+    selected: "Selected",
+  };
+  return labels[status] || status.replace(/_/g, " ");
+}
+
+function formatDate(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Date unavailable";
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+}
+
+export default function BatchProgressPage() {
+  const [batches, setBatches] = useState<PatientBatch[]>([]);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [retryingItem, setRetryingItem] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+
+  const loadBatches = useCallback(async (quiet = false) => {
+    if (!quiet) setRefreshing(true);
+    try {
+      const rows = await requestJson<PatientBatch[]>("/v1/batches?limit=100");
+      setBatches(rows);
+      setLastUpdated(new Date().toISOString());
+      setError("");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to load batch progress.");
+    } finally {
+      setLoading(false);
+      if (!quiet) setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBatches();
+    const redirectToLogin = () => { window.location.href = "/login"; };
+    window.addEventListener("summary-auth-required", redirectToLogin);
+    return () => window.removeEventListener("summary-auth-required", redirectToLogin);
+  }, [loadBatches]);
+
+  const hasActiveBatches = batches.some((batch) => summarizeBatch(batch).active);
+  useEffect(() => {
+    if (!hasActiveBatches) return;
+    let active = true;
+    let inFlight = false;
+    const poll = async () => {
+      if (!active || inFlight) return;
+      inFlight = true;
+      try {
+        const rows = await requestJson<PatientBatch[]>("/v1/batches?limit=100");
+        if (active) {
+          setBatches(rows);
+          setLastUpdated(new Date().toISOString());
+        }
+      } catch {
+        // Keep the last successfully loaded progress visible during a temporary network issue.
+      } finally {
+        inFlight = false;
+      }
+    };
+    const timer = window.setInterval(() => { void poll(); }, 4000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [hasActiveBatches]);
+
+  const filteredBatches = useMemo(
+    () => batches.filter((batch) => matchesBatchFilter(batch, filter, query)),
+    [batches, filter, query]
+  );
+
+  const totals = useMemo(() => batches.reduce((result, batch) => {
+    const summary = summarizeBatch(batch);
+    result.batches += 1;
+    result.patients += summary.total;
+    result.completed += summary.completed;
+    result.processing += summary.processing;
+    result.queued += summary.queued;
+    result.failed += summary.failed;
+    result.active += summary.active ? 1 : 0;
+    return result;
+  }, { batches: 0, patients: 0, completed: 0, processing: 0, queued: 0, failed: 0, active: 0 }), [batches]);
+
+  async function retryPatient(batchId: string, itemId: string) {
+    if (retryingItem) return;
+    setRetryingItem(itemId);
+    setError("");
+    try {
+      await requestJson<PatientBatch>(
+        `/v1/batches/${encodeURIComponent(batchId)}/items/${encodeURIComponent(itemId)}/retry`,
+        { method: "POST" }
+      );
+      await loadBatches(true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The patient could not be queued for retry.");
+    } finally {
+      setRetryingItem(null);
+    }
+  }
+
+  return (
+    <main className={styles.page}>
+      <WorkspaceHeader active="patients" />
+      <section className={styles.content}>
+        <header className={styles.heading}>
+          <div>
+            <p className={styles.eyebrow}>HOSPITAL WORKSPACE</p>
+            <h1>Batch progress</h1>
+            <p className={styles.lead}>Monitor processing across patient batches, identify failures, and retry an individual patient without restarting the batch.</p>
+          </div>
+          <div className={styles.headingActions}>
+            <button type="button" className={styles.secondaryButton} onClick={() => void loadBatches()} disabled={refreshing}>
+              <Icon name="refresh-ccw" size={16} /> {refreshing ? "Refreshing…" : "Refresh"}
+            </button>
+            <Link href="/batches" className={styles.primaryButton}>
+              <Icon name="plus" size={16} /> Create batch
+            </Link>
+          </div>
+        </header>
+
+        {error && <p className={styles.error} role="alert">{error}</p>}
+
+        <section className={styles.metrics} aria-label="Batch totals">
+          <div><span>Total batches</span><strong>{loading ? "—" : totals.batches}</strong></div>
+          <div><span>Patients tracked</span><strong>{loading ? "—" : totals.patients}</strong></div>
+          <div><span>Currently active</span><strong>{loading ? "—" : totals.active}</strong></div>
+          <div><span>Completed patients</span><strong>{loading ? "—" : totals.completed}</strong></div>
+          <div><span>Needs attention</span><strong className={totals.failed ? styles.warningValue : ""}>{loading ? "—" : totals.failed}</strong></div>
+        </section>
+
+        <section className={styles.toolbar} aria-label="Filter batches">
+          <label className={styles.search}>
+            <Icon name="search" size={17} />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search patient, encounter or batch reference"
+              aria-label="Search batches"
+            />
+          </label>
+          <div className={styles.filters} role="group" aria-label="Batch status filter">
+            {([
+              ["all", "All batches"],
+              ["active", "Active"],
+              ["ready", "Ready"],
+              ["attention", "Needs attention"],
+              ["completed", "Finished"],
+            ] as [Filter, string][]).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={filter === value ? styles.filterActive : styles.filter}
+                aria-pressed={filter === value}
+                onClick={() => setFilter(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <div className={styles.listHeading}>
+          <div>
+            <h2>Patient batches</h2>
+            <p>{filteredBatches.length} of {batches.length} batches</p>
+          </div>
+          <span className={styles.updated}>{lastUpdated ? `Updated ${formatDate(lastUpdated)}` : "Waiting for data"}</span>
+        </div>
+
+        {loading ? (
+          <p className={styles.empty}>Loading batch progress…</p>
+        ) : filteredBatches.length === 0 ? (
+          <div className={styles.emptyState}>
+            <Icon name="activity" size={24} />
+            <strong>{batches.length ? "No batches match these filters" : "No batches yet"}</strong>
+            <p>{batches.length ? "Change the search or status filter to see other batches." : "Create a batch to process documents for up to five patients independently."}</p>
+            {!batches.length && <Link href="/batches" className={styles.primaryButton}>Create your first batch</Link>}
+          </div>
+        ) : (
+          <div className={styles.batchList}>
+            {filteredBatches.map((batch) => {
+              const summary = summarizeBatch(batch);
+              return (
+                <article className={styles.batch} key={batch.id}>
+                  <div className={styles.batchHeader}>
+                    <div className={styles.batchIdentity}>
+                      <span className={styles.batchReference}>BATCH · {batch.id.slice(0, 8).toUpperCase()}</span>
+                      <strong>{statusLabel(batch.status)}</strong>
+                      <small>Created {formatDate(batch.created_at)} · {batch.patient_count} patients</small>
+                    </div>
+                    <span className={summary.needsAttention ? styles.statusWarning : summary.active ? styles.statusActive : styles.statusNeutral}>
+                      {summary.needsAttention ? "Attention required" : summary.active ? "Live updates" : "Status saved"}
+                    </span>
+                  </div>
+
+                  <div className={styles.progressMeta}>
+                    <span>Patient completion</span>
+                    <strong>{summary.completed} / {summary.total} · {summary.percent}%</strong>
+                  </div>
+                  <div className={styles.progressTrack} role="progressbar" aria-label={`Batch ${batch.id} completion`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={summary.percent}>
+                    <span style={{ width: `${summary.percent}%` }} />
+                  </div>
+                  <div className={styles.counts}>
+                    <span><i className={styles.dotCompleted} />{summary.completed} completed</span>
+                    <span><i className={styles.dotProcessing} />{summary.processing} processing</span>
+                    <span><i className={styles.dotQueued} />{summary.queued} queued</span>
+                    <span><i className={styles.dotFailed} />{summary.failed} failed</span>
+                  </div>
+
+                  <div className={styles.patientRows}>
+                    {batch.items.map((item) => (
+                      <div className={styles.patientRow} key={item.id}>
+                        <div className={styles.patientIdentity}>
+                          <strong>{item.patient.name}</strong>
+                          <small>{item.patient.patient_code} · {item.encounter.encounter_number}</small>
+                        </div>
+                        <div className={styles.patientStatus}>
+                          <span className={item.status === "failed" ? styles.patientFailed : item.status === "completed" ? styles.patientCompleted : styles.patientDefault}>
+                            {statusLabel(item.status)}
+                          </span>
+                          {item.status !== "selected" && <small>Attempt {item.attempt_count} of {item.max_attempts}</small>}
+                          {item.last_error_code && <small className={styles.errorCode}>{item.last_error_code.replace(/_/g, " ")}</small>}
+                        </div>
+                        {item.status === "failed" && item.attempt_count < item.max_attempts && (
+                          <button
+                            type="button"
+                            className={styles.retryButton}
+                            disabled={retryingItem !== null}
+                            onClick={() => void retryPatient(batch.id, item.id)}
+                          >
+                            {retryingItem === item.id ? "Queueing…" : "Retry patient"}
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  <footer className={styles.batchFooter}>
+                    <span>Last activity {formatDate(batch.updated_at)}</span>
+                    <Link href={`/batches?batch_id=${encodeURIComponent(batch.id)}`} className={styles.textLink}>
+                      Open batch details <Icon name="arrow-up-right" size={15} />
+                    </Link>
+                  </footer>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </main>
+  );
+}
