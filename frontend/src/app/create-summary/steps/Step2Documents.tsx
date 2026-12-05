@@ -82,6 +82,11 @@ export function Step2Documents({
   onDrop,
   fileInputRef,
   replaceInputRef,
+  validationTimedOutUploadIds,
+  validationRetryingUploadIds,
+  validationRetryErrors,
+  validationRefreshError,
+  onRetryValidation,
   replaceTargetId,
   setReplaceTargetId,
   notice,
@@ -176,11 +181,28 @@ export function Step2Documents({
         <div className="summary-file-list">
           {storedUploads.filter((upload) => upload.upload_id !== documentQueue[0]?.uploadId).map((upload) => (
             <div className="summary-file-row" key={upload.upload_id}>
-              <Icon name="file-text" size={18} /><div className="summary-file-main"><strong>{upload.original_filename}</strong><small>{upload.content_type.split("/").pop()?.toUpperCase()} · {formatSize(upload.expected_bytes)}</small></div><span className={`summary-file-status ${upload.status}`}>{statusText(upload.status, upload.scan_job_status as "clean" | "rejected" | "failed" | null, true)}</span>
+              <Icon name="file-text" size={18} />
+              <div className="summary-file-main">
+                <strong>{upload.original_filename}</strong>
+                <small>{upload.content_type.split("/").pop()?.toUpperCase()} · {formatSize(upload.expected_bytes)}</small>
+                {validationRetryErrors[upload.upload_id] && <small className="form-error" role="alert">{validationRetryErrors[upload.upload_id]}</small>}
+              </div>
+              <span className={`summary-file-status ${upload.status}`}>{statusText(upload.status, upload.scan_job_status as "clean" | "rejected" | "failed" | null, true)}</span>
+              {(validationTimedOutUploadIds.includes(upload.upload_id) || upload.scan_job_status === "failed") && upload.status === "quarantined" && (
+                <button
+                  type="button"
+                  className="secondary-button"
+                  disabled={busy || validationRetryingUploadIds.includes(upload.upload_id)}
+                  onClick={() => void onRetryValidation(upload.upload_id)}
+                >
+                  {validationRetryingUploadIds.includes(upload.upload_id) ? "Retrying…" : "Retry Validation"}
+                </button>
+              )}
             </div>
           ))}
           {!documents.length && !documentQueue.length && <p className="summary-empty-files">No documents uploaded yet.</p>}
         </div>
+        {validationRefreshError && <p className="summary-upload-guidance" role="alert">{validationRefreshError}</p>}
         <p className="summary-help">Each file is uploaded privately and checked for file type, size, and checksum. Scanning for malware is performed before processing. Clean files proceed to AI processing; infected files are rejected.</p>
         <div className="create-actions">
           <button className="secondary-button" type="button" onClick={() => setStep(1)}>Back</button>
