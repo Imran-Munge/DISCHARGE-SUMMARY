@@ -7,7 +7,7 @@ import { authApi } from "./auth-api";
 import { BrandLogo } from "./BrandLogo";
 import { SignOutButton } from "./SignOutButton";
 
-export function WorkspaceHeader({ active }: { active: "dashboard" | "patients" | "create" | "drafts" | "completed" | "settings" }) {
+export function WorkspaceHeader({ active }: { active: "dashboard" | "patients" | "batches" | "create" | "drafts" | "completed" | "settings" }) {
   const [workspaceName, setWorkspaceName] = useState("Loading workspace…");
 
   useEffect(() => {
@@ -31,6 +31,9 @@ export function WorkspaceHeader({ active }: { active: "dashboard" | "patients" |
         </Link>
         <Link href="/patients" className={active === "patients" ? "workspace-nav-link active" : "workspace-nav-link"} aria-current={active === "patients" ? "page" : undefined}>
           <Icon name="users" size={17}/> <span>Patients</span>
+        </Link>
+        <Link href="/batches/progress" className={active === "batches" ? "workspace-nav-link active" : "workspace-nav-link"} aria-current={active === "batches" ? "page" : undefined}>
+          <Icon name="activity" size={17}/> <span>Batches</span>
         </Link>
         <Link href="/create-summary" className={active === "create" ? "workspace-nav-link active" : "workspace-nav-link"} aria-current={active === "create" ? "page" : undefined}>
           <Icon name="file-plus" size={17}/> <span>Create summary</span>

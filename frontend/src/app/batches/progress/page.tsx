@@ -273,7 +273,7 @@ export default function BatchProgressPage() {
 
   return (
     <main className={styles.page}>
-      <WorkspaceHeader active="patients" />
+      <WorkspaceHeader active="batches" />
       <section className={styles.content}>
         <header className={styles.heading}>
           <div>
