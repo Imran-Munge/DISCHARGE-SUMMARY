@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Icon } from "../lib/Icon";
 import { WorkspaceHeader } from "../lib/WorkspaceHeader";
+import { authApi } from "../lib/auth-api";
+import { formatSectionTitle, SourceReferencesDisclosure, ValidationFindingsPanel } from "../lib/draft-presentation";
 import styles from "./batch.module.css";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
@@ -42,6 +44,8 @@ type BatchItem = {
   next_attempt_at?: string | null;
   last_error_code?: string | null;
   finished_at?: string | null;
+  finalized_pdf_available?: boolean;
+  finalized_draft_version_id?: string | null;
 };
 type PatientBatch = {
   id: string;
@@ -58,6 +62,34 @@ type UploadRecord = {
   original_filename: string;
   status: string;
   processing_eligible: boolean;
+};
+type PipelineStatus = {
+  encounter_id?: string;
+  draft_exists: boolean;
+  job_status: string | null;
+  draft_version_id?: string | null;
+  draft_status?: string | null;
+  errors: string[];
+  stage_statuses?: Record<string, string>;
+};
+type DraftSection = {
+  section_key: string;
+  text: string;
+  source_references: string[];
+  missing_information: string[];
+  conflicts: string[];
+};
+type DraftDetails = {
+  encounter_id: string;
+  draft_version_id: string;
+  execution_id: string | null;
+  summary_status: string;
+  version_number: number;
+  content_revision: number;
+  sections: Record<string, DraftSection>;
+  validation_issues: Array<{ severity: string; field: string; description: string; source_references: string[]; section: string | null }>;
+  missing_information: string[];
+  conflicts: string[];
 };
 type QueuedFile = {
   key: string;
@@ -122,6 +154,13 @@ export default function PatientBatchesPage() {
   const [notice, setNotice] = useState("");
   const [patientQuery, setPatientQuery] = useState("");
   const [activeBatchCount, setActiveBatchCount] = useState<number | null>(null);
+  const [pipelineByItem, setPipelineByItem] = useState<Record<string, PipelineStatus>>({});
+  const [draftByItem, setDraftByItem] = useState<Record<string, DraftDetails>>({});
+  const [workflowBusy, setWorkflowBusy] = useState<Record<string, string>>({});
+  const [editTarget, setEditTarget] = useState<{ itemId: string; sectionKey: string; text: string } | null>(null);
+  const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
+  const [acknowledgeFindings, setAcknowledgeFindings] = useState<Record<string, boolean>>({});
+  const [doctorTenantIds, setDoctorTenantIds] = useState<string[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -135,6 +174,14 @@ export default function PatientBatchesPage() {
       cancelled = true;
       window.removeEventListener("summary-auth-required", redirectToLogin);
     };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    authApi.me().then((user) => {
+      if (!cancelled) setDoctorTenantIds(user.memberships.filter((membership) => membership.role === "doctor").map((membership) => membership.tenant_id));
+    }).catch(() => { /* API authorization remains authoritative. */ });
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -188,6 +235,25 @@ export default function PatientBatchesPage() {
     setUploadsByItem(Object.fromEntries(entries));
   }, []);
 
+  const refreshPatientWorkflow = useCallback(async (item: BatchItem) => {
+    const status = await requestJson<PipelineStatus>(
+      `/v1/encounters/${encodeURIComponent(item.encounter.id)}/pipeline-status`
+    );
+    if (status.encounter_id && status.encounter_id !== item.encounter.id) {
+      throw new Error("The pipeline status did not match this patient encounter.");
+    }
+    setPipelineByItem((current) => ({ ...current, [item.id]: status }));
+    if (status.draft_exists) {
+      const draft = await requestJson<DraftDetails>(
+        `/v1/encounters/${encodeURIComponent(item.encounter.id)}/draft`
+      );
+      if (draft.encounter_id !== item.encounter.id || !draft.draft_version_id) {
+        throw new Error("The generated draft did not match this patient encounter.");
+      }
+      setDraftByItem((current) => ({ ...current, [item.id]: draft }));
+    }
+  }, []);
+
   useEffect(() => {
     if (batch) return;
     const batchId = new URLSearchParams(window.location.search).get("batch_id");
@@ -197,11 +263,17 @@ export default function PatientBatchesPage() {
       .then(async (loaded) => {
         if (cancelled) return;
         setBatch(loaded);
-        try { await loadBatchUploads(loaded); } catch { if (!cancelled) setNotice("Batch loaded, but current upload validation status could not be refreshed."); }
+        const results = await Promise.allSettled([
+          loadBatchUploads(loaded),
+          ...loaded.items.map((item) => refreshPatientWorkflow(item)),
+        ]);
+        if (!cancelled && results.some((result) => result.status === "rejected")) {
+          setNotice("Batch state was restored. Some upload or summary details could not be refreshed; use Refresh patient status to retry.");
+        }
       })
       .catch((cause) => { if (!cancelled) setError(cause instanceof Error ? cause.message : "Batch could not be loaded."); });
     return () => { cancelled = true; };
-  }, [batch, loadBatchUploads]);
+  }, [batch, loadBatchUploads, refreshPatientWorkflow]);
 
   const pollingBatchId = batch?.id;
   const pollingBatchStatus = batch?.status;
@@ -216,7 +288,10 @@ export default function PatientBatchesPage() {
         const refreshed = await requestJson<PatientBatch>(
           `/v1/batches/${encodeURIComponent(pollingBatchId)}`
         );
-        if (active) setBatch(refreshed);
+        if (active) {
+          setBatch(refreshed);
+          await Promise.allSettled(refreshed.items.map((item) => refreshPatientWorkflow(item)));
+        }
       } catch {
         // The persisted worker state is authoritative. A temporary polling
         // failure must not overwrite the last known batch progress.
@@ -229,7 +304,7 @@ export default function PatientBatchesPage() {
       active = false;
       window.clearInterval(intervalId);
     };
-  }, [pollingBatchId, pollingBatchStatus]);
+  }, [pollingBatchId, pollingBatchStatus, refreshPatientWorkflow]);
 
   async function startBatchProcessing() {
     if (!batch || processing || batch.status !== "created") return;
@@ -257,21 +332,142 @@ export default function PatientBatchesPage() {
         { method: "POST" }
       );
       setBatch(queued);
-      const firstPatient = queued.items.find((item) => item.status === "queued" || item.status === "processing") || queued.items[0];
-      if (!firstPatient) {
-        throw new Error("The batch was accepted but no patient workflow was returned.");
-      }
-      const workflowParams = new URLSearchParams({
-        draft_id: firstPatient.encounter.id,
-        batch_id: queued.id,
-        batch_item_id: firstPatient.id,
-      });
-      router.push(`/create-summary?${workflowParams.toString()}`);
+      await Promise.allSettled(queued.items.map((item) => refreshPatientWorkflow(item)));
+      setNotice("Batch processing started. This workspace will update each patient's progress and generated draft independently.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The batch could not be queued.");
     } finally {
       setProcessing(false);
     }
+  }
+
+  function workflowRequestQuery(draft: DraftDetails): string {
+    const query = new URLSearchParams({ draft_version_id: draft.draft_version_id });
+    if (draft.execution_id) query.set("execution_id", draft.execution_id);
+    return `?${query.toString()}`;
+  }
+
+  async function withWorkflowAction(itemId: string, action: string, operation: () => Promise<void>) {
+    if (workflowBusy[itemId]) return;
+    setError("");
+    setWorkflowBusy((current) => ({ ...current, [itemId]: action }));
+    try { await operation(); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "The patient workflow action failed."); }
+    finally { setWorkflowBusy((current) => { const next = { ...current }; delete next[itemId]; return next; }); }
+  }
+
+  async function savePatientSection(item: BatchItem) {
+    if (!editTarget || editTarget.itemId !== item.id) return;
+    const draft = draftByItem[item.id];
+    if (!draft) return;
+    await withWorkflowAction(item.id, "save", async () => {
+      const saved = await requestJson<{ encounter_id: string; draft_version_id: string; content_revision: number; section_key: string; text: string; source_references: string[]; missing_information: string[]; conflicts: string[] }>(
+        `/v1/encounters/${encodeURIComponent(item.encounter.id)}/draft/sections/${encodeURIComponent(editTarget.sectionKey)}`,
+        { method: "PATCH", body: JSON.stringify({ draft_version_id: draft.draft_version_id, expected_content_revision: draft.content_revision, text: editTarget.text }) },
+      );
+      if (saved.encounter_id !== item.encounter.id || saved.draft_version_id !== draft.draft_version_id || saved.content_revision !== draft.content_revision + 1) {
+        throw new Error("The server did not confirm the section update for this patient.");
+      }
+      setDraftByItem((current) => ({
+        ...current,
+        [item.id]: {
+          ...draft,
+          content_revision: saved.content_revision,
+          sections: {
+            ...draft.sections,
+            [editTarget.sectionKey]: { ...draft.sections[editTarget.sectionKey], text: saved.text, source_references: saved.source_references, missing_information: saved.missing_information, conflicts: saved.conflicts },
+          },
+        },
+      }));
+      setEditTarget(null);
+      setNotice(`${item.patient.name}'s summary section was saved.`);
+    });
+  }
+
+  async function startPatientReview(item: BatchItem) {
+    const draft = draftByItem[item.id];
+    if (!draft) return;
+    await withWorkflowAction(item.id, "review", async () => {
+      const result = await requestJson<{ id: string; summary: { status: string } | null }>(
+        `/v1/encounters/${encodeURIComponent(item.encounter.id)}/doctor-review${workflowRequestQuery(draft)}`,
+        { method: "POST" },
+      );
+      if (result.id !== item.encounter.id || result.summary?.status !== "in_review") throw new Error("The server did not confirm doctor review for this patient.");
+      await refreshPatientWorkflow(item);
+    });
+  }
+
+  async function decidePatientReview(item: BatchItem, decision: "approved" | "requested_changes") {
+    const draft = draftByItem[item.id];
+    if (!draft) return;
+    const blocking = draft.validation_issues.some((issue) => ["error", "critical"].includes(issue.severity.toLowerCase()));
+    if (decision === "approved" && blocking && !acknowledgeFindings[item.id]) {
+      setError(`Review the clinical findings and explicitly acknowledge them before approving ${item.patient.name}'s summary.`);
+      return;
+    }
+    await withWorkflowAction(item.id, decision, async () => {
+      const result = await requestJson<{ id: string; draft_version_id: string; summary: { status: string } | null }>(
+        `/v1/encounters/${encodeURIComponent(item.encounter.id)}/doctor-review${workflowRequestQuery(draft)}`,
+        { method: "PATCH", body: JSON.stringify({ decision, comments: reviewComments[item.id] || null, expected_content_revision: draft.content_revision, acknowledge_unresolved_findings: decision === "approved" && blocking }) },
+      );
+      const expected = decision === "approved" ? "approved" : "draft";
+      if (result.id !== item.encounter.id || result.draft_version_id !== draft.draft_version_id || result.summary?.status !== expected) throw new Error("The server did not confirm this patient's review decision.");
+      await refreshPatientWorkflow(item);
+      if (decision === "approved") await generatePatientPdf(item, draft.draft_version_id);
+      else setNotice(`${item.patient.name}'s summary was returned for changes.`);
+    });
+  }
+
+  async function generatePatientPdf(item: BatchItem, draftVersionId?: string) {
+    const version = draftVersionId || draftByItem[item.id]?.draft_version_id;
+    if (!version) throw new Error("No persisted draft version is available for this patient.");
+    const result = await requestJson<{ encounter_id: string; draft_version_id: string; status: string; download_url: string | null; failure_reason: string | null }>(
+      `/v1/encounters/${encodeURIComponent(item.encounter.id)}/pdf/generate?draft_version_id=${encodeURIComponent(version)}`,
+      { method: "POST" },
+    );
+    if (result.encounter_id !== item.encounter.id || result.draft_version_id !== version) throw new Error("The PDF response did not match this patient's encounter and draft.");
+    if (result.status === "failed") throw new Error(result.failure_reason || "PDF generation failed.");
+    if (result.status !== "completed") {
+      setNotice(`${item.patient.name}'s PDF generation is queued. Refresh patient status to check again.`);
+      return;
+    }
+    if (batch) {
+      const refreshedBatch = await requestJson<PatientBatch>(`/v1/batches/${encodeURIComponent(batch.id)}`);
+      setBatch(refreshedBatch);
+    }
+    const download = await requestJson<{ encounter_id: string; draft_version_id: string; download_url: string }>(
+      `/v1/encounters/${encodeURIComponent(item.encounter.id)}/pdf/download?draft_version_id=${encodeURIComponent(version)}`,
+    );
+    if (download.encounter_id !== item.encounter.id || download.draft_version_id !== version) throw new Error("The download did not match this patient's finalized summary.");
+    const link = document.createElement("a");
+    link.href = download.download_url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setNotice(`${item.patient.name}'s approved PDF is ready.`);
+  }
+
+  async function downloadAllPatientPdfs() {
+    if (!batch) return;
+    await withWorkflowAction("__batch__", "zip", async () => {
+      const response = await fetch(`${API}/v1/batches/${encodeURIComponent(batch.id)}/pdfs.zip`, { credentials: "include", cache: "no-store" });
+      if (response.status === 401) { window.dispatchEvent(new Event("summary-auth-required")); throw new Error("Your session has expired. Sign in again to continue."); }
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        throw new Error(typeof data?.detail === "string" ? data.detail : "Completed PDFs could not be prepared.");
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `batch-${batch.id.slice(0, 8)}-approved-pdfs.zip`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
   }
 
   async function retryBatchItem(itemId: string) {
@@ -425,7 +621,7 @@ export default function PatientBatchesPage() {
 
   return (
     <main className={styles.page}>
-      <WorkspaceHeader active="patients" />
+      <WorkspaceHeader active="batches" />
       <section className={styles.content}>
         <div className={styles.heading}>
           <div>
@@ -519,7 +715,7 @@ export default function PatientBatchesPage() {
             <div className={styles.batchSummary}>
               <div><span>Batch reference</span><strong>{batch.id}</strong></div>
               <div><span>Patients</span><strong>{batch.patient_count} / {MAX_PATIENTS}</strong></div>
-              <div><span>Files uploaded in this session</span><strong>{uploadedCount}</strong></div>
+              <div><span>Files uploaded</span><strong>{uploadedCount}</strong></div>
             </div>
             <section className={styles.processingPanel} aria-live="polite">
               <div className={styles.processingPanelHeader}>
@@ -527,7 +723,14 @@ export default function PatientBatchesPage() {
                   <p className={styles.eyebrow}>BATCH PROCESSING</p>
                   <strong>{batchStatusLabel(batch.status)}</strong>
                   <span>{batch.completed_count || 0} completed · {batch.processing_count || 0} processing · {batch.queued_count || 0} queued · {batch.failed_count || 0} failed</span>
+                  <span className={styles.batchProgressLabel}>{batch.items.filter((item) => item.status === "completed").length} of {batch.items.length} patient workflows complete</span>
                 </div>
+                <div className={styles.processingActions}>
+                  {batch.items.some((item) => item.finalized_pdf_available) && (
+                    <button type="button" className={styles.secondaryButton} disabled={!!workflowBusy.__batch__} onClick={() => void downloadAllPatientPdfs()}>
+                      {workflowBusy.__batch__ === "zip" ? "Preparing ZIP…" : "Download all available PDFs"}
+                    </button>
+                  )}
                 {batch.status === "created" && (
                   <button
                     type="button"
@@ -551,6 +754,7 @@ export default function PatientBatchesPage() {
                 {["queued", "processing"].includes(batch.status) && (
                   <span className={styles.processingNotice}>The worker updates this view automatically</span>
                 )}
+                </div>
               </div>
               <div className={styles.progressCounts} role="group" aria-label="Batch processing progress">
                 <div><strong>{batch.completed_count || 0}</strong><span>Completed</span></div>
@@ -558,21 +762,32 @@ export default function PatientBatchesPage() {
                 <div><strong>{batch.queued_count || 0}</strong><span>Queued</span></div>
                 <div><strong>{batch.failed_count || 0}</strong><span>Failed</span></div>
               </div>
+              <div className={styles.overallProgress}>
+                <div><span>Overall patient workflow progress</span><strong>{batch.items.length ? Math.round((batch.items.filter((item) => item.status === "completed").length / batch.items.length) * 100) : 0}%</strong></div>
+                <span className={styles.overallProgressTrack}><span style={{ width: `${batch.items.length ? (batch.items.filter((item) => item.status === "completed").length / batch.items.length) * 100 : 0}%` }} /></span>
+              </div>
             </section>
             <div className={styles.patientUploads}>
               {batch.items.map((item) => {
                 const files = queuedFiles[item.id] || [];
                 const records = uploadsByItem[item.id] || [];
                 const readyCount = records.filter((record) => record.processing_eligible).length;
+                const pipeline = pipelineByItem[item.id];
+                const draft = draftByItem[item.id];
+                const doctorCanReview = doctorTenantIds.includes(item.encounter.tenant_id);
+                const itemProgress = item.status === "completed" ? 100 : item.status === "failed" ? 100 : item.status === "processing" ? 55 : item.status === "queued" ? 18 : 0;
+                const blockingFindings = (draft?.validation_issues || []).some((issue) => ["error", "critical"].includes(issue.severity.toLowerCase()));
+                const editable = !!draft && ["draft", "in_review"].includes(draft.summary_status);
+                const editingThisPatient = editTarget?.itemId === item.id;
                 return (
                   <section className={styles.patientUpload} key={item.id}>
                     <div className={styles.patientUploadHeader}>
                       <div>
                         <p className={styles.eyebrow}>PATIENT DOCUMENTS</p>
                         <h2>{item.patient.name}</h2>
-                        <p>{item.patient.patient_code} · New discharge summary</p>
+                        <p>{item.patient.patient_code} · Encounter {item.encounter.encounter_number} · Independent discharge summary</p>
                       </div>
-                      <span className={styles.summaryTag}>New summary workspace</span>
+                      <span className={styles.summaryTag}>{draft?.summary_status ? draft.summary_status.replace(/_/g, " ") : "Summary workspace"}</span>
                     </div>
                     <div className={styles.itemProcessingRow}>
                       <div>
@@ -592,6 +807,10 @@ export default function PatientBatchesPage() {
                           {retryingItemId === item.id ? "Queueing retry…" : "Retry this patient"}
                         </button>
                       )}
+                    </div>
+                    <div className={styles.patientProgress} aria-label={`${item.patient.name} processing progress`}>
+                      <div className={styles.patientProgressMeta}><strong>{itemProgress}%</strong><span>{pipeline?.job_status ? `Document processing ${pipeline.job_status}` : itemStatusLabel(item.status)}</span></div>
+                      <span className={styles.patientProgressTrack}><span style={{ width: `${itemProgress}%` }} /></span>
                     </div>
                     <label className={styles.filePicker}>
                       <Icon name="upload" size={19} />
@@ -645,6 +864,52 @@ export default function PatientBatchesPage() {
                           </div>
                         ))}
                       </div>
+                    )}
+                    {item.status !== "selected" && (
+                      <section className={styles.workflowSection} aria-label={`${item.patient.name} summary workflow`}>
+                        <div className={styles.workflowHeading}>
+                          <div><p className={styles.eyebrow}>SUMMARY GENERATION & REVIEW</p><h3>Patient summary</h3></div>
+                          <button type="button" className={styles.secondaryButton} disabled={!!workflowBusy[item.id]} onClick={() => void withWorkflowAction(item.id, "refresh", async () => {
+                            await refreshPatientWorkflow(item);
+                            const refreshed = await requestJson<PatientBatch>(`/v1/batches/${encodeURIComponent(batch.id)}`);
+                            setBatch(refreshed);
+                          })}>
+                            {workflowBusy[item.id] === "refresh" ? "Refreshing…" : "Refresh patient status"}
+                          </button>
+                        </div>
+                        {!pipeline && <p className={styles.workflowMessage}>Waiting for the processing worker to report this patient&apos;s status.</p>}
+                        {pipeline?.errors?.length ? <ul className={styles.workflowErrors}>{pipeline.errors.map((message, index) => <li key={`${message}-${index}`}>{message}</li>)}</ul> : null}
+                        {pipeline?.stage_statuses && <div className={styles.pipelineStages}>{Object.entries(pipeline.stage_statuses).map(([stage, status]) => <span key={stage}><strong>{stage.replace(/_/g, " ")}</strong>{status.replace(/_/g, " ")}</span>)}</div>}
+                        {draft ? (
+                          <>
+                            <p className={styles.workflowMessage}>Draft version {draft.version_number} · Revision {draft.content_revision} · Status: <strong>{draft.summary_status.replace(/_/g, " ")}</strong></p>
+                            <ValidationFindingsPanel issues={draft.validation_issues} title="Clinical validation findings" subtitle="Review these findings before approving the patient's summary." />
+                            <div className={styles.draftSections}>
+                              {Object.entries(draft.sections).map(([sectionKey, section]) => (
+                                <article className={styles.draftSection} key={sectionKey}>
+                                  <div className={styles.draftSectionHeader}><h4>{formatSectionTitle(sectionKey)}</h4>{editable && <button type="button" className={styles.textButton} disabled={!!workflowBusy[item.id] || editTarget !== null} onClick={() => setEditTarget({ itemId: item.id, sectionKey, text: section.text })}>Edit section</button>}</div>
+                                  {editTarget?.itemId === item.id && editTarget.sectionKey === sectionKey ? (
+                                    <><textarea className={styles.sectionEditor} value={editTarget.text} onChange={(event) => setEditTarget({ ...editTarget, text: event.target.value })} aria-label={`Edit ${formatSectionTitle(sectionKey)} for ${item.patient.name}`} /><div className={styles.sectionActions}><button type="button" className={styles.secondaryButton} onClick={() => setEditTarget(null)}>Cancel</button><button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id]} onClick={() => void savePatientSection(item)}>{workflowBusy[item.id] === "save" ? "Saving…" : "Save section"}</button></div></>
+                                  ) : <p className={styles.sectionText}>{section.text || "No content generated for this section."}</p>}
+                                  {section.missing_information?.length > 0 && <p className={styles.evidenceNote}><strong>Missing information:</strong> {section.missing_information.join(" · ")}</p>}
+                                  {section.conflicts?.length > 0 && <p className={styles.evidenceNote}><strong>Conflicts:</strong> {section.conflicts.join(" · ")}</p>}
+                                  <SourceReferencesDisclosure sourceReferences={section.source_references} />
+                                </article>
+                              ))}
+                            </div>
+                            {doctorCanReview && draft.summary_status === "draft" && <button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id] || editTarget !== null} onClick={() => void startPatientReview(item)}>{workflowBusy[item.id] === "review" ? "Starting review…" : "Start doctor review"}</button>}
+                            {doctorCanReview && draft.summary_status === "in_review" && (
+                              <div className={styles.approvalPanel}>
+                                <label className={styles.reviewComments}>Review comments<textarea value={reviewComments[item.id] || ""} onChange={(event) => setReviewComments((current) => ({ ...current, [item.id]: event.target.value }))} placeholder="Optional comments for this patient's review" /></label>
+                                {blockingFindings && <label className={styles.acknowledge}><input type="checkbox" checked={!!acknowledgeFindings[item.id]} onChange={(event) => setAcknowledgeFindings((current) => ({ ...current, [item.id]: event.target.checked }))} /> I reviewed and acknowledge the unresolved clinical findings for this patient.</label>}
+                                <div className={styles.sectionActions}><button type="button" className={styles.secondaryButton} disabled={!!workflowBusy[item.id] || editingThisPatient} onClick={() => void decidePatientReview(item, "requested_changes")}>Request changes</button><button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id] || editingThisPatient || (blockingFindings && !acknowledgeFindings[item.id])} onClick={() => void decidePatientReview(item, "approved")}>{workflowBusy[item.id] === "approved" ? "Approving…" : "Approve and generate PDF"}</button></div>
+                              </div>
+                            )}
+                            {draft.summary_status === "approved" || draft.summary_status === "finalized" ? <button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id]} onClick={() => void withWorkflowAction(item.id, "pdf", () => generatePatientPdf(item))}>{workflowBusy[item.id] === "pdf" ? "Preparing PDF…" : "Download approved PDF"}</button> : null}
+                            {draft.summary_status === "in_review" && !doctorCanReview && <p className={styles.workflowMessage}>A doctor in this hospital must record the approval decision.</p>}
+                          </>
+                        ) : item.status === "completed" ? <p className={styles.workflowMessage}>Processing completed. Loading the persisted draft and validation results…</p> : null}
+                      </section>
                     )}
                     <div className={styles.uploadFooter}>
                       <span>{files.filter((entry) => entry.status === "uploaded").length} transferred · {records.length} saved on server</span>
