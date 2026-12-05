@@ -38,16 +38,6 @@
 .patientEmail { min-width: 0; }
 .patientSelected, .patientSelected:hover { background: #eff4ee; }
 .patientSelected .patientIdentity strong { color: #173f2a; }
-.encounterSection { margin-top: 27px; padding-top: 1px; border-top: 1px solid #dfe5df; }
-.encounterRow { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(260px, 1.3fr); align-items: center; gap: 20px; padding: 13px 0; border-bottom: 1px solid #e8ece6; }
-.encounterRow div { display: flex; flex-direction: column; gap: 4px; }
-.encounterRow strong { color: #354334; font-size: 12px; font-weight: 650; }
-.encounterRow small { color: #788178; font-size: 11px; }
-.encounterRow select { width: 100%; min-height: 38px; padding: 0 11px; border: 1px solid #dce4da; border-radius: 7px; background: #fffefa; color: #354334; font: inherit; font-size: 12px; }
-.encounterRow select:focus-visible { outline: 2px solid #739579; outline-offset: 2px; }
-.newEncounter, .blockedEncounter { font-size: 12px; line-height: 1.5; }
-.newEncounter { color: #4d684c; }
-.blockedEncounter { color: #9a4c3f; }
 .footer, .uploadFooter { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-top: 24px; }
 .primaryButton, .secondaryButton { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 39px; padding: 0 14px; border: 1px solid transparent; border-radius: 7px; font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; transition: background .16s ease, border-color .16s ease, transform .16s ease; }
 .primaryButton { border-color: #173f2a; background: #173f2a; color: white; }
@@ -78,7 +68,7 @@
 .patientUploadHeader { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
 .page .patientUploadHeader h2 { margin: 0; color: #303a31; font-size: 18px; font-weight: 600; letter-spacing: -.02em; }
 .patientUploadHeader p:last-child { margin: 6px 0 0; color: #778176; font-size: 11px; }
-.encounterTag { flex: 0 0 auto; color: #586a55; background: #edf2ea; padding: 6px 9px; border-radius: 5px; font-size: 10px; }
+.summaryTag { flex: 0 0 auto; color: #586a55; background: #edf2ea; padding: 6px 9px; border-radius: 5px; font-size: 10px; }
 .itemProcessingRow { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 0 14px; padding: 9px 0; border-top: 1px solid #e7ebe5; border-bottom: 1px solid #e7ebe5; }
 .itemProcessingRow > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; }
 .itemStatus { color: #4c6049; font-size: 11px; font-weight: 700; }
@@ -119,7 +109,6 @@
   .page .heading h1 { font-size: 30px; }
   .patientRow { grid-template-columns: 20px minmax(0, 1fr); gap: 10px; min-height: 66px; padding: 11px 12px; }
   .patientEmail { grid-column: 2; margin-top: -6px; }
-  .encounterRow { grid-template-columns: 1fr; gap: 9px; }
   .batchSummary { grid-template-columns: 1fr 1fr; gap: 13px; }
   .batchSummary div:first-child { grid-column: 1 / -1; }
   .processingPanelHeader, .itemProcessingRow { align-items: flex-start; flex-direction: column; }
