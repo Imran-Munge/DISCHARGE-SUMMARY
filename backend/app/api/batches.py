@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from starlette.responses import Response
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -27,6 +27,7 @@ from app.models import (
     PatientBatch,
     PatientBatchItem,
     ProcessingJob,
+    Tenant,
     UploadObject,
 )
 from app.schemas.batches import (
@@ -45,6 +46,8 @@ from app.services.storage_factory import get_pdf_storage
 
 router = APIRouter(prefix="/v1/batches", tags=["patient-batches"])
 MAX_PATIENTS_PER_BATCH = 5
+MAX_ACTIVE_BATCHES_PER_TENANT = 3
+ACTIVE_BATCH_STATUSES = ("created", "queued", "processing", "partially_failed")
 ACTIVE_ENCOUNTER_STATUSES = ("draft", "in_progress")
 
 
@@ -228,6 +231,23 @@ def create_patient_batch(
         tenant_id,
         allowed_roles={"doctor", "medical_staff", "hospital_admin"},
     )
+
+    # Serialize batch creation per tenant so concurrent requests cannot exceed
+    # the active-batch limit.
+    tenant = db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
+    if tenant is None:
+        raise HTTPException(status_code=404, detail="Hospital workspace not found.")
+    active_batch_count = db.scalar(
+        select(func.count(PatientBatch.id)).where(
+            PatientBatch.tenant_id == tenant_id,
+            PatientBatch.status.in_(ACTIVE_BATCH_STATUSES),
+        )
+    ) or 0
+    if active_batch_count >= MAX_ACTIVE_BATCHES_PER_TENANT:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"A hospital can have at most {MAX_ACTIVE_BATCHES_PER_TENANT} active batches. Complete or delete an existing batch before creating another.",
+        )
 
     # Validate the entire patient selection before creating any rows. This
     # prevents a partially-created batch if any patient is invalid.
@@ -619,6 +639,79 @@ def retry_patient_batch_item(
     response = _batch_response(db, batch, tenant_id)
     db.commit()
     return response
+
+
+@router.delete("/{batch_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_patient_batch(
+    batch_id: UUID,
+    request: Request,
+    _origin: None = Depends(require_trusted_origin),
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+) -> Response:
+    """Delete a batch record without deleting patient encounters or documents.
+
+    Queued jobs are cancelled first. A batch cannot be deleted while any
+    patient's processing job is actively running.
+    """
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    require_tenant_membership(
+        db,
+        identity,
+        tenant_id,
+        allowed_roles={"doctor", "medical_staff", "hospital_admin"},
+    )
+    batch = db.scalar(
+        select(PatientBatch)
+        .where(PatientBatch.id == batch_id, PatientBatch.tenant_id == tenant_id)
+        .with_for_update()
+    )
+    if batch is None:
+        raise HTTPException(status_code=404, detail="Batch not found")
+
+    items = db.scalars(
+        select(PatientBatchItem)
+        .where(
+            PatientBatchItem.batch_id == batch.id,
+            PatientBatchItem.tenant_id == tenant_id,
+        )
+        .with_for_update()
+    ).all()
+    job_ids = [item.processing_job_id for item in items if item.processing_job_id]
+    jobs = db.scalars(
+        select(ProcessingJob)
+        .where(ProcessingJob.id.in_(job_ids), ProcessingJob.tenant_id == tenant_id)
+        .with_for_update()
+    ).all() if job_ids else []
+    running_job_ids = {job.id for job in jobs if job.status == "running"}
+    if running_job_ids or any(item.status == "processing" for item in items):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This batch cannot be deleted while patient processing is running. Wait until processing finishes, then delete it.",
+        )
+
+    for job in jobs:
+        if job.status == "queued":
+            job.status = "cancelled"
+            job.completed_at = datetime.now(timezone.utc)
+            job.failure_details = "Cancelled because the parent batch was deleted."
+
+    record_event(
+        db,
+        action="patient_batch.delete",
+        resource_type="patient_batch",
+        outcome="success",
+        actor_user_id=identity.user.id,
+        actor_type="user",
+        tenant_id=tenant_id,
+        resource_id=batch.id,
+        reason_code="patient_batch_deleted",
+        previous_status=batch.status,
+        request_id=request.headers.get("x-request-id"),
+    )
+    db.delete(batch)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("", response_model=list[PatientBatchResponse])
