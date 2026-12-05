@@ -661,18 +661,12 @@ def delete_patient_batch(
         tenant_id,
         allowed_roles={"doctor", "medical_staff", "hospital_admin"},
     )
-    batch = db.scalar(
-        select(PatientBatch)
-        .where(PatientBatch.id == batch_id, PatientBatch.tenant_id == tenant_id)
-        .with_for_update()
-    )
-    if batch is None:
-        raise HTTPException(status_code=404, detail="Batch not found")
-
+    # Follow the worker's item -> job -> batch lock order. Reversing this
+    # order could deadlock a worker that is finishing a patient at the same time.
     items = db.scalars(
         select(PatientBatchItem)
         .where(
-            PatientBatchItem.batch_id == batch.id,
+            PatientBatchItem.batch_id == batch_id,
             PatientBatchItem.tenant_id == tenant_id,
         )
         .with_for_update()
@@ -683,6 +677,14 @@ def delete_patient_batch(
         .where(ProcessingJob.id.in_(job_ids), ProcessingJob.tenant_id == tenant_id)
         .with_for_update()
     ).all() if job_ids else []
+    batch = db.scalar(
+        select(PatientBatch)
+        .where(PatientBatch.id == batch_id, PatientBatch.tenant_id == tenant_id)
+        .with_for_update()
+    )
+    if batch is None:
+        raise HTTPException(status_code=404, detail="Batch not found")
+
     running_job_ids = {job.id for job in jobs if job.status == "running"}
     if running_job_ids or any(item.status == "processing" for item in items):
         raise HTTPException(
