@@ -244,15 +244,25 @@ class R2Storage:
 
         Performs HEAD then GET to validate size, type, checksum, and file signature.
         """
-        # Verify tenant ownership
+        # Uploads are first stored under a tenant-scoped quarantine key and,
+        # after successful validation, moved to the tenant-scoped final key:
+        # discharge-uploads/{tenant_id}/quarantine/{upload_id}
+        # discharge-uploads/{tenant_id}/{upload_id}
         if not storage_key.startswith(f"{UPLOAD_PREFIX}/"):
             raise StorageUnavailable("Invalid storage key prefix")
-        # Extract tenant from key for verification
-        # Format: discharge-uploads/{tenant_id}/quarantine/{upload_id}
         parts = storage_key.split("/")
-        if len(parts) < 4:
+        valid_shape = (
+            len(parts) == 3
+            or (len(parts) == 4 and parts[2] == "quarantine")
+        )
+        if not valid_shape or not parts[1] or not parts[-1]:
             raise StorageUnavailable("Invalid storage key format")
-        # Note: We don't have tenant_id here, but the API layer verifies it
+        try:
+            UUID(parts[1])
+            UUID(parts[-1])
+        except ValueError as exc:
+            raise StorageUnavailable("Invalid storage key format") from exc
+        # The API layer separately verifies the tenant ID against the request.
 
         try:
             result = self.client.head_object(
