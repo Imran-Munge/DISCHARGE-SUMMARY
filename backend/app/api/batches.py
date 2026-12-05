@@ -1,7 +1,10 @@
 from datetime import datetime, timezone
+from io import BytesIO
+from zipfile import ZIP_DEFLATED, ZipFile
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from starlette.responses import Response
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -15,8 +18,11 @@ from app.core.authz import (
     require_trusted_origin,
 )
 from app.models import (
+    AuditEvent,
     DischargeSummary,
+    DraftVersion,
     Encounter,
+    GeneratedPDF,
     Patient,
     PatientBatch,
     PatientBatchItem,
@@ -33,6 +39,8 @@ from app.schemas.batches import (
 from app.services.audit import record_event
 from app.services.ai.repository import retry_processing_job
 from app.core.config import settings
+from app.services.storage import StorageUnavailable
+from app.services.storage_factory import get_pdf_storage
 
 
 router = APIRouter(prefix="/v1/batches", tags=["patient-batches"])
@@ -53,6 +61,67 @@ def _new_encounter_number(db: Session, tenant_id: UUID) -> str:
         )
         if exists is None:
             return candidate
+
+
+def _finalized_pdf_for_encounter(db: Session, encounter_id: UUID, tenant_id: UUID):
+    """Return the current finalized version and completed PDF, if both are verified."""
+    summary = db.scalar(
+        select(DischargeSummary).where(
+            DischargeSummary.tenant_id == tenant_id,
+            DischargeSummary.encounter_id == encounter_id,
+            DischargeSummary.status == "finalized",
+        )
+    )
+    if summary is None:
+        return None, None
+
+    version = db.scalar(
+        select(DraftVersion).where(
+            DraftVersion.tenant_id == tenant_id,
+            DraftVersion.encounter_id == encounter_id,
+            DraftVersion.status == "finalized",
+            DraftVersion.finalized_by_user_id.is_not(None),
+            DraftVersion.finalized_at.is_not(None),
+        ).order_by(DraftVersion.version_number.desc()).limit(1)
+    )
+    if version is None:
+        return None, None
+
+    content = version.content if isinstance(version.content, dict) else {}
+    sections = content.get("sections")
+    if (
+        content.get("status") != "draft"
+        or content.get("requires_clinician_review") is not True
+        or not isinstance(sections, dict)
+        or not any(
+            isinstance(section, dict) and str(section.get("text", "")).strip()
+            for section in sections.values()
+        )
+    ):
+        return None, None
+
+    finalization = db.scalar(
+        select(AuditEvent.id).where(
+            AuditEvent.tenant_id == tenant_id,
+            AuditEvent.resource_id == encounter_id,
+            AuditEvent.action == "encounter.summary.finalized",
+            AuditEvent.outcome == "success",
+        ).limit(1)
+    )
+    if finalization is None:
+        return None, None
+
+    pdf = db.scalar(
+        select(GeneratedPDF).where(
+            GeneratedPDF.tenant_id == tenant_id,
+            GeneratedPDF.encounter_id == encounter_id,
+            GeneratedPDF.draft_version_id == version.id,
+            GeneratedPDF.status == "completed",
+        ).order_by(GeneratedPDF.created_at.desc()).limit(1)
+    )
+    if pdf is None:
+        return None, None
+    return version, pdf
 
 
 def _batch_response(
@@ -80,8 +149,12 @@ def _batch_response(
         .order_by(PatientBatchItem.created_at, PatientBatchItem.id)
     ).all()
 
-    items = [
-        PatientBatchItemResponse(
+    items = []
+    for item, patient, encounter in rows:
+        finalized_version, _finalized_pdf = _finalized_pdf_for_encounter(
+            db, encounter.id, tenant_id
+        )
+        items.append(PatientBatchItemResponse(
             id=item.id,
             patient=BatchPatientSummary(
                 id=patient.id,
@@ -102,10 +175,10 @@ def _batch_response(
             next_attempt_at=item.next_attempt_at,
             last_error_code=item.last_error_code,
             finished_at=item.finished_at,
+            finalized_pdf_available=finalized_version is not None,
+            finalized_draft_version_id=finalized_version.id if finalized_version else None,
             created_at=item.created_at,
-        )
-        for item, patient, encounter in rows
-    ]
+        ))
     return PatientBatchResponse(
         id=batch.id,
         status=batch.status,
@@ -609,6 +682,90 @@ def list_patient_batches(
         .limit(limit)
     ).all()
     return [_batch_response(db, batch, tenant_id) for batch in batches]
+
+
+@router.get("/{batch_id}/pdfs.zip", tags=["patient-batches"])
+def download_finalized_batch_pdfs(
+    batch_id: UUID,
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+) -> Response:
+    """Download only completed PDFs for individually finalized patient summaries."""
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    require_tenant_membership(
+        db,
+        identity,
+        tenant_id,
+        allowed_roles={"doctor", "medical_staff", "hospital_admin"},
+    )
+    batch = db.scalar(
+        select(PatientBatch).where(
+            PatientBatch.id == batch_id,
+            PatientBatch.tenant_id == tenant_id,
+        )
+    )
+    if batch is None:
+        raise HTTPException(status_code=404, detail="Batch not found")
+
+    rows = db.execute(
+        select(PatientBatchItem, Patient, Encounter)
+        .join(Patient, (Patient.id == PatientBatchItem.patient_id) & (Patient.tenant_id == tenant_id))
+        .join(Encounter, (Encounter.id == PatientBatchItem.encounter_id) & (Encounter.tenant_id == tenant_id))
+        .where(PatientBatchItem.batch_id == batch.id, PatientBatchItem.tenant_id == tenant_id)
+        .order_by(PatientBatchItem.created_at, PatientBatchItem.id)
+    ).all()
+
+    archive = BytesIO()
+    included = 0
+    try:
+        storage = get_pdf_storage()
+        with ZipFile(archive, "w", compression=ZIP_DEFLATED) as zipped:
+            for _item, patient, encounter in rows:
+                _version, pdf = _finalized_pdf_for_encounter(db, encounter.id, tenant_id)
+                if pdf is None:
+                    continue
+                pdf_bytes = storage.read_pdf(pdf.storage_key, tenant_id)
+                safe_patient_code = patient.patient_code.replace("/", "_").replace("\\", "_")
+                safe_encounter_number = encounter.encounter_number.replace("/", "_").replace("\\", "_")
+                zipped.writestr(
+                    f"{safe_patient_code}_{safe_encounter_number}.pdf",
+                    pdf_bytes,
+                )
+                included += 1
+    except StorageUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Private PDF storage is temporarily unavailable.",
+        ) from exc
+
+    if included == 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="No finalized PDFs are ready for this batch. Each patient must be independently approved, finalized, and have a completed PDF.",
+        )
+
+    record_event(
+        db,
+        action="patient_batch.finalized_pdfs.download",
+        resource_type="patient_batch",
+        outcome="success",
+        actor_user_id=identity.user.id,
+        actor_type="user",
+        tenant_id=tenant_id,
+        resource_id=batch.id,
+        reason_code="finalized_batch_pdfs_downloaded",
+        request_id=None,
+    )
+    db.commit()
+    archive.seek(0)
+    return Response(
+        content=archive.getvalue(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="batch-{str(batch.id)[:8]}-finalized-pdfs.zip"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get("/{batch_id}", response_model=PatientBatchResponse)
