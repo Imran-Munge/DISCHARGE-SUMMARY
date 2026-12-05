@@ -46,6 +46,15 @@ type PdfDownloadResponse = {
 
 type WordDownloadResponse = PdfDownloadResponse;
 
+type BatchWorkflowResponse = {
+  items: Array<{
+    id: string;
+    patient: { name: string };
+    encounter: { id: string };
+    status: string;
+  }>;
+};
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
@@ -99,6 +108,9 @@ function PdfDownloadPageInner() {
   const [downloadBusy, setDownloadBusy] = useState(false);
   const [wordDownloadBusy, setWordDownloadBusy] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const batchId = searchParams.get("batch_id");
+  const batchItemId = searchParams.get("batch_item_id");
+  const [nextBatchPatient, setNextBatchPatient] = useState<BatchWorkflowResponse["items"][number] | null>(null);
 
   const showSuccessToast = (message: string) => addToast(message, "success");
   const showErrorToast = (message: string) => addToast(message, "error");
@@ -160,6 +172,21 @@ function PdfDownloadPageInner() {
     if (encounterId) void loadResult();
     return () => { cancelled = true; };
   }, [encounterId, draftVersionId]);
+
+  useEffect(() => {
+    if (!batchId || !batchItemId) return;
+    let cancelled = false;
+    requestJson<BatchWorkflowResponse>(`/v1/batches/${encodeURIComponent(batchId)}`)
+      .then((batch) => {
+        if (cancelled) return;
+        const currentIndex = batch.items.findIndex((item) => item.id === batchItemId);
+        setNextBatchPatient(currentIndex >= 0 ? batch.items[currentIndex + 1] || null : null);
+      })
+      .catch(() => {
+        if (!cancelled) setNextBatchPatient(null);
+      });
+    return () => { cancelled = true; };
+  }, [batchId, batchItemId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -401,13 +428,26 @@ function PdfDownloadPageInner() {
                 <p className="dl-subtitle">Choose your preferred format to download.</p>
                 {downloadButtons}
                 <div className="dl-divider" />
+                {nextBatchPatient && batchId && (
+                  <Link
+                    className="dl-back-btn"
+                    href={`/create-summary?${new URLSearchParams({
+                      draft_id: nextBatchPatient.encounter.id,
+                      batch_id: batchId,
+                      batch_item_id: nextBatchPatient.id,
+                    }).toString()}`}
+                  >
+                    <Icon name="arrow-right" size={15} />
+                    Continue to {nextBatchPatient.patient.name}
+                  </Link>
+                )}
                 <button
                   className="dl-back-btn"
                   type="button"
-                  onClick={() => router.push("/drafts")}
+                  onClick={() => router.push(batchId ? "/batches/progress" : "/drafts")}
                 >
                   <Icon name="chevron-left" size={15} />
-                  Back to Dashboard
+                  {batchId ? "Back to Batch Progress" : "Back to Dashboard"}
                 </button>
               </>
             ) : (
