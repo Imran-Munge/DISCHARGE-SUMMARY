@@ -209,7 +209,7 @@ class PatientBatchTests(unittest.TestCase):
 
     def test_cross_tenant_patient_and_encounter_are_not_accessible(self):
         with Session(self.engine) as db:
-            _tenant_a, _user_a, patient_a, _identity_a = self.workspace(db, "First")
+            tenant_a, _user_a, patient_a, identity_a = self.workspace(db, "First")
             tenant_b, _user_b, patient_b, identity_b = self.workspace(db, "Second")
 
             with self.assertRaises(HTTPException) as patient_error:
@@ -220,9 +220,10 @@ class PatientBatchTests(unittest.TestCase):
                 )
             self.assertEqual(patient_error.exception.status_code, 404)
 
+            db.info["tenant_id"] = tenant_a.id
             encounter_a = create_encounter(
                 EncounterCreate(patient_id=patient_a.id),
-                _identity_a,
+                identity_a,
                 db,
             )
             db.info["tenant_id"] = tenant_b.id
