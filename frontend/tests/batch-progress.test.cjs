@@ -49,12 +49,12 @@ test("filters active, ready, completed and attention batches", () => {
   assert.equal(matchesBatchFilter(active, "completed"), false);
 });
 
-test("searches batch reference, patient name, patient code and encounter number", () => {
+test("searches batch reference, patient name and patient code without exposing encounter numbers", () => {
   const record = batch("processing", ["processing"]);
   assert.equal(matchesBatchFilter(record, "all", "batch-123"), true);
   assert.equal(matchesBatchFilter(record, "all", "patient 1"), true);
   assert.equal(matchesBatchFilter(record, "all", "pt-1"), true);
-  assert.equal(matchesBatchFilter(record, "all", "enc-1"), true);
+  assert.equal(matchesBatchFilter(record, "all", "enc-1"), false);
   assert.equal(matchesBatchFilter(record, "all", "not-present"), false);
 });
 
