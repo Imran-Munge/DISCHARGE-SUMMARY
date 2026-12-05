@@ -144,56 +144,83 @@ class PatientBatchTests(unittest.TestCase):
             self.assertIsNotNone(summary)
             self.assertEqual(summary.status, "draft")
 
-    def test_existing_active_encounter_requires_explicit_selection_then_is_reused(self):
+    def test_existing_encounters_are_preserved_and_batch_always_creates_a_new_encounter(self):
         with Session(self.engine) as db:
-            _tenant, _user, patient, identity = self.workspace(db)
-            encounter_response = create_encounter(
+            tenant, _user, patient, identity = self.workspace(db)
+            existing_response = create_encounter(
                 EncounterCreate(patient_id=patient.id),
                 identity,
                 db,
             )
+            existing_encounter = db.get(Encounter, existing_response.id)
+            existing_summary_id = existing_encounter.summary.id
 
-            with self.assertRaises(HTTPException) as missing_selection:
+            result = self.create_batch(
+                db,
+                identity,
+                [BatchPatientSelection(patient_id=patient.id)],
+            )
+
+            self.assertEqual(result.patient_count, 1)
+            self.assertTrue(result.items[0].encounter_created)
+            self.assertNotEqual(result.items[0].encounter.id, existing_response.id)
+            self.assertEqual(
+                db.scalar(select(func.count()).select_from(Encounter).where(
+                    Encounter.tenant_id == tenant.id,
+                    Encounter.patient_id == patient.id,
+                )),
+                2,
+            )
+            db.refresh(existing_encounter)
+            self.assertEqual(existing_encounter.status, "draft")
+            self.assertEqual(existing_encounter.summary.id, existing_summary_id)
+            self.assertEqual(existing_encounter.summary.status, "draft")
+
+    def test_batch_always_creates_new_encounter_when_existing_summary_is_finalized(self):
+        with Session(self.engine) as db:
+            _tenant, _user, patient, identity = self.workspace(db)
+            existing_response = create_encounter(
+                EncounterCreate(patient_id=patient.id),
+                identity,
+                db,
+            )
+            existing_encounter = db.get(Encounter, existing_response.id)
+            existing_encounter.summary.status = "finalized"
+            db.commit()
+
+            result = self.create_batch(
+                db,
+                identity,
+                [BatchPatientSelection(patient_id=patient.id)],
+            )
+
+            self.assertTrue(result.items[0].encounter_created)
+            self.assertNotEqual(result.items[0].encounter.id, existing_response.id)
+            db.refresh(existing_encounter)
+            self.assertEqual(existing_encounter.summary.status, "finalized")
+
+    def test_patient_cannot_be_added_to_two_active_batches(self):
+        with Session(self.engine) as db:
+            _tenant, _user, patient, identity = self.workspace(db)
+            first = self.create_batch(
+                db,
+                identity,
+                [BatchPatientSelection(patient_id=patient.id)],
+            )
+            self.assertEqual(first.status, "created")
+
+            with self.assertRaises(HTTPException) as duplicate:
                 self.create_batch(
                     db,
                     identity,
                     [BatchPatientSelection(patient_id=patient.id)],
                 )
-            self.assertEqual(missing_selection.exception.status_code, 409)
-            self.assertEqual(
-                missing_selection.exception.detail["code"],
-                "ACTIVE_ENCOUNTER_SELECTION_REQUIRED",
-            )
+            self.assertEqual(duplicate.exception.status_code, 409)
+            self.assertIn("already included in an active batch", duplicate.exception.detail)
             self.assertEqual(
                 db.scalar(select(func.count()).select_from(PatientBatch)),
-                0,
+                1,
             )
-
-            result = self.create_batch(
-                db,
-                identity,
-                [
-                    BatchPatientSelection(
-                        patient_id=patient.id,
-                        encounter_id=encounter_response.id,
-                    )
-                ],
-            )
-            self.assertEqual(result.items[0].encounter.id, encounter_response.id)
-            self.assertFalse(result.items[0].encounter_created)
-
-            with self.assertRaises(HTTPException) as duplicate_batch:
-                self.create_batch(
-                    db,
-                    identity,
-                    [
-                        BatchPatientSelection(
-                            patient_id=patient.id,
-                            encounter_id=encounter_response.id,
-                        )
-                    ],
-                )
-            self.assertEqual(duplicate_batch.exception.status_code, 409)
 
     def test_batch_accepts_five_patients_and_rejects_six_or_duplicate_ids(self):
         with Session(self.engine) as db:
@@ -233,7 +260,7 @@ class PatientBatchTests(unittest.TestCase):
                     ]
                 )
 
-    def test_cross_tenant_patient_and_encounter_are_not_accessible(self):
+    def test_cross_tenant_patient_is_not_accessible_and_legacy_encounter_id_is_ignored(self):
         with Session(self.engine) as db:
             tenant_a, _user_a, patient_a, identity_a = self.workspace(db, "First")
             tenant_b, _user_b, patient_b, identity_b = self.workspace(db, "Second")
@@ -253,28 +280,28 @@ class PatientBatchTests(unittest.TestCase):
                 db,
             )
             db.info["tenant_id"] = tenant_b.id
-            with self.assertRaises(HTTPException) as encounter_error:
-                self.create_batch(
-                    db,
-                    identity_b,
-                    [
-                        BatchPatientSelection(
-                            patient_id=patient_b.id,
-                            encounter_id=encounter_a.id,
-                        )
-                    ],
-                )
-            self.assertEqual(encounter_error.exception.status_code, 404)
+            result = self.create_batch(
+                db,
+                identity_b,
+                [
+                    BatchPatientSelection(
+                        patient_id=patient_b.id,
+                        encounter_id=encounter_a.id,
+                    )
+                ],
+            )
+            self.assertTrue(result.items[0].encounter_created)
+            self.assertNotEqual(result.items[0].encounter.id, encounter_a.id)
             self.assertEqual(
                 db.scalar(
                     select(func.count()).select_from(PatientBatch).where(
                         PatientBatch.tenant_id == tenant_b.id
                     )
                 ),
-                0,
+                1,
             )
 
-    def test_archived_patient_and_finalized_encounter_are_rejected(self):
+    def test_archived_patient_is_rejected_but_finalized_encounter_does_not_block_new_batch(self):
         from datetime import datetime, timezone
 
         with Session(self.engine) as db:
@@ -297,21 +324,18 @@ class PatientBatchTests(unittest.TestCase):
                 db,
             )
             encounter = db.get(Encounter, encounter_response.id)
-            for blocked_status in ("in_review", "approved", "finalized"):
-                encounter.summary.status = blocked_status
-                db.commit()
-                with self.assertRaises(HTTPException) as blocked_error:
-                    self.create_batch(
-                        db,
-                        identity,
-                        [
-                            BatchPatientSelection(
-                                patient_id=patient.id,
-                                encounter_id=encounter.id,
-                            )
-                        ],
-                    )
-                self.assertEqual(blocked_error.exception.status_code, 409)
+            encounter.summary.status = "finalized"
+            db.commit()
+
+            result = self.create_batch(
+                db,
+                identity,
+                [BatchPatientSelection(patient_id=patient.id)],
+            )
+            self.assertTrue(result.items[0].encounter_created)
+            self.assertNotEqual(result.items[0].encounter.id, encounter.id)
+            db.refresh(encounter)
+            self.assertEqual(encounter.summary.status, "finalized")
 
     def test_patient_cannot_be_archived_while_in_an_active_batch(self):
         with Session(self.engine) as db:
