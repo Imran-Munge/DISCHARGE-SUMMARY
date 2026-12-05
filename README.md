@@ -227,6 +227,7 @@ Do not treat an upload as safe merely because the API accepted it. Keep quaranti
 - [Local onboarding and email setup](backend/docs/LOCAL_ONBOARDING.md)
 - [Project plan](docs/PROJECT_PLAN.md)
 - [Architecture](docs/ARCHITECTURE.md)
+- [Patient batch processing and finalized PDF delivery](docs/BATCH_PROCESSING.md)
 
 ## Security and production notes
 
