@@ -7,9 +7,9 @@ from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
-from fastapi.responses import JSONResponse
 
 from app.api.auth import router as auth_router
 from app.api.batches import router as batches_router
@@ -25,6 +25,16 @@ from app.core.performance import reset_request_id, set_request_id
 from app.db.session import engine
 
 logger = logging.getLogger("app.performance")
+
+
+_REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+_SLOW_REQUEST_MS = 500.0
+
+app = FastAPI(
+    title="AI Hospital Discharge Summary Generator API",
+    description="Backend API for the hospital discharge summary platform",
+    version="0.1.0",
+)
 
 
 @app.exception_handler(ProgrammingError)
@@ -51,14 +61,6 @@ async def database_schema_error_handler(_request: Request, exc: ProgrammingError
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={"detail": "The database request could not be completed."},
     )
-_REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
-_SLOW_REQUEST_MS = 500.0
-
-app = FastAPI(
-    title="AI Hospital Discharge Summary Generator API",
-    description="Backend API for the hospital discharge summary platform",
-    version="0.1.0",
-)
 
 
 @app.middleware("http")
