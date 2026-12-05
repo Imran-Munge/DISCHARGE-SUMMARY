@@ -335,17 +335,23 @@ export function CreateSummaryPageInner() {
             `/v1/tenants/${encodeURIComponent(restoredEncounter.tenant_id)}/uploads?encounter_id=${encodeURIComponent(restoredEncounter.id)}`
           ),
         ]);
-        if (!status.draft_version_id) {
-          throw new Error("No persisted draft version is available.");
+        const pipelineActive = status.job_status === "queued" || status.job_status === "running";
+        if (!status.draft_version_id && !pipelineActive) {
+          throw new Error(status.job_status === "failed"
+            ? "Processing failed for this patient. Review the pipeline status and retry."
+            : "No persisted draft version is available.");
         }
-        if (requestedDraftVersionId && requestedDraftVersionId !== status.draft_version_id) {
+        if (requestedDraftVersionId && status.draft_version_id && requestedDraftVersionId !== status.draft_version_id) {
           throw new Error("The saved draft changed after it was listed. Refresh Saved Drafts and review the current version.");
         }
-        const draftQuery = new URLSearchParams({ draft_version_id: status.draft_version_id });
-        if (status.execution_id) draftQuery.set("execution_id", status.execution_id);
-        const draft = await requestJsonOrNullOn404<DraftDetails>(
-          `/v1/encounters/${encodeURIComponent(restoredEncounter.id)}/draft?${draftQuery.toString()}`
-        );
+        let draft: DraftDetails | null = null;
+        if (status.draft_version_id) {
+          const draftQuery = new URLSearchParams({ draft_version_id: status.draft_version_id });
+          if (status.execution_id) draftQuery.set("execution_id", status.execution_id);
+          draft = await requestJsonOrNullOn404<DraftDetails>(
+            `/v1/encounters/${encodeURIComponent(restoredEncounter.id)}/draft?${draftQuery.toString()}`
+          );
+        }
 
         if (draft && draft.encounter_id !== restoredEncounter.id) {
           throw new Error("Draft encounter mismatch.");
@@ -358,7 +364,6 @@ export function CreateSummaryPageInner() {
         const hasSections = Object.values(sections).some(
           (section) => typeof section?.text === "string" && section.text.trim().length > 0
         );
-        const pipelineActive = status.job_status === "queued" || status.job_status === "running";
         const reviewableDraft = Boolean(
           hasSections && draft && isReviewablePersistedDraft(status, draft, restoredEncounter.id)
         );
@@ -1407,7 +1412,15 @@ export function CreateSummaryPageInner() {
       const generated = await runPdfGeneration(result.draft_version_id);
       if (generated) {
         showSuccessToast("Draft finalized and PDF generated.");
-        router.push(`/pdf-download/${encounter.id}?draft_version_id=${encodeURIComponent(result.draft_version_id)}`);
+        const downloadParams = new URLSearchParams({ draft_version_id: result.draft_version_id });
+        const batchParams = new URLSearchParams(window.location.search);
+        const batchId = batchParams.get("batch_id");
+        const batchItemId = batchParams.get("batch_item_id");
+        if (batchId && batchItemId) {
+          downloadParams.set("batch_id", batchId);
+          downloadParams.set("batch_item_id", batchItemId);
+        }
+        router.push(`/pdf-download/${encounter.id}?${downloadParams.toString()}`);
       } else {
         setNotice("The draft was finalized, but PDF generation was not confirmed. You can retry document generation.");
       }
