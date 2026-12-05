@@ -70,6 +70,8 @@ ALTER TABLE validation_results ENABLE ROW LEVEL SECURITY;
 ALTER TABLE validation_issues ENABLE ROW LEVEL SECURITY;
 ALTER TABLE doctor_reviews ENABLE ROW LEVEL SECURITY;
 ALTER TABLE processing_jobs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE patient_batches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE patient_batch_items ENABLE ROW LEVEL SECURITY;
 
 -- ---------------------------------------------------------------------------
 -- 2. RLS policies — SELECT (tenant-scoped)
@@ -598,6 +600,33 @@ CREATE POLICY encounters_delete_tenant ON encounters
 DROP POLICY IF EXISTS discharge_summaries_delete_tenant ON discharge_summaries;
 CREATE POLICY discharge_summaries_delete_tenant ON discharge_summaries
     USING (
+        current_setting('myapp.is_platform_admin', true) = 'true'
+        OR current_setting('myapp.tenant_id', true)::uuid = tenant_id
+    );
+
+
+-- patient_batches: visible and writable only within the owning tenant.
+DROP POLICY IF EXISTS patient_batches_tenant_isolation ON patient_batches;
+CREATE POLICY patient_batches_tenant_isolation ON patient_batches
+    FOR ALL
+    USING (
+        current_setting('myapp.is_platform_admin', true) = 'true'
+        OR current_setting('myapp.tenant_id', true)::uuid = tenant_id
+    )
+    WITH CHECK (
+        current_setting('myapp.is_platform_admin', true) = 'true'
+        OR current_setting('myapp.tenant_id', true)::uuid = tenant_id
+    );
+
+-- patient_batch_items: tenant scope is explicit on every item row.
+DROP POLICY IF EXISTS patient_batch_items_tenant_isolation ON patient_batch_items;
+CREATE POLICY patient_batch_items_tenant_isolation ON patient_batch_items
+    FOR ALL
+    USING (
+        current_setting('myapp.is_platform_admin', true) = 'true'
+        OR current_setting('myapp.tenant_id', true)::uuid = tenant_id
+    )
+    WITH CHECK (
         current_setting('myapp.is_platform_admin', true) = 'true'
         OR current_setting('myapp.tenant_id', true)::uuid = tenant_id
     );
