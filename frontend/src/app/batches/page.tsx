@@ -235,7 +235,16 @@ export default function PatientBatchesPage() {
         { method: "POST" }
       );
       setBatch(queued);
-      setNotice("Batch processing was queued. Each patient's progress is tracked independently.");
+      const firstPatient = queued.items.find((item) => item.status === "queued" || item.status === "processing") || queued.items[0];
+      if (!firstPatient) {
+        throw new Error("The batch was accepted but no patient workflow was returned.");
+      }
+      const workflowParams = new URLSearchParams({
+        draft_id: firstPatient.encounter.id,
+        batch_id: queued.id,
+        batch_item_id: firstPatient.id,
+      });
+      router.push(`/create-summary?${workflowParams.toString()}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The batch could not be queued.");
     } finally {
