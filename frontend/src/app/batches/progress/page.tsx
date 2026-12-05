@@ -355,25 +355,29 @@ export default function BatchProgressPage() {
                           {item.status !== "selected" && <small>Attempt {item.attempt_count} of {item.max_attempts}</small>}
                           {item.last_error_code && <small className={styles.errorCode}>{item.last_error_code.replace(/_/g, " ")}</small>}
                         </div>
-                        {item.finalized_pdf_available && (
-                          <button
-                            type="button"
-                            className={styles.retryButton}
-                            disabled={downloading !== null}
-                            onClick={() => void downloadPatientPdf(item)}
-                          >
-                            {downloading === item.id ? "Preparing…" : "Download PDF"}
-                          </button>
-                        )}
-                        {item.status === "failed" && item.attempt_count < item.max_attempts && (
-                          <button
-                            type="button"
-                            className={styles.retryButton}
-                            disabled={retryingItem !== null}
-                            onClick={() => void retryPatient(batch.id, item.id)}
-                          >
-                            {retryingItem === item.id ? "Queueing…" : "Retry patient"}
-                          </button>
+                        {(item.finalized_pdf_available || (item.status === "failed" && item.attempt_count < item.max_attempts)) && (
+                          <div className={styles.patientActions}>
+                            {item.finalized_pdf_available && (
+                              <button
+                                type="button"
+                                className={styles.retryButton}
+                                disabled={downloading !== null}
+                                onClick={() => void downloadPatientPdf(item)}
+                              >
+                                {downloading === item.id ? "Preparing…" : "Download PDF"}
+                              </button>
+                            )}
+                            {item.status === "failed" && item.attempt_count < item.max_attempts && (
+                              <button
+                                type="button"
+                                className={styles.retryButton}
+                                disabled={retryingItem !== null}
+                                onClick={() => void retryPatient(batch.id, item.id)}
+                              >
+                                {retryingItem === item.id ? "Queueing…" : "Retry patient"}
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                     ))}
