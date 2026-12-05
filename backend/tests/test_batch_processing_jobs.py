@@ -88,7 +88,7 @@ class BatchProcessingQueueTests(unittest.TestCase):
                 job_type="discharge_summary_generation",
                 status="queued",
                 retry_count=0,
-                max_retries=3,
+                max_retries=4,
             )
             db.add(job)
             db.flush()
@@ -233,6 +233,8 @@ class BatchProcessingQueueTests(unittest.TestCase):
             self.assertEqual(recovered_job.status, "queued")
             self.assertEqual(recovered_job.retry_count, 1)
             self.assertIsNone(recovered_item.lease_token)
+            recovered_item.next_attempt_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            db.commit()
 
             second_claim = claim_batch_item(db)
             self.assertIsNotNone(second_claim)

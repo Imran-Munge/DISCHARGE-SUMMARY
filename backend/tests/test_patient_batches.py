@@ -593,14 +593,16 @@ class PatientBatchTests(unittest.TestCase):
                     BatchPatientSelection(patient_id=second_patient.id),
                 ],
             )
-            first_item, second_item = created.items
+            first_item_response, second_item_response = created.items
+            first_item = db.get(PatientBatchItem, first_item_response.id)
+            second_item = db.get(PatientBatchItem, second_item_response.id)
             job = ProcessingJob(
                 tenant_id=tenant.id,
-                encounter_id=first_item.encounter.id,
+                encounter_id=first_item.encounter_id,
                 job_type="discharge_summary_generation",
                 status="failed",
                 retry_count=1,
-                max_retries=3,
+                max_retries=4,
                 failure_details="Storage unavailable",
             )
             db.add(job)
@@ -633,6 +635,7 @@ class PatientBatchTests(unittest.TestCase):
         with Session(self.engine) as db:
             tenant_a, _user_a, patient_a, identity_a = self.workspace(db, "First")
             tenant_b, _user_b, _patient_b, identity_b = self.workspace(db, "Second")
+            db.info["tenant_id"] = tenant_a.id
             created = self.create_batch(
                 db,
                 identity_a,

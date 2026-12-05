@@ -306,9 +306,10 @@ def create_patient_batch(
         new_status="created",
         request_id=request.headers.get("x-request-id"),
     )
+    db.flush()
+    response = _batch_response(db, batch, tenant_id)
     db.commit()
-    db.refresh(batch)
-    return _batch_response(db, batch, tenant_id)
+    return response
 
 
 @router.post(
