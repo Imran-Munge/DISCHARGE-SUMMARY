@@ -155,7 +155,8 @@ function processingTimeline(
   pdfStatus: string,
   doctorReviewCompleted: boolean,
   canProceedToDoctorReview: boolean,
-  pdfReadyForReview: boolean
+  pdfReadyForReview: boolean,
+  pipelineStatus: PipelineStatus | null
 ): Array<{ name: string; state: string; detail?: string }> {
   const stages = [
     { name: "Upload Validation", key: "upload_validation" },
@@ -173,6 +174,9 @@ function processingTimeline(
       return "Waiting";
     }
     if (finishState === "processing_accepted" || finishState === "processing") {
+      if (pipelineStatus?.job_status === "queued") {
+        return key === "upload_validation" ? "Completed" : "Waiting";
+      }
       if (["upload_validation", "text_extraction", "clinical_normalization", "draft_generation", "validation"].includes(key)) return "Processing";
       return "Waiting";
     }
@@ -743,6 +747,7 @@ export function CreateSummaryPageInner() {
         setFinishState("completed");
         setSummaryGenerationState("completed");
         setGenerationCompleted(true);
+        setStep(4);
       } else if (status.job_status === "failed" || status.overall_status === "error") {
         setFinishState("failed");
         setSummaryGenerationState("failed");
