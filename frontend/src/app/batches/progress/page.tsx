@@ -275,7 +275,7 @@ export default function BatchProgressPage() {
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search patient, encounter or batch reference"
+              placeholder="Search patient or batch reference"
               aria-label="Search batches"
             />
           </label>
@@ -353,7 +353,7 @@ export default function BatchProgressPage() {
                       <div className={styles.patientRow} key={item.id}>
                         <div className={styles.patientIdentity}>
                           <strong>{item.patient.name}</strong>
-                          <small>{item.patient.patient_code} · {item.encounter.encounter_number}</small>
+                          <small>{item.patient.patient_code}</small>
                         </div>
                         <div className={styles.patientStatus}>
                           <span className={item.status === "failed" ? styles.patientFailed : item.status === "completed" ? styles.patientCompleted : styles.patientDefault}>
