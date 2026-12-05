@@ -15,6 +15,7 @@ from starlette.responses import Response
 from app.api.batches import (
     create_patient_batch,
     download_finalized_batch_pdfs,
+    delete_patient_batch,
     get_patient_batch,
     list_patient_batches,
     retry_patient_batch_item,
@@ -221,6 +222,117 @@ class PatientBatchTests(unittest.TestCase):
                 db.scalar(select(func.count()).select_from(PatientBatch)),
                 1,
             )
+
+    def test_tenant_can_have_three_active_batches_but_not_four(self):
+        with Session(self.engine) as db:
+            tenant, user, first_patient, identity = self.workspace(db)
+            patients = [first_patient]
+            for index in range(3):
+                patient = Patient(
+                    tenant_id=tenant.id,
+                    owner_user_id=user.id,
+                    patient_code=f"PT-{uuid4().hex[:10].upper()}",
+                    name=f"Concurrent Patient {index + 2}",
+                    phone=f"+9198765432{index:02d}",
+                )
+                db.add(patient)
+                patients.append(patient)
+            db.commit()
+
+            batches = [
+                self.create_batch(db, identity, [BatchPatientSelection(patient_id=patient.id)])
+                for patient in patients[:3]
+            ]
+            self.assertEqual(len(batches), 3)
+            with self.assertRaises(HTTPException) as blocked:
+                self.create_batch(
+                    db,
+                    identity,
+                    [BatchPatientSelection(patient_id=patients[3].id)],
+                )
+            self.assertEqual(blocked.exception.status_code, 409)
+            self.assertIn("at most 3 active batches", blocked.exception.detail)
+
+            db.get(PatientBatch, batches[0].id).status = "completed"
+            db.commit()
+            replacement = self.create_batch(
+                db,
+                identity,
+                [BatchPatientSelection(patient_id=patients[3].id)],
+            )
+            self.assertEqual(replacement.status, "created")
+
+    def test_delete_batch_cancels_queued_jobs_and_preserves_patient_encounter(self):
+        with Session(self.engine) as db:
+            tenant, _user, patient, identity = self.workspace(db)
+            created = self.create_batch(
+                db,
+                identity,
+                [BatchPatientSelection(patient_id=patient.id)],
+            )
+            item = db.get(PatientBatchItem, created.items[0].id)
+            encounter_id = item.encounter_id
+            job = ProcessingJob(
+                tenant_id=tenant.id,
+                encounter_id=encounter_id,
+                job_type="discharge_summary_generation",
+                status="queued",
+            )
+            db.add(job)
+            db.flush()
+            item.processing_job_id = job.id
+            item.status = "queued"
+            db.get(PatientBatch, created.id).status = "queued"
+            db.commit()
+
+            response = delete_patient_batch(
+                created.id,
+                self.request(),
+                None,
+                identity,
+                db,
+            )
+
+            self.assertEqual(response.status_code, 204)
+            self.assertIsNone(db.get(PatientBatch, created.id))
+            self.assertIsNone(db.get(PatientBatchItem, item.id))
+            self.assertEqual(db.get(ProcessingJob, job.id).status, "cancelled")
+            self.assertIsNotNone(db.get(Encounter, encounter_id))
+            self.assertEqual(db.get(Encounter, encounter_id).patient_id, patient.id)
+
+    def test_delete_batch_is_blocked_while_a_patient_job_is_running(self):
+        with Session(self.engine) as db:
+            tenant, _user, patient, identity = self.workspace(db)
+            created = self.create_batch(
+                db,
+                identity,
+                [BatchPatientSelection(patient_id=patient.id)],
+            )
+            item = db.get(PatientBatchItem, created.items[0].id)
+            job = ProcessingJob(
+                tenant_id=tenant.id,
+                encounter_id=item.encounter_id,
+                job_type="discharge_summary_generation",
+                status="running",
+            )
+            db.add(job)
+            db.flush()
+            item.processing_job_id = job.id
+            item.status = "processing"
+            db.get(PatientBatch, created.id).status = "processing"
+            db.commit()
+
+            with self.assertRaises(HTTPException) as blocked:
+                delete_patient_batch(
+                    created.id,
+                    self.request(),
+                    None,
+                    identity,
+                    db,
+                )
+            self.assertEqual(blocked.exception.status_code, 409)
+            self.assertIsNotNone(db.get(PatientBatch, created.id))
+            self.assertEqual(db.get(ProcessingJob, job.id).status, "running")
 
     def test_batch_accepts_five_patients_and_rejects_six_or_duplicate_ids(self):
         with Session(self.engine) as db:
