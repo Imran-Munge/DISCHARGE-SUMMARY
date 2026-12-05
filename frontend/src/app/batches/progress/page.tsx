@@ -97,6 +97,7 @@ export default function BatchProgressPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [retryingItem, setRetryingItem] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
+  const [deletingBatch, setDeletingBatch] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
 
@@ -186,6 +187,24 @@ export default function BatchProgressPage() {
       setError(cause instanceof Error ? cause.message : "The patient could not be queued for retry.");
     } finally {
       setRetryingItem(null);
+    }
+  }
+
+  async function deleteBatch(batch: PatientBatch) {
+    if (deletingBatch || downloading || retryingItem) return;
+    const confirmed = window.confirm(
+      "Delete this batch record? Queued jobs will be cancelled. Patient encounters, uploaded documents, summaries, and generated PDFs will be preserved. A batch cannot be deleted while a patient is actively processing."
+    );
+    if (!confirmed) return;
+    setDeletingBatch(batch.id);
+    setError("");
+    try {
+      await requestJson<void>(`/v1/batches/${encodeURIComponent(batch.id)}`, { method: "DELETE" });
+      setBatches((current) => current.filter((entry) => entry.id !== batch.id));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The batch could not be deleted.");
+    } finally {
+      setDeletingBatch(null);
     }
   }
 
@@ -405,6 +424,16 @@ export default function BatchProgressPage() {
                     <Link href={`/batches?batch_id=${encodeURIComponent(batch.id)}`} className={styles.textLink}>
                       Open batch details <Icon name="arrow-up-right" size={15} />
                     </Link>
+                    <button
+                      type="button"
+                      className={styles.deleteButton}
+                      disabled={deletingBatch !== null || downloading !== null || retryingItem !== null}
+                      onClick={() => void deleteBatch(batch)}
+                      aria-label={`Delete batch ${batch.id.slice(0, 8)}`}
+                    >
+                      <Icon name="trash-2" size={14} />
+                      {deletingBatch === batch.id ? "Deleting…" : "Delete batch"}
+                    </button>
                   </footer>
                 </article>
               );
