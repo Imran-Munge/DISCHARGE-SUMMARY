@@ -28,12 +28,6 @@ type Patient = {
   email: string | null;
   archived_at?: string | null;
 };
-type Encounter = {
-  id: string;
-  encounter_number: string;
-  status: string;
-  summary: { status: string } | null;
-};
 type BatchItem = {
   id: string;
   patient: { id: string; patient_code: string; name: string };
@@ -110,23 +104,10 @@ function checksumBase64(file: File): Promise<string> {
   });
 }
 
-function activeEncounters(encounters: Encounter[]): Encounter[] {
-  return encounters.filter((encounter) =>
-    ["draft", "in_progress"].includes(encounter.status)
-  );
-}
-
-function isReusableEncounter(encounter: Encounter): boolean {
-  return !["in_review", "approved", "finalized"].includes(encounter.summary?.status || "");
-}
-
 export default function PatientBatchesPage() {
   const router = useRouter();
   const [patients, setPatients] = useState<Patient[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [encountersByPatient, setEncountersByPatient] = useState<Record<string, Encounter[]>>({});
-  const [encounterLoading, setEncounterLoading] = useState(false);
-  const [encounterChoices, setEncounterChoices] = useState<Record<string, string>>({});
   const [batch, setBatch] = useState<PatientBatch | null>(null);
   const [queuedFiles, setQueuedFiles] = useState<Record<string, QueuedFile[]>>({});
   const [uploadsByItem, setUploadsByItem] = useState<Record<string, UploadRecord[]>>({});
@@ -153,60 +134,21 @@ export default function PatientBatchesPage() {
     };
   }, []);
 
-  const selectedIdsKey = selectedIds.join(",");
-  useEffect(() => {
-    const ids = selectedIdsKey ? selectedIdsKey.split(",") : [];
-    if (!ids.length || batch) return;
-    let cancelled = false;
-    Promise.all(ids.map(async (patientId) => {
-      const rows = await requestJson<Encounter[]>(`/v1/patients/${encodeURIComponent(patientId)}/encounters`);
-      return [patientId, rows] as const;
-    }))
-      .then((entries) => {
-        if (cancelled) return;
-        setEncountersByPatient(Object.fromEntries(entries));
-      })
-      .catch((cause) => {
-        if (!cancelled) setError(cause instanceof Error ? cause.message : "Unable to load active encounters.");
-      })
-      .finally(() => { if (!cancelled) setEncounterLoading(false); });
-    return () => { cancelled = true; };
-  }, [selectedIdsKey, batch]);
-
   async function createBatch() {
-    if (creating || !selectedIds.length || encounterLoading) return;
+    if (creating || !selectedIds.length) return;
     setError("");
     setNotice("");
-    const selections = selectedIds.map((patientId) => {
-      const active = activeEncounters(encountersByPatient[patientId] || []);
-      const encounterId = encounterChoices[patientId];
-      return { patient_id: patientId, ...(active.length && encounterId ? { encounter_id: encounterId } : {}) };
-    });
-    const unresolved = selectedIds.filter((patientId) => {
-      const active = activeEncounters(encountersByPatient[patientId] || []);
-      return active.length > 0 && !encounterChoices[patientId];
-    });
-    const blocked = selectedIds.filter((patientId) => {
-      const active = activeEncounters(encountersByPatient[patientId] || []);
-      return active.length > 0 && active.every((encounter) => !isReusableEncounter(encounter));
-    });
-    if (unresolved.length) {
-      setError("Choose the correct active encounter for every selected patient before continuing.");
-      return;
-    }
-    if (blocked.length) {
-      setError("At least one selected patient has an encounter already under clinical review or finalized. Resolve that encounter before adding the patient to a new batch.");
-      return;
-    }
     setCreating(true);
     try {
       const created = await requestJson<PatientBatch>("/v1/batches", {
         method: "POST",
-        body: JSON.stringify({ patients: selections }),
+        body: JSON.stringify({
+          patients: selectedIds.map((patientId) => ({ patient_id: patientId })),
+        }),
       });
       setBatch(created);
       router.replace(`/batches?batch_id=${encodeURIComponent(created.id)}`);
-      setNotice("Batch created. Upload documents in the matching patient section below.");
+      setNotice("Batch created. A separate new summary workspace is ready for each patient.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The batch could not be created.");
     } finally {
@@ -429,8 +371,6 @@ export default function PatientBatchesPage() {
   function startAnotherBatch() {
     setBatch(null);
     setSelectedIds([]);
-    setEncounterChoices({});
-    setEncountersByPatient({});
     setQueuedFiles({});
     setUploadsByItem({});
     setError("");
@@ -460,7 +400,7 @@ export default function PatientBatchesPage() {
           <div>
             <p className={styles.eyebrow}>HOSPITAL WORKSPACE</p>
             <h1>Multi-patient batch</h1>
-            <p className={styles.lead}>Select up to five existing patients, confirm each encounter, then upload documents into the matching patient record.</p>
+            <p className={styles.lead}>Select up to five existing patients. A separate new discharge-summary workflow will be created for each patient.</p>
           </div>
           <div className={styles.headingActions}>
             <Link href="/batches/progress" className={styles.secondaryButton}>Batch progress <Icon name="activity" size={15} /></Link>
@@ -478,7 +418,7 @@ export default function PatientBatchesPage() {
                 <div>
                   <p className={styles.stepLabel}>STEP 1 OF 2 · PATIENTS</p>
                   <h2 id="patient-selection-title">Choose patients for this batch</h2>
-                  <p>Select up to five patients. Each patient will retain a separate encounter and document collection.</p>
+                  <p>Select up to five patients. Each patient gets a new, independent discharge-summary workflow.</p>
                 </div>
                 <div className={styles.selectionCounter} aria-live="polite">
                   <strong>{selectedIds.length}<span> / {MAX_PATIENTS}</span></strong>
@@ -508,14 +448,7 @@ export default function PatientBatchesPage() {
                         <input type="checkbox" checked={checked} disabled={selectionDisabled} onChange={(event) => {
                           setError("");
                           const nextIds = event.target.checked ? [...selectedIds, patient.id] : selectedIds.filter((id) => id !== patient.id);
-                          setEncounterLoading(nextIds.length > 0);
                           setSelectedIds(nextIds);
-                          setEncounterChoices((current) => {
-                            if (event.target.checked) return current;
-                            const next = { ...current };
-                            delete next[patient.id];
-                            return next;
-                          });
                         }} />
                         <span className={styles.patientAvatar} aria-hidden="true">{patient.name.trim().charAt(0).toUpperCase()}</span>
                         <span className={styles.patientIdentity}><strong>{patient.name}</strong><small>{patient.patient_code}</small></span>
@@ -533,52 +466,12 @@ export default function PatientBatchesPage() {
                 <span>{selectedIds.length ? `${MAX_PATIENTS - selectedIds.length} selection slots remaining` : "No patients selected yet"}</span>
               </div>
             </section>
-            {selectedIds.length > 0 && (
-              <section className={styles.encounterSection}>
-                <div className={styles.selectionHeader}>
-                  <div><strong>Confirm encounters</strong><span>Required before batch creation</span></div>
-                  <p>Existing active encounters are never selected automatically.</p>
-                </div>
-                {encounterLoading ? <p className={styles.muted}>Checking encounters…</p> : selectedIds.map((patientId) => {
-                  const patient = patients.find((entry) => entry.id === patientId);
-                  const active = activeEncounters(encountersByPatient[patientId] || []);
-                  const reusable = active.filter(isReusableEncounter);
-                  return (
-                    <div className={styles.encounterRow} key={patientId}>
-                      <div><strong>{patient?.name || "Selected patient"}</strong><small>{patient?.patient_code}</small></div>
-                      {active.length === 0 ? (
-                        <span className={styles.newEncounter}>A new encounter will be created</span>
-                      ) : reusable.length === 0 ? (
-                        <span className={styles.blockedEncounter}>Active encounter is already under clinical review or finalized</span>
-                      ) : (
-                        <select
-                          value={encounterChoices[patientId] || ""}
-                          onChange={(event) => setEncounterChoices((current) => ({ ...current, [patientId]: event.target.value }))}
-                          aria-label={`Choose active encounter for ${patient?.name || "patient"}`}
-                        >
-                          <option value="">Choose active encounter…</option>
-                          {reusable.map((encounter) => (
-                            <option key={encounter.id} value={encounter.id}>
-                              {encounter.encounter_number} · {encounter.status}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                    </div>
-                  );
-                })}
-              </section>
-            )}
-
             <div className={styles.footer}>
-              <span className={styles.muted}>Each patient will keep an independent encounter and document collection.</span>
+              <span className={styles.muted}>Each patient receives a fresh, independent summary and document collection.</span>
               <button
                 type="button"
                 className={styles.primaryButton}
-                disabled={creating || loading || encounterLoading || selectedIds.length === 0 || selectedIds.some((id) => {
-                  const active = activeEncounters(encountersByPatient[id] || []);
-                  return active.length > 0 && (!encounterChoices[id] || active.every((encounter) => !isReusableEncounter(encounter)));
-                })}
+                disabled={creating || loading || selectedIds.length === 0}
                 onClick={() => void createBatch()}
               >
                 {creating ? "Creating batch…" : "Create batch and continue"} <Icon name="arrow-right" size={16} />
@@ -643,7 +536,7 @@ export default function PatientBatchesPage() {
                         <h2>{item.patient.name}</h2>
                         <p>{item.patient.patient_code} · Encounter {item.encounter.encounter_number}</p>
                       </div>
-                      <span className={styles.encounterTag}>{item.encounter_created ? "New encounter" : "Existing encounter confirmed"}</span>
+                      <span className={styles.encounterTag}>New summary workspace</span>
                     </div>
                     <div className={styles.itemProcessingRow}>
                       <div>
@@ -742,7 +635,7 @@ export default function PatientBatchesPage() {
                 );
               })}
             </div>
-            <p className={styles.mappingNotice}>Document assignment is enforced by the API: each upload must reference this batch item and its exact encounter. At least one validated document is required per patient; rejected files are excluded from processing.</p>
+            <p className={styles.mappingNotice}>Each patient's documents are isolated to their new summary workspace. At least one validated document is required per patient; rejected files are excluded from processing.</p>
           </>
         )}
       </section>
