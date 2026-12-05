@@ -14,6 +14,8 @@ export type BatchProgressItem = {
   attempt_count: number;
   max_attempts: number;
   last_error_code?: string | null;
+  finalized_pdf_available: boolean;
+  finalized_draft_version_id?: string | null;
 };
 
 export type BatchProgressRecord = {
