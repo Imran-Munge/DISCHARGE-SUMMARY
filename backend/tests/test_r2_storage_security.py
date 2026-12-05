@@ -129,6 +129,24 @@ class TestPrivateDocumentDeletion(unittest.TestCase):
         self.storage.bucket = "test-bucket"
         self.storage.client = self.mock_client
 
+    def test_pdf_read_rejects_another_tenant_key(self):
+        key = f"generated-pdfs/{OTHER_TENANT_ID}/{UPLOAD_ID}/versions/{uuid4()}"
+        with self.assertRaises(StorageUnavailable):
+            self.storage.read_pdf(key, TENANT_ID)
+        self.mock_client.get_object.assert_not_called()
+
+    def test_pdf_read_returns_bytes_and_closes_private_object(self):
+        body = MagicMock()
+        body.read.return_value = b"%PDF-1.7 synthetic"
+        self.mock_client.get_object.return_value = {"Body": body}
+        key = f"generated-pdfs/{TENANT_ID}/{UPLOAD_ID}/versions/{uuid4()}"
+
+        result = self.storage.read_pdf(key, TENANT_ID)
+
+        self.assertEqual(result, b"%PDF-1.7 synthetic")
+        self.mock_client.get_object.assert_called_once_with(Bucket="test-bucket", Key=key)
+        body.close.assert_called_once_with()
+
     def test_pdf_deletion_rejects_another_tenant_key(self):
         key = f"generated-pdfs/{OTHER_TENANT_ID}/{UPLOAD_ID}"
         with self.assertRaises(StorageUnavailable):
