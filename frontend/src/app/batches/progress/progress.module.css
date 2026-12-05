@@ -215,6 +215,7 @@
 .patientFailed, .errorCode { color: #a45f49 !important; }
 .patientDefault { color: #5e6c5c; }
 .retryButton { min-height: 33px; font-size: 10px; }
+.patientActions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; justify-content: flex-end; }
 .batchFooter {
   display: flex;
   align-items: center;
@@ -260,6 +261,6 @@
   .batch { padding: 17px 14px 0; }
   .patientRow { grid-template-columns: minmax(0, 1fr) auto; padding: 10px 0; }
   .patientStatus { grid-column: 1; grid-row: 2; }
-  .retryButton { grid-column: 2; grid-row: 1 / span 2; }
+  .patientActions { grid-column: 2; grid-row: 1 / span 2; flex-direction: column; align-items: stretch; }
   .batchFooter { align-items: flex-start; flex-direction: column; justify-content: center; padding: 12px 0; }
 }
