@@ -291,6 +291,7 @@ class PatientBatchTests(unittest.TestCase):
         with Session(self.engine) as db:
             tenant_a, _user_a, patient_a, identity_a = self.workspace(db, "First")
             tenant_b, _user_b, _patient_b, identity_b = self.workspace(db, "Second")
+            db.info["tenant_id"] = tenant_a.id
             result = self.create_batch(
                 db,
                 identity_a,
