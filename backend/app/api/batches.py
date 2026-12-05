@@ -20,6 +20,7 @@ from app.core.authz import (
 from app.models import (
     AuditEvent,
     DischargeSummary,
+    DoctorReview,
     DraftVersion,
     Encounter,
     GeneratedPDF,
@@ -70,7 +71,7 @@ def _finalized_pdf_map(
     encounter_ids: list[UUID],
     tenant_id: UUID,
 ) -> dict[UUID, tuple[DraftVersion, GeneratedPDF]]:
-    """Return eligible current finalized PDFs for a set of tenant encounters."""
+    """Return eligible PDFs for individually finalized or doctor-approved drafts."""
     if not encounter_ids:
         return {}
     rows = db.execute(
@@ -79,7 +80,7 @@ def _finalized_pdf_map(
             DischargeSummary,
             (DischargeSummary.tenant_id == DraftVersion.tenant_id)
             & (DischargeSummary.encounter_id == DraftVersion.encounter_id)
-            & (DischargeSummary.status == "finalized"),
+            & (DischargeSummary.status.in_(("finalized", "approved"))),
         )
         .join(
             GeneratedPDF,
@@ -92,15 +93,13 @@ def _finalized_pdf_map(
             AuditEvent,
             (AuditEvent.tenant_id == DraftVersion.tenant_id)
             & (AuditEvent.resource_id == DraftVersion.encounter_id)
-            & (AuditEvent.action == "encounter.summary.finalized")
+            & (AuditEvent.action.in_(("encounter.summary.finalized", "encounter.doctor_review.approved")))
             & (AuditEvent.outcome == "success"),
         )
         .where(
             DraftVersion.tenant_id == tenant_id,
             DraftVersion.encounter_id.in_(encounter_ids),
-            DraftVersion.status == "finalized",
-            DraftVersion.finalized_by_user_id.is_not(None),
-            DraftVersion.finalized_at.is_not(None),
+            DraftVersion.status.in_(("finalized", "approved")),
         )
         .order_by(
             DraftVersion.encounter_id,
@@ -112,6 +111,34 @@ def _finalized_pdf_map(
     eligible: dict[UUID, tuple[DraftVersion, GeneratedPDF]] = {}
     for version, pdf in rows:
         if version.encounter_id in eligible:
+            continue
+        if version.status == "finalized":
+            if version.finalized_by_user_id is None or version.finalized_at is None:
+                continue
+            valid_audit = db.scalar(select(AuditEvent.id).where(
+                AuditEvent.tenant_id == tenant_id,
+                AuditEvent.resource_id == version.encounter_id,
+                AuditEvent.action == "encounter.summary.finalized",
+                AuditEvent.outcome == "success",
+            ))
+        else:
+            if version.approved_by_user_id is None or version.approved_at is None:
+                continue
+            approved_review = db.scalar(select(DoctorReview.id).where(
+                DoctorReview.tenant_id == tenant_id,
+                DoctorReview.encounter_id == version.encounter_id,
+                DoctorReview.draft_version_id == version.id,
+                DoctorReview.reviewer_user_id == version.approved_by_user_id,
+                DoctorReview.decision == "approved",
+            ))
+            valid_audit = db.scalar(select(AuditEvent.id).where(
+                AuditEvent.tenant_id == tenant_id,
+                AuditEvent.resource_id == version.encounter_id,
+                AuditEvent.actor_user_id == version.approved_by_user_id,
+                AuditEvent.action == "encounter.doctor_review.approved",
+                AuditEvent.outcome == "success",
+            )) if approved_review is not None else None
+        if valid_audit is None:
             continue
         content = version.content if isinstance(version.content, dict) else {}
         sections = content.get("sections")
