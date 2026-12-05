@@ -28,6 +28,8 @@ export function uploadDocumentFile(options: {
   item: { uploadId?: string; file: File; contentType: string; checksum: string; apiBase: string };
   tenantId: string;
   encounterId: string;
+  batchId?: string;
+  batchItemId?: string;
   api: (path: string, init?: RequestInit) => Promise<unknown>;
   fetcher?: typeof fetch;
   xhrFactory?: () => XMLHttpRequest;

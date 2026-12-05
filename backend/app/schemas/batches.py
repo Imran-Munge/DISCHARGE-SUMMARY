@@ -34,6 +34,7 @@ class BatchPatientSummary(BaseModel):
 
 class BatchEncounterSummary(BaseModel):
     id: UUID
+    tenant_id: UUID
     encounter_number: str
     status: str
 

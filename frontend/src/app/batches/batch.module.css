@@ -1,0 +1,193 @@
+.page {
+  min-height: 100vh;
+  background: #f7f8f6;
+  color: #202720;
+}
+.content {
+  width: min(1120px, calc(100% - 48px));
+  margin: 0 auto;
+  padding: 44px 0 72px;
+}
+.heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 32px;
+}
+.eyebrow {
+  margin: 0 0 8px;
+  color: #687468;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .12em;
+}
+.heading h1 {
+  margin: 0;
+  font-size: clamp(28px, 4vw, 38px);
+  line-height: 1.15;
+  letter-spacing: -.04em;
+}
+.lead {
+  max-width: 720px;
+  margin: 12px 0 0;
+  color: #657065;
+  line-height: 1.6;
+}
+.selectionHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 20px;
+  margin: 26px 0 14px;
+}
+.selectionHeader div {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+.selectionHeader strong { font-size: 17px; }
+.selectionHeader span, .selectionHeader p, .muted {
+  color: #6e786e;
+  font-size: 13px;
+}
+.selectionHeader p { margin: 0; }
+.patientList {
+  border-top: 1px solid #dfe5dc;
+}
+.patientRow {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 76px;
+  padding: 12px 16px;
+  border-bottom: 1px solid #dfe5dc;
+  cursor: pointer;
+  background: #fff;
+}
+.patientRow input { width: 17px; height: 17px; accent-color: #52634f; }
+.patientIdentity { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 5px; }
+.patientIdentity strong { font-size: 14px; }
+.patientIdentity small, .patientEmail { color: #788178; font-size: 12px; }
+.patientSelected { background: #f1f4ef; }
+.encounterSection { margin-top: 28px; }
+.encounterRow {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) minmax(260px, 1.3fr);
+  align-items: center;
+  gap: 20px;
+  padding: 15px 0;
+  border-bottom: 1px solid #e0e5de;
+}
+.encounterRow div { display: flex; flex-direction: column; gap: 4px; }
+.encounterRow small { color: #788178; font-size: 12px; }
+.encounterRow select {
+  width: 100%;
+  min-height: 42px;
+  padding: 0 12px;
+  border: 1px solid #cfd8cc;
+  border-radius: 7px;
+  background: #fff;
+  color: #253025;
+}
+.newEncounter, .blockedEncounter { font-size: 13px; }
+.newEncounter { color: #4d684c; }
+.blockedEncounter { color: #9a4c3f; }
+.footer, .uploadFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  margin-top: 28px;
+}
+.primaryButton, .secondaryButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 42px;
+  padding: 0 16px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.primaryButton { border: 1px solid #4e5f4b; background: #4e5f4b; color: white; }
+.primaryButton:disabled { opacity: .48; cursor: not-allowed; }
+.secondaryButton { border: 1px solid #cbd4c8; background: white; color: #354334; }
+.error, .notice, .mappingNotice {
+  padding: 13px 15px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.error { background: #fff1ef; color: #913d33; border: 1px solid #f0d2cd; }
+.notice { background: #eff4ed; color: #456044; border: 1px solid #dce7d8; }
+.batchSummary {
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr;
+  gap: 20px;
+  padding: 18px 0;
+  border-top: 1px solid #dfe5dc;
+  border-bottom: 1px solid #dfe5dc;
+}
+.batchSummary div { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.batchSummary span { color: #778176; font-size: 12px; }
+.batchSummary strong { overflow-wrap: anywhere; font-size: 14px; }
+.patientUploads { display: grid; gap: 26px; margin-top: 26px; }
+.uploadActions { display: flex; align-items: center; gap: 10px; }
+.patientUpload { padding: 22px 0; border-bottom: 1px solid #dfe5dc; }
+.patientUploadHeader { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+.patientUploadHeader h2 { margin: 0; font-size: 20px; letter-spacing: -.02em; }
+.patientUploadHeader p:last-child { margin: 7px 0 0; color: #778176; font-size: 12px; }
+.encounterTag { color: #586a55; background: #edf2ea; padding: 7px 10px; border-radius: 5px; font-size: 11px; }
+.filePicker {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-height: 76px;
+  padding: 14px 18px;
+  border: 1px dashed #aebba9;
+  border-radius: 8px;
+  background: #fbfcfa;
+  color: #4f604c;
+  cursor: pointer;
+}
+.filePicker span { display: flex; flex-direction: column; gap: 5px; }
+.filePicker strong { font-size: 13px; }
+.filePicker small { color: #788178; font-size: 11px; }
+.filePicker input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+.fileList { list-style: none; margin: 14px 0 0; padding: 0; }
+.fileList li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(120px, .7fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid #e7ebe5;
+  font-size: 12px;
+}
+.fileName { display: flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.fileStatus { color: #737e73; overflow-wrap: anywhere; }
+.removeFile { border: 0; background: transparent; color: #8b4c42; font-size: 12px; cursor: pointer; }
+.progressTrack { grid-column: 1 / -1; height: 4px; overflow: hidden; border-radius: 4px; background: #e5eae2; }
+.progressTrack span { display: block; height: 100%; background: #5c7656; transition: width .15s ease; }
+.validationSummary { margin-top: 16px; padding: 13px 0; border-top: 1px solid #e1e6df; }
+.validationSummary > strong { display: block; margin-bottom: 9px; font-size: 12px; }
+.validationSummary div { display: flex; justify-content: space-between; gap: 16px; padding: 6px 0; font-size: 12px; }
+.readyStatus { color: #4c6b48; }
+.pendingStatus { color: #9a6b37; }
+.mappingNotice { margin-top: 24px; background: #eef2eb; color: #566653; }
+@media (max-width: 720px) {
+  .content { width: min(100% - 28px, 620px); padding-top: 28px; }
+  .heading, .selectionHeader, .patientUploadHeader, .footer, .uploadFooter { align-items: flex-start; flex-direction: column; }
+  .uploadActions { width: 100%; flex-wrap: wrap; }
+  .patientRow { align-items: flex-start; }
+  .patientEmail { display: none; }
+  .encounterRow { grid-template-columns: 1fr; gap: 10px; }
+  .batchSummary { grid-template-columns: 1fr 1fr; }
+  .batchSummary div:first-child { grid-column: 1 / -1; }
+  .fileList li { grid-template-columns: 1fr auto; }
+  .fileStatus { grid-column: 1; }
+  .removeFile { grid-column: 2; grid-row: 1 / span 2; }
+}

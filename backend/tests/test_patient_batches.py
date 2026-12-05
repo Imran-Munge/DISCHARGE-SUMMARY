@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -6,6 +7,7 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session
 from starlette.requests import Request
+from starlette.responses import Response
 
 from app.api.batches import (
     create_patient_batch,
@@ -13,6 +15,8 @@ from app.api.batches import (
     list_patient_batches,
 )
 from app.api.encounters import create_encounter
+from app.api.patients import archive_patient
+from app.api.uploads import create_upload
 from app.core.authz import AuthenticatedUser
 from app.db.base import Base
 from app.models import (
@@ -24,8 +28,10 @@ from app.models import (
     PatientBatchItem,
     Tenant,
     TenantMembership,
+    UploadObject,
     User,
 )
+from app.schemas.auth import UploadCreateRequest
 from app.schemas.batches import BatchPatientSelection, PatientBatchCreateRequest
 from app.schemas.encounters import EncounterCreate
 
@@ -299,6 +305,99 @@ class PatientBatchTests(unittest.TestCase):
                         ],
                     )
                 self.assertEqual(blocked_error.exception.status_code, 409)
+
+    def test_patient_cannot_be_archived_while_in_an_active_batch(self):
+        with Session(self.engine) as db:
+            _tenant, _user, patient, identity = self.workspace(db)
+            self.create_batch(
+                db,
+                identity,
+                [BatchPatientSelection(patient_id=patient.id)],
+            )
+            with self.assertRaises(HTTPException) as blocked:
+                archive_patient(patient.id, self.request(), None, identity, db)
+            self.assertEqual(blocked.exception.status_code, 409)
+            self.assertIsNone(patient.archived_at)
+
+    def test_batch_upload_requires_matching_tenant_batch_item_and_encounter(self):
+        with Session(self.engine) as db:
+            tenant, _user, patient, identity = self.workspace(db)
+            result = self.create_batch(
+                db,
+                identity,
+                [BatchPatientSelection(patient_id=patient.id)],
+            )
+            item = result.items[0]
+            payload = UploadCreateRequest(
+                content_type="application/pdf",
+                size_bytes=128,
+                checksum_sha256="A" * 43 + "=",
+                encounter_id=item.encounter.id,
+                original_filename="discharge.pdf",
+                batch_id=result.id,
+                batch_item_id=item.id,
+            )
+            with patch("app.api.uploads.get_upload_storage"):
+                created = create_upload(
+                    tenant.id,
+                    payload,
+                    self.request(),
+                    Response(),
+                    None,
+                    identity,
+                    db,
+                )
+            upload = db.get(UploadObject, created.upload_id)
+            self.assertIsNotNone(upload)
+            self.assertEqual(upload.tenant_id, tenant.id)
+            self.assertEqual(upload.encounter_id, item.encounter.id)
+
+    def test_batch_upload_rejects_item_from_different_encounter(self):
+        with Session(self.engine) as db:
+            tenant, user, first_patient, identity = self.workspace(db)
+            second_patient = Patient(
+                tenant_id=tenant.id,
+                owner_user_id=user.id,
+                patient_code=f"PT-{uuid4().hex[:10].upper()}",
+                name="Second Patient",
+                phone="+919876543211",
+            )
+            db.add(second_patient)
+            db.commit()
+            result = self.create_batch(
+                db,
+                identity,
+                [
+                    BatchPatientSelection(patient_id=first_patient.id),
+                    BatchPatientSelection(patient_id=second_patient.id),
+                ],
+            )
+            first_item, second_item = result.items
+            payload = UploadCreateRequest(
+                content_type="application/pdf",
+                size_bytes=128,
+                checksum_sha256="B" * 43 + "=",
+                encounter_id=second_item.encounter.id,
+                original_filename="wrong-patient.pdf",
+                batch_id=result.id,
+                batch_item_id=first_item.id,
+            )
+            with patch("app.api.uploads.get_upload_storage"):
+                with self.assertRaises(HTTPException) as mismatch:
+                    create_upload(
+                        tenant.id,
+                        payload,
+                        self.request(),
+                        Response(),
+                        None,
+                        identity,
+                        db,
+                    )
+            self.assertEqual(mismatch.exception.status_code, 404)
+            self.assertEqual(
+                db.scalar(select(func.count()).select_from(UploadObject)),
+                0,
+            )
 
     def test_list_and_detail_are_tenant_scoped(self):
         with Session(self.engine) as db:

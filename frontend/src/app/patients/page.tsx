@@ -276,6 +276,7 @@ export default function PatientsPage() {
       <div className="patient-directory-heading">
         <div><p className="patient-directory-kicker">HOSPITAL WORKSPACE</p><h1>Patient Directory</h1><p className="patient-workspace-lead">Manage patient records and discharge summaries.</p></div>
         <div className="patient-directory-tools">
+          {!showArchived && <Link href="/batches" className="primary-button patient-batch-create-link"><Icon name="users" size={16}/> Create Batch</Link>}
           <label className="patient-directory-search"><Icon name="search" size={17}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Search by name, ID, phone, or email..." aria-label="Search patients"/>{search && <button type="button" className="patient-directory-search-clear" onClick={() => setSearch("")} aria-label="Clear patient search"><Icon name="x" size={15}/></button>}</label>
         </div>
       </div>

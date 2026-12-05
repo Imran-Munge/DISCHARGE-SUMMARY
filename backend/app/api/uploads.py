@@ -6,10 +6,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.core.authz import AuthenticatedUser, get_authenticated_user, get_tenant_db_for_path, require_trusted_origin
+from app.core.authz import AuthenticatedUser, get_authenticated_user, get_tenant_db_for_path, require_tenant_membership, require_trusted_origin
 from app.core.config import settings
 from app.core.performance import measure_operation
-from app.models import Encounter, UploadObject, UploadScanJob
+from app.models import Encounter, PatientBatch, PatientBatchItem, UploadObject, UploadScanJob
 from app.schemas.auth import EncounterUploadResponse, UploadCreateRequest, UploadCreateResponse, UploadResponse
 from app.services.audit import record_event
 from app.services.storage_factory import (
@@ -40,6 +40,39 @@ def create_upload(
     ))
     if encounter is None:
         raise HTTPException(status_code=404, detail="Encounter not found")
+
+    if payload.batch_id is not None and payload.batch_item_id is not None:
+        require_tenant_membership(
+            db,
+            identity,
+            tenant_id,
+            allowed_roles={"doctor", "medical_staff", "hospital_admin"},
+        )
+        batch_item = db.scalar(
+            select(PatientBatchItem)
+            .join(
+                PatientBatch,
+                (PatientBatch.id == PatientBatchItem.batch_id)
+                & (PatientBatch.tenant_id == PatientBatchItem.tenant_id),
+            )
+            .where(
+                PatientBatch.id == payload.batch_id,
+                PatientBatch.tenant_id == tenant_id,
+                PatientBatch.status == "created",
+                PatientBatchItem.id == payload.batch_item_id,
+                PatientBatchItem.batch_id == payload.batch_id,
+                PatientBatchItem.tenant_id == tenant_id,
+                PatientBatchItem.encounter_id == encounter.id,
+            )
+        )
+        if batch_item is None:
+            # Do not reveal whether a batch, item, or encounter exists in
+            # another tenant or in a different batch.
+            raise HTTPException(
+                status_code=404,
+                detail="Batch item not found for this encounter.",
+            )
+
     if payload.size_bytes > settings.UPLOAD_MAX_BYTES:
         raise HTTPException(status_code=413, detail="Upload exceeds the configured size limit")
     original_filename = payload.original_filename.replace("\\", "/").split("/")[-1]

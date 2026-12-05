@@ -85,6 +85,7 @@ def _batch_response(
             ),
             encounter=BatchEncounterSummary(
                 id=encounter.id,
+                tenant_id=encounter.tenant_id,
                 encounter_number=encounter.encounter_number,
                 status=encounter.status,
             ),

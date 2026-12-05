@@ -164,6 +164,28 @@ test("upload success reserves, uploads, then completes", async () => {
   assert.match(calls[2][0], /\/upload-id\/complete$/);
 });
 
+test("batch uploads bind the reservation to the selected batch item and encounter", async () => {
+  const calls = [];
+  await uploadDocumentFile({
+    item: { file: { name: "patient-a.pdf", size: 12 }, contentType: "application/pdf", checksum: "hash", apiBase: "https://api.test" },
+    tenantId: "tenant-a",
+    encounterId: "encounter-a",
+    batchId: "batch-a",
+    batchItemId: "batch-item-a",
+    api: async (path, init) => {
+      calls.push([path, init]);
+      return { upload_id: "batch-upload-a" };
+    },
+    fetcher: async () => ({ ok: true, status: 200 }),
+    onUploadId() {},
+    onProgress() {},
+  });
+  const reservation = JSON.parse(calls[0][1].body);
+  assert.equal(reservation.batch_id, "batch-a");
+  assert.equal(reservation.batch_item_id, "batch-item-a");
+  assert.equal(reservation.encounter_id, "encounter-a");
+});
+
 test("failed upload keeps the reservation so retry does not create a duplicate", async () => {
   let reservationCount = 0;
   let uploadedId;

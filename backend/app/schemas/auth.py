@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, model_validator
 
 
 class ChallengeResponse(BaseModel):
@@ -141,6 +141,16 @@ class UploadCreateRequest(BaseModel):
     checksum_sha256: str = Field(pattern=r"^[A-Za-z0-9+/]{43}=$")
     encounter_id: UUID
     original_filename: str = Field(min_length=1, max_length=255)
+    # Batch identifiers are supplied together for server-side patient/encounter
+    # association validation. Existing single-encounter uploads omit both.
+    batch_id: UUID | None = None
+    batch_item_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def validate_batch_association(self):
+        if (self.batch_id is None) != (self.batch_item_id is None):
+            raise ValueError("Batch ID and batch item ID must be supplied together.")
+        return self
 
 
 class UploadCreateResponse(BaseModel):

@@ -121,7 +121,7 @@ function uploadFileWithProgress(url, file, { fetcher, xhrFactory, onProgress, on
   });
 }
 
-async function uploadDocumentFile({ item, tenantId, encounterId, api, fetcher = fetch, xhrFactory, onUploadId, onProgress, onUnauthorized }) {
+async function uploadDocumentFile({ item, tenantId, encounterId, batchId, batchItemId, api, fetcher = fetch, xhrFactory, onUploadId, onProgress, onUnauthorized }) {
   let uploadId = item.uploadId;
   if (!uploadId) {
     const created = await api(`/v1/tenants/${tenantId}/uploads`, {
@@ -132,6 +132,7 @@ async function uploadDocumentFile({ item, tenantId, encounterId, api, fetcher = 
         checksum_sha256: item.checksum,
         encounter_id: encounterId,
         original_filename: item.file.name,
+        ...(batchId && batchItemId ? { batch_id: batchId, batch_item_id: batchItemId } : {}),
       }),
     });
     uploadId = created.upload_id;

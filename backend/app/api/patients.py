@@ -14,7 +14,7 @@ from app.core.authz import (
     get_tenant_id_from_db,
     require_trusted_origin,
 )
-from app.models import Encounter, Patient, ProcessingJob
+from app.models import Encounter, Patient, PatientBatch, PatientBatchItem, ProcessingJob
 from app.schemas.auth import PatientCreateRequest, PatientResponse
 from app.services.otp import InvalidPhoneNumber, normalize_phone
 from app.services.storage_factory import (
@@ -102,6 +102,25 @@ def archive_patient(
         )
         if active_job is not None:
             raise HTTPException(status_code=409, detail="This patient has an encounter being processed. Try archiving again after processing finishes.")
+        active_batch_item = db.scalar(
+            select(PatientBatchItem.id)
+            .join(
+                PatientBatch,
+                (PatientBatch.id == PatientBatchItem.batch_id)
+                & (PatientBatch.tenant_id == PatientBatchItem.tenant_id),
+            )
+            .where(
+                PatientBatchItem.patient_id == patient.id,
+                PatientBatchItem.tenant_id == tenant_id,
+                PatientBatch.status.in_(("created", "queued", "processing")),
+            )
+            .limit(1)
+        )
+        if active_batch_item is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="This patient is included in an active batch. Complete or cancel the batch before archiving the patient.",
+            )
         patient.archived_at = datetime.now(timezone.utc)
         record_event(
             db, action="patient.archive", resource_type="patient", outcome="success",
