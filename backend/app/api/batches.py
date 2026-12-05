@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from starlette.responses import Response
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -253,7 +253,14 @@ def create_patient_batch(
             .where(
                 PatientBatchItem.tenant_id == tenant_id,
                 PatientBatchItem.patient_id == patient.id,
-                PatientBatch.status.in_(("created", "queued", "processing")),
+                or_(
+                    PatientBatchItem.status.in_(("selected", "queued", "processing")),
+                    and_(
+                        PatientBatchItem.status == "failed",
+                        PatientBatchItem.processing_job_id.is_not(None),
+                        PatientBatchItem.attempt_count < PatientBatchItem.max_attempts,
+                    ),
+                ),
             )
             .limit(1)
         )
