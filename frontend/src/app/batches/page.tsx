@@ -9,6 +9,8 @@ import styles from "./batch.module.css";
 
 const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
 const MAX_PATIENTS = 5;
+const MAX_ACTIVE_BATCHES = 3;
+const ACTIVE_BATCH_STATUSES = new Set(["created", "queued", "processing", "partially_failed"]);
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const ALLOWED_TYPES = new Set([
   "application/pdf",
@@ -119,6 +121,7 @@ export default function PatientBatchesPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [patientQuery, setPatientQuery] = useState("");
+  const [activeBatchCount, setActiveBatchCount] = useState<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -134,8 +137,26 @@ export default function PatientBatchesPage() {
     };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    requestJson<PatientBatch[]>(`/v1/batches?limit=100`)
+      .then((rows) => {
+        if (!cancelled) {
+          setActiveBatchCount(rows.filter((entry) => ACTIVE_BATCH_STATUSES.has(entry.status)).length);
+        }
+      })
+      .catch(() => {
+        // The API enforces the limit; this count is only an early UI hint.
+      });
+    return () => { cancelled = true; };
+  }, []);
+
   async function createBatch() {
     if (creating || !selectedIds.length) return;
+    if (activeBatchCount !== null && activeBatchCount >= MAX_ACTIVE_BATCHES) {
+      setError(`This hospital already has ${MAX_ACTIVE_BATCHES} active batches. Complete or delete one before creating another.`);
+      return;
+    }
     setError("");
     setNotice("");
     setCreating(true);
@@ -147,6 +168,7 @@ export default function PatientBatchesPage() {
         }),
       });
       setBatch(created);
+      setActiveBatchCount((current) => current === null ? null : current + 1);
       router.replace(`/batches?batch_id=${encodeURIComponent(created.id)}`);
       setNotice("Batch created. A separate new summary workspace is ready for each patient.");
     } catch (cause) {
@@ -428,6 +450,11 @@ export default function PatientBatchesPage() {
                   <p className={styles.stepLabel}>STEP 1 OF 2 · PATIENTS</p>
                   <h2 id="patient-selection-title">Choose patients for this batch</h2>
                   <p>Select up to five patients. Each patient gets a new, independent discharge-summary workflow.</p>
+                  <p className={styles.directoryCount}>
+                    {activeBatchCount === null
+                      ? `Maximum ${MAX_ACTIVE_BATCHES} active batches per hospital.`
+                      : `${activeBatchCount} of ${MAX_ACTIVE_BATCHES} active batches in use.`}
+                  </p>
                 </div>
                 <div className={styles.selectionCounter} aria-live="polite">
                   <strong>{selectedIds.length}<span> / {MAX_PATIENTS}</span></strong>
@@ -480,7 +507,7 @@ export default function PatientBatchesPage() {
               <button
                 type="button"
                 className={styles.primaryButton}
-                disabled={creating || loading || selectedIds.length === 0}
+                disabled={creating || loading || selectedIds.length === 0 || (activeBatchCount !== null && activeBatchCount >= MAX_ACTIVE_BATCHES)}
                 onClick={() => void createBatch()}
               >
                 {creating ? "Creating batch…" : "Create batch and continue"} <Icon name="arrow-right" size={16} />
