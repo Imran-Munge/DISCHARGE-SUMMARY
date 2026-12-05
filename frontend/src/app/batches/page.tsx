@@ -137,6 +137,7 @@ export default function PatientBatchesPage() {
   const [retryingItemId, setRetryingItemId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [patientQuery, setPatientQuery] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -437,6 +438,12 @@ export default function PatientBatchesPage() {
     router.replace("/batches");
   }
 
+  const visiblePatients = patients.filter((patient) => {
+    const query = patientQuery.trim().toLowerCase();
+    return !query || [patient.name, patient.patient_code, patient.phone, patient.email || ""]
+      .some((value) => value.toLowerCase().includes(query));
+  });
+
   const uploadedCount = Object.entries(uploadsByItem).reduce((total, [itemId, records]) => {
     const persistedIds = new Set(records.map((record) => record.upload_id));
     const pendingLocalUploads = (queuedFiles[itemId] || []).filter((entry) =>
@@ -466,27 +473,41 @@ export default function PatientBatchesPage() {
 
         {!batch ? (
           <>
-            <div className={styles.selectionHeader}>
-              <div><strong>Select patients</strong><span>{selectedIds.length} of {MAX_PATIENTS} selected</span></div>
-              <p>Only active patient records in this hospital workspace are listed.</p>
-            </div>
-            {loading ? <p className={styles.muted}>Loading patient directory…</p> : patients.length === 0 ? (
-              <p className={styles.muted}>No active patient records are available. Add patients from the Patient Directory first.</p>
-            ) : (
-              <div className={styles.patientList}>
-                {patients.map((patient) => {
-                  const checked = selectedIds.includes(patient.id);
-                  return (
-                    <label key={patient.id} className={`${styles.patientRow} ${checked ? styles.patientSelected : ""}`}>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        disabled={!checked && selectedIds.length >= MAX_PATIENTS}
-                        onChange={(event) => {
+            <section className={styles.selectionWorkspace} aria-labelledby="patient-selection-title">
+              <div className={styles.selectionTopline}>
+                <div>
+                  <p className={styles.stepLabel}>STEP 1 OF 2 · PATIENTS</p>
+                  <h2 id="patient-selection-title">Choose patients for this batch</h2>
+                  <p>Select up to five patients. Each patient will retain a separate encounter and document collection.</p>
+                </div>
+                <div className={styles.selectionCounter} aria-live="polite">
+                  <strong>{selectedIds.length}<span> / {MAX_PATIENTS}</span></strong>
+                  <small>patients selected</small>
+                </div>
+              </div>
+              <div className={styles.patientToolbar}>
+                <label className={styles.patientSearch}>
+                  <Icon name="search" size={17} />
+                  <input type="search" value={patientQuery} onChange={(event) => setPatientQuery(event.target.value)} placeholder="Search by patient name, ID, phone or email" aria-label="Search patients" />
+                </label>
+                <span className={styles.directoryCount}>{visiblePatients.length} of {patients.length} patients</span>
+              </div>
+              {loading ? (
+                <div className={styles.directoryMessage}>Loading patient directory…</div>
+              ) : patients.length === 0 ? (
+                <div className={styles.directoryMessage}>No active patient records are available. Add patients from the Patient Directory first.</div>
+              ) : visiblePatients.length === 0 ? (
+                <div className={styles.directoryMessage}>No patients match “{patientQuery}”. Try another search.</div>
+              ) : (
+                <div className={styles.patientList}>
+                  {visiblePatients.map((patient) => {
+                    const checked = selectedIds.includes(patient.id);
+                    const selectionDisabled = !checked && selectedIds.length >= MAX_PATIENTS;
+                    return (
+                      <label key={patient.id} className={`${styles.patientRow} ${checked ? styles.patientSelected : ""} ${selectionDisabled ? styles.patientDisabled : ""}`}>
+                        <input type="checkbox" checked={checked} disabled={selectionDisabled} onChange={(event) => {
                           setError("");
-                          const nextIds = event.target.checked
-                            ? [...selectedIds, patient.id]
-                            : selectedIds.filter((id) => id !== patient.id);
+                          const nextIds = event.target.checked ? [...selectedIds, patient.id] : selectedIds.filter((id) => id !== patient.id);
                           setEncounterLoading(nextIds.length > 0);
                           setSelectedIds(nextIds);
                           setEncounterChoices((current) => {
@@ -495,19 +516,23 @@ export default function PatientBatchesPage() {
                             delete next[patient.id];
                             return next;
                           });
-                        }}
-                      />
-                      <span className={styles.patientIdentity}>
-                        <strong>{patient.name}</strong>
-                        <small>{patient.patient_code} · {patient.phone}</small>
-                      </span>
-                      <span className={styles.patientEmail}>{patient.email || "No email recorded"}</span>
-                    </label>
-                  );
-                })}
+                        }} />
+                        <span className={styles.patientAvatar} aria-hidden="true">{patient.name.trim().charAt(0).toUpperCase()}</span>
+                        <span className={styles.patientIdentity}><strong>{patient.name}</strong><small>{patient.patient_code}</small></span>
+                        <span className={styles.patientContact}><span>{patient.phone || "No phone recorded"}</span><small>{patient.email || "No email recorded"}</small></span>
+                        <span className={checked ? styles.selectedTag : styles.selectTag}>
+                          {checked ? <><Icon name="check" size={13} /> Selected</> : "Select patient"}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+              <div className={styles.selectionFootnote}>
+                <span><Icon name="info" size={14} /> A maximum of five patients can be included in one batch.</span>
+                <span>{selectedIds.length ? `${MAX_PATIENTS - selectedIds.length} selection slots remaining` : "No patients selected yet"}</span>
               </div>
-            )}
-
+            </section>
             {selectedIds.length > 0 && (
               <section className={styles.encounterSection}>
                 <div className={styles.selectionHeader}>
