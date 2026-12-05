@@ -1,0 +1,57 @@
+from datetime import datetime
+from uuid import UUID
+
+from pydantic import BaseModel, Field, model_validator
+
+
+class BatchPatientSelection(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    patient_id: UUID
+    # Required when the patient already has one or more active encounters.
+    # Omitting it is allowed only when the backend can safely create a new encounter.
+    encounter_id: UUID | None = None
+
+
+class PatientBatchCreateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    patients: list[BatchPatientSelection] = Field(min_length=1, max_length=5)
+
+    @model_validator(mode="after")
+    def validate_unique_patients(self):
+        patient_ids = [item.patient_id for item in self.patients]
+        if len(patient_ids) != len(set(patient_ids)):
+            raise ValueError("A patient can only appear once in a batch.")
+        return self
+
+
+class BatchPatientSummary(BaseModel):
+    id: UUID
+    patient_code: str
+    name: str
+
+
+class BatchEncounterSummary(BaseModel):
+    id: UUID
+    encounter_number: str
+    status: str
+
+
+class PatientBatchItemResponse(BaseModel):
+    id: UUID
+    patient: BatchPatientSummary
+    encounter: BatchEncounterSummary
+    encounter_created: bool
+    status: str
+    created_at: datetime
+
+
+class PatientBatchResponse(BaseModel):
+    id: UUID
+    status: str
+    patient_count: int
+    created_by_user_id: UUID
+    created_at: datetime
+    updated_at: datetime
+    items: list[PatientBatchItemResponse] = Field(default_factory=list)
