@@ -437,12 +437,18 @@ export default function PatientBatchesPage() {
     router.replace("/batches");
   }
 
-  const uploadedCount = Object.values(queuedFiles).flat().filter((entry) => entry.status === "uploaded").length;
+  const uploadedCount = Object.entries(uploadsByItem).reduce((total, [itemId, records]) => {
+    const persistedIds = new Set(records.map((record) => record.upload_id));
+    const pendingLocalUploads = (queuedFiles[itemId] || []).filter((entry) =>
+      entry.status === "uploaded" && (!entry.uploadId || !persistedIds.has(entry.uploadId))
+    ).length;
+    return total + records.length + pendingLocalUploads;
+  }, 0);
 
   return (
-    <main className={`${styles.page} patient-directory`}>
+    <main className={styles.page}>
       <WorkspaceHeader active="patients" />
-      <section className={`${styles.content} patient-workspace-content`}>
+      <section className={styles.content}>
         <div className={styles.heading}>
           <div>
             <p className={styles.eyebrow}>HOSPITAL WORKSPACE</p>
