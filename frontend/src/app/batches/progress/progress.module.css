@@ -63,6 +63,9 @@
 .patientCompleted { color: #4e7049; }.patientFailed, .errorCode { color: #a45f49 !important; }.patientDefault { color: #5e6c5c; }
 .patientActions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; justify-content: flex-end; }
 .retryButton { min-height: 32px; font-size: 10px; }
+.deleteButton { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 9px; border: 1px solid #ead4cf; border-radius: 6px; background: #fffaf8; color: #995548; font: inherit; font-size: 10px; font-weight: 650; cursor: pointer; white-space: nowrap; }
+.deleteButton:hover:not(:disabled) { border-color: #d9aaa0; background: #fff0ec; }
+.deleteButton:disabled { opacity: .5; cursor: not-allowed; }
 .batchFooter { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 50px; }
 .batchFooter > span { color: #879087; font-size: 10px; }
 .textLink { display: inline-flex; align-items: center; gap: 5px; color: #4e654a; font-size: 11px; font-weight: 700; text-decoration: none; }
