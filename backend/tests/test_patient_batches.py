@@ -712,14 +712,14 @@ class PatientBatchTests(unittest.TestCase):
     def test_batch_zip_is_tenant_scoped(self):
         with Session(self.engine) as db:
             tenant_a, _user_a, patient_a, identity_a = self.workspace(db, "First")
-            _tenant_b, _user_b, _patient_b, identity_b = self.workspace(db, "Second")
+            tenant_b, _user_b, _patient_b, identity_b = self.workspace(db, "Second")
             db.info["tenant_id"] = tenant_a.id
             result = self.create_batch(
                 db,
                 identity_a,
                 [BatchPatientSelection(patient_id=patient_a.id)],
             )
-            db.info["tenant_id"] = identity_b.session.user_id
+            db.info["tenant_id"] = tenant_b.id
             with self.assertRaises(HTTPException) as not_found:
                 download_finalized_batch_pdfs(result.id, identity_b, db)
             self.assertEqual(not_found.exception.status_code, 404)
