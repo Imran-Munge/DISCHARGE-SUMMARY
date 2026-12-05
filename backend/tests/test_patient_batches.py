@@ -1,4 +1,7 @@
 import unittest
+from io import BytesIO
+from types import SimpleNamespace
+from zipfile import ZipFile
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -708,6 +711,43 @@ class PatientBatchTests(unittest.TestCase):
                 download_finalized_batch_pdfs(result.id, identity, db)
             self.assertEqual(not_finalized.exception.status_code, 409)
             self.assertIn("No finalized PDFs", not_finalized.exception.detail)
+
+    def test_batch_zip_contains_only_patients_with_finalized_completed_pdfs(self):
+        with Session(self.engine) as db:
+            tenant, user, patient_a, identity = self.workspace(db)
+            patient_b = Patient(
+                tenant_id=tenant.id,
+                owner_user_id=user.id,
+                patient_code=f"PT-{uuid4().hex[:10].upper()}",
+                name="Second Patient",
+                phone="+919876543211",
+            )
+            db.add(patient_b)
+            db.commit()
+            result = self.create_batch(
+                db,
+                identity,
+                [
+                    BatchPatientSelection(patient_id=patient_a.id),
+                    BatchPatientSelection(patient_id=patient_b.id),
+                ],
+            )
+            fake_pdf = SimpleNamespace(
+                storage_key=f"generated-pdfs/{tenant.id}/{result.items[0].encounter.id}/versions/{uuid4()}"
+            )
+            with patch(
+                "app.api.batches._finalized_pdf_for_encounter",
+                side_effect=[(object(), fake_pdf), (None, None)],
+            ), patch("app.api.batches.get_pdf_storage") as get_storage:
+                get_storage.return_value.read_pdf.return_value = b"%PDF-1.7 finalized"
+                response = download_finalized_batch_pdfs(result.id, identity, db)
+
+            self.assertEqual(response.media_type, "application/zip")
+            with ZipFile(BytesIO(response.body)) as archive:
+                self.assertEqual(len(archive.namelist()), 1)
+                self.assertTrue(archive.namelist()[0].startswith(patient_a.patient_code))
+                self.assertEqual(archive.read(archive.namelist()[0]), b"%PDF-1.7 finalized")
+            get_storage.return_value.read_pdf.assert_called_once_with(fake_pdf.storage_key, tenant.id)
 
     def test_batch_zip_is_tenant_scoped(self):
         with Session(self.engine) as db:
