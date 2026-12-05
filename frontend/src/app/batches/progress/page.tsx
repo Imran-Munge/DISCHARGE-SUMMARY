@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { Icon } from "../../lib/Icon";
 import { WorkspaceHeader } from "../../lib/WorkspaceHeader";
@@ -98,6 +99,8 @@ export default function BatchProgressPage() {
   const [retryingItem, setRetryingItem] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
   const [deletingBatch, setDeletingBatch] = useState<string | null>(null);
+  const [confirmingBatch, setConfirmingBatch] = useState<PatientBatch | null>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
 
@@ -190,12 +193,23 @@ export default function BatchProgressPage() {
     }
   }
 
+  const closeDeleteDialog = useCallback(() => {
+    setConfirmingBatch(null);
+    window.setTimeout(() => deleteButtonRef.current?.focus(), 0);
+  }, []);
+
+  useEffect(() => {
+    if (!confirmingBatch) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") closeDeleteDialog();
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [closeDeleteDialog, confirmingBatch]);
+
   async function deleteBatch(batch: PatientBatch) {
     if (deletingBatch || downloading || retryingItem) return;
-    const confirmed = window.confirm(
-      "Delete this batch record? Queued jobs will be cancelled. Patient encounters, uploaded documents, summaries, and generated PDFs will be preserved. A batch cannot be deleted while a patient is actively processing."
-    );
-    if (!confirmed) return;
+    setConfirmingBatch(null);
     setDeletingBatch(batch.id);
     setError("");
     try {
@@ -428,7 +442,7 @@ export default function BatchProgressPage() {
                       type="button"
                       className={styles.deleteButton}
                       disabled={deletingBatch !== null || downloading !== null || retryingItem !== null}
-                      onClick={() => void deleteBatch(batch)}
+                      onClick={(event) => { deleteButtonRef.current = event.currentTarget; setConfirmingBatch(batch); }}
                       aria-label={`Delete batch ${batch.id.slice(0, 8)}`}
                     >
                       <Icon name="trash-2" size={14} />
@@ -441,6 +455,36 @@ export default function BatchProgressPage() {
           </div>
         )}
       </section>
+      {confirmingBatch && typeof document !== "undefined" && createPortal(
+        <div className="confirm-backdrop" onClick={closeDeleteDialog}>
+          <section
+            className="confirm-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="confirm-delete-batch-title"
+            aria-describedby="confirm-delete-batch-desc"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="confirm-icon danger"><Icon name="trash-2" size={22} /></div>
+            <button type="button" className="confirm-close" onClick={closeDeleteDialog} disabled={deletingBatch !== null} aria-label="Close confirmation">
+              <Icon name="x" size={18} />
+            </button>
+            <p className="eyebrow">DELETE BATCH</p>
+            <h2 id="confirm-delete-batch-title">Are you sure you want to delete this batch?</h2>
+            <p id="confirm-delete-batch-desc">This will remove batch {confirmingBatch.id.slice(0, 8).toUpperCase()} and its patient-to-batch links. This action cannot be undone.</p>
+            <p className="confirm-warning">
+              <Icon name="info" size={16} /> Queued jobs will be cancelled. Patient records, encounters, uploaded documents, summaries, and generated PDFs will be preserved. A batch cannot be deleted while a patient is actively processing.
+            </p>
+            <div className="confirm-actions">
+              <button type="button" className="secondary-button" onClick={closeDeleteDialog} disabled={deletingBatch !== null}>Cancel</button>
+              <button type="button" className="confirm-danger" onClick={() => void deleteBatch(confirmingBatch)} disabled={deletingBatch !== null}>
+                {deletingBatch === confirmingBatch.id ? "Deleting…" : <><Icon name="trash-2" size={16} /> Delete batch</>}
+              </button>
+            </div>
+          </section>
+        </div>,
+        document.body,
+      )}
     </main>
   );
 }
