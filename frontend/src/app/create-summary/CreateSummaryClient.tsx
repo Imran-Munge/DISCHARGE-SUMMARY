@@ -371,7 +371,7 @@ export function CreateSummaryPageInner() {
         const reviewableDraft = Boolean(
           hasSections && draft && isReviewablePersistedDraft(status, draft, restoredEncounter.id)
         );
-        if (!reviewableDraft) {
+        if (!reviewableDraft && !pipelineActive) {
           throw new Error("This encounter does not have a completed, reviewable persisted summary.");
         }
 
