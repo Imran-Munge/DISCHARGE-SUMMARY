@@ -76,9 +76,11 @@ test("finalizeAndGeneratePdf finalizes via POST /finalize with conditional ackno
   // PDF generation and navigation stay pinned to the server-confirmed version.
   assert.match(block, /runPdfGeneration\(result\.draft_version_id\)/);
   assert.match(page, /pdf\/generate/);
+  assert.match(block, /downloadParams\.set\("batch_id", batchId\)/);
+  assert.match(block, /downloadParams\.set\("batch_item_id", batchItemId\)/);
   assert.match(
     block,
-    /router\.push\(`\/pdf-download\/\$\{encounter\.id\}\?draft_version_id=\$\{encodeURIComponent\(result\.draft_version_id\)\}`\)/,
+    /router\.push\(`\/pdf-download\/\$\{encounter\.id\}\?\$\{downloadParams\.toString\(\)\}`\)/,
   );
 });
 
