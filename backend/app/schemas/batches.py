@@ -45,6 +45,12 @@ class PatientBatchItemResponse(BaseModel):
     encounter: BatchEncounterSummary
     encounter_created: bool
     status: str
+    processing_job_id: UUID | None = None
+    attempt_count: int = 0
+    max_attempts: int = 4
+    next_attempt_at: datetime | None = None
+    last_error_code: str | None = None
+    finished_at: datetime | None = None
     created_at: datetime
 
 
@@ -52,6 +58,10 @@ class PatientBatchResponse(BaseModel):
     id: UUID
     status: str
     patient_count: int
+    queued_count: int = 0
+    processing_count: int = 0
+    completed_count: int = 0
+    failed_count: int = 0
     created_by_user_id: UUID
     created_at: datetime
     updated_at: datetime

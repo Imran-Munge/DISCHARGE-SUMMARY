@@ -124,6 +124,15 @@ class Settings(BaseSettings):
     UPLOAD_SCAN_DATABASE_URL: str = ""
     SUPABASE_PROJECT_ID: str = ""
 
+    # PostgreSQL-backed patient batch queue. The worker is a separate process
+    # (python -m app.services.batch_processing_worker); no Redis broker is used.
+    BATCH_PROCESSING_WORKER_POLL_SECONDS: float = 2.0
+    BATCH_PROCESSING_MAX_CONCURRENCY: int = 1
+    BATCH_PROCESSING_LEASE_SECONDS: int = 600
+    BATCH_PROCESSING_MAX_ATTEMPTS: int = 4
+    BATCH_PROCESSING_RETRY_BASE_SECONDS: int = 15
+    BATCH_PROCESSING_RETRY_MAX_SECONDS: int = 900
+
     # Cloudflare R2 (S3-compatible) storage configuration
     CLOUDFLARE_R2_ACCOUNT_ID: str = ""
     CLOUDFLARE_R2_ACCESS_KEY_ID: str = ""
@@ -250,6 +259,26 @@ class Settings(BaseSettings):
     def _require_malware_scanning_in_production(self: Self) -> Self:
         if self.APP_ENV.lower() == "production" and not self.MALWARE_SCANNING_ENABLED:
             raise ValueError("MALWARE_SCANNING_ENABLED must be true in production")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_batch_processing_settings(self: Self) -> Self:
+        positive = (
+            self.BATCH_PROCESSING_WORKER_POLL_SECONDS,
+            self.BATCH_PROCESSING_MAX_CONCURRENCY,
+            self.BATCH_PROCESSING_LEASE_SECONDS,
+            self.BATCH_PROCESSING_MAX_ATTEMPTS,
+            self.BATCH_PROCESSING_RETRY_BASE_SECONDS,
+            self.BATCH_PROCESSING_RETRY_MAX_SECONDS,
+        )
+        if any(value <= 0 for value in positive):
+            raise ValueError("Batch processing worker settings must be positive")
+        if self.BATCH_PROCESSING_MAX_CONCURRENCY > 5:
+            raise ValueError("Batch processing concurrency cannot exceed the five-patient batch limit")
+        if self.BATCH_PROCESSING_MAX_ATTEMPTS > 10:
+            raise ValueError("Batch processing attempts cannot exceed 10")
+        if self.BATCH_PROCESSING_RETRY_MAX_SECONDS < self.BATCH_PROCESSING_RETRY_BASE_SECONDS:
+            raise ValueError("Batch processing maximum retry delay must be at least the base delay")
         return self
 
     @model_validator(mode="after")

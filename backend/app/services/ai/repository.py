@@ -861,11 +861,22 @@ def complete_processing_job(
     db: Session,
     *,
     job_id: UUID,
-) -> ProcessingJob:
-    """Mark a job as completed."""
-    job = db.get(ProcessingJob, job_id)
+    execution_id: UUID | None = None,
+) -> ProcessingJob | None:
+    """Mark a job as completed, optionally guarded by its execution UUID.
+
+    Batch workers always supply execution_id. A stale worker then cannot
+    complete a newer retry after its queue lease has expired.
+    """
+    statement = select(ProcessingJob).where(ProcessingJob.id == job_id)
+    if execution_id is not None:
+        statement = statement.where(
+            ProcessingJob.status == "running",
+            ProcessingJob.execution_id == execution_id,
+        )
+    job = db.scalar(statement.with_for_update())
     if job is None:
-        raise ValueError(f"ProcessingJob {job_id} not found")
+        return None
     job.status = "completed"
     job.completed_at = datetime.now(timezone.utc)
     db.flush()
@@ -878,14 +889,23 @@ def fail_processing_job(
     job_id: UUID,
     failure_details: str,
     increment_retry: bool = True,
-) -> ProcessingJob:
-    """Mark a job as failed, incrementing retry count.
+    execution_id: UUID | None = None,
+) -> ProcessingJob | None:
+    """Mark a job as failed, optionally guarded by its execution UUID.
 
     Does not automatically retry; the caller decides whether to re-queue.
+    A stale batch worker cannot fail a job that has already been reclaimed by
+    a newer execution.
     """
-    job = db.get(ProcessingJob, job_id)
+    statement = select(ProcessingJob).where(ProcessingJob.id == job_id)
+    if execution_id is not None:
+        statement = statement.where(
+            ProcessingJob.status == "running",
+            ProcessingJob.execution_id == execution_id,
+        )
+    job = db.scalar(statement.with_for_update())
     if job is None:
-        raise ValueError(f"ProcessingJob {job_id} not found")
+        return None
     job.status = "failed"
     job.failure_details = failure_details
     job.completed_at = datetime.now(timezone.utc)

@@ -56,7 +56,7 @@ from app.services.ai.normalization_contracts import (
     PatientDemographics,
     SourceReference,
 )
-from app.services.ai.pipeline import PipelineOrchestrator
+from app.services.ai.pipeline import PipelineOrchestrator, PipelineResult
 from app.services.ai.normalization_service import MockNormalizationService
 from app.services.storage_factory import get_upload_storage
 from app.services.ai.repository import (
@@ -1050,6 +1050,97 @@ class ProcessingJobLifecycleTests(unittest.TestCase):
             self.assertNotEqual(exec_1, exec_2)
             self.assertEqual(claimed_2.id, job.id)  # Same job UUID
 
+
+    def test_stale_execution_cannot_complete_or_fail_a_retried_job(self):
+        with Session(self.engine) as db:
+            tenant, _user, _patient, encounter = self._create_workspace(db)
+            job = create_processing_job(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                job_type="discharge_summary_generation",
+            )
+            first_claim = claim_processing_job(db=db, job_id=job.id)
+            first_execution = first_claim.execution_id
+            fail_processing_job(
+                db=db,
+                job_id=job.id,
+                failure_details="Transient failure",
+                execution_id=first_execution,
+            )
+            retried = retry_processing_job(db=db, job_id=job.id)
+            second_claim = claim_processing_job(db=db, job_id=job.id)
+            db.commit()
+
+            self.assertIsNotNone(retried)
+            self.assertNotEqual(second_claim.execution_id, first_execution)
+            stale_complete = complete_processing_job(
+                db=db,
+                job_id=job.id,
+                execution_id=first_execution,
+            )
+            stale_fail = fail_processing_job(
+                db=db,
+                job_id=job.id,
+                failure_details="Stale worker failure",
+                execution_id=first_execution,
+            )
+            self.assertIsNone(stale_complete)
+            self.assertIsNone(stale_fail)
+            self.assertEqual(db.get(ProcessingJob, job.id).status, "running")
+            self.assertEqual(db.get(ProcessingJob, job.id).execution_id, second_claim.execution_id)
+
+    def test_preclaimed_batch_job_is_reused_without_a_second_claim(self):
+        with Session(self.engine) as db:
+            tenant, _user, _patient, encounter = self._create_workspace(db)
+            execution_id = uuid4()
+            job = ProcessingJob(
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                job_type="discharge_summary_generation",
+                status="running",
+                retry_count=0,
+                max_retries=4,
+                execution_id=execution_id,
+            )
+            db.add(job)
+            db.commit()
+
+            orchestrator = PipelineOrchestrator(
+                transcription_service=MagicMock(),
+                document_extractor=MagicMock(),
+                normalization_service=MagicMock(),
+                generation_service=MagicMock(),
+                validation_service=MagicMock(),
+            )
+            expected = PipelineResult(
+                encounter_id=encounter.id,
+                execution_id=execution_id,
+                status="success",
+            )
+            with patch.object(orchestrator, "process_encounter", return_value=expected) as run_pipeline, \
+                 patch("app.services.ai.pipeline.create_processing_job", side_effect=AssertionError("worker must not create a second job")), \
+                 patch("app.services.ai.pipeline.claim_processing_job", side_effect=AssertionError("worker must not claim the job twice")):
+                result = orchestrator.process_encounter_with_job(
+                    db=db,
+                    tenant_id=tenant.id,
+                    encounter_id=encounter.id,
+                    processing_job_id=job.id,
+                    processing_execution_id=execution_id,
+                )
+                db.commit()
+
+            self.assertEqual(result.status, "success")
+            self.assertEqual(result.execution_id, execution_id)
+            run_pipeline.assert_called_once_with(
+                db=db,
+                tenant_id=tenant.id,
+                encounter_id=encounter.id,
+                execution_id=execution_id,
+            )
+            persisted = db.get(ProcessingJob, job.id)
+            self.assertEqual(persisted.status, "completed")
+            self.assertEqual(persisted.execution_id, execution_id)
 
 if __name__ == "__main__":
     unittest.main()

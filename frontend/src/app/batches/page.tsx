@@ -38,12 +38,22 @@ type BatchItem = {
   patient: { id: string; patient_code: string; name: string };
   encounter: { id: string; tenant_id: string; encounter_number: string; status: string };
   encounter_created: boolean;
-  status: string;
+  status: "selected" | "queued" | "processing" | "completed" | "failed" | "cancelled";
+  processing_job_id?: string | null;
+  attempt_count: number;
+  max_attempts: number;
+  next_attempt_at?: string | null;
+  last_error_code?: string | null;
+  finished_at?: string | null;
 };
 type PatientBatch = {
   id: string;
   status: string;
   patient_count: number;
+  queued_count: number;
+  processing_count: number;
+  completed_count: number;
+  failed_count: number;
   items: BatchItem[];
 };
 type UploadRecord = {
@@ -122,6 +132,8 @@ export default function PatientBatchesPage() {
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
+  const [processing, setProcessing] = useState(false);
+  const [retryingItemId, setRetryingItemId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -224,6 +236,111 @@ export default function PatientBatchesPage() {
       .catch((cause) => { if (!cancelled) setError(cause instanceof Error ? cause.message : "Batch could not be loaded."); });
     return () => { cancelled = true; };
   }, [batch, loadBatchUploads]);
+
+  const pollingBatchId = batch?.id;
+  const pollingBatchStatus = batch?.status;
+  useEffect(() => {
+    if (!pollingBatchId || !["queued", "processing"].includes(pollingBatchStatus || "")) return;
+    let active = true;
+    let inFlight = false;
+    const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const refreshed = await requestJson<PatientBatch>(
+          `/v1/batches/${encodeURIComponent(pollingBatchId)}`
+        );
+        if (active) setBatch(refreshed);
+      } catch {
+        // The persisted worker state is authoritative. A temporary polling
+        // failure must not overwrite the last known batch progress.
+      } finally {
+        inFlight = false;
+      }
+    };
+    const intervalId = window.setInterval(() => { void poll(); }, 3000);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, [pollingBatchId, pollingBatchStatus]);
+
+  async function startBatchProcessing() {
+    if (!batch || processing || batch.status !== "created") return;
+    setError("");
+    setNotice("");
+    const missingPatientDocuments = batch.items.some((item) => {
+      const records = uploadsByItem[item.id] || [];
+      const pendingLocalFiles = (queuedFiles[item.id] || []).some((file) =>
+        file.status === "ready" || file.status === "failed" || file.status === "uploading"
+      );
+      const hasEligibleUpload = records.some((record) => record.processing_eligible);
+      const pendingValidation = records.some((record) =>
+        !record.processing_eligible && record.status !== "rejected"
+      );
+      return !hasEligibleUpload || pendingValidation || pendingLocalFiles;
+    });
+    if (missingPatientDocuments) {
+      setError("Each patient needs at least one document with completed security validation. Resolve pending uploads before starting; rejected files are excluded.");
+      return;
+    }
+    setProcessing(true);
+    try {
+      const queued = await requestJson<PatientBatch>(
+        `/v1/batches/${encodeURIComponent(batch.id)}/process`,
+        { method: "POST" }
+      );
+      setBatch(queued);
+      setNotice("Batch processing was queued. Each patient's progress is tracked independently.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The batch could not be queued.");
+    } finally {
+      setProcessing(false);
+    }
+  }
+
+  async function retryBatchItem(itemId: string) {
+    if (!batch || retryingItemId) return;
+    setError("");
+    setRetryingItemId(itemId);
+    try {
+      const updated = await requestJson<PatientBatch>(
+        `/v1/batches/${encodeURIComponent(batch.id)}/items/${encodeURIComponent(itemId)}/retry`,
+        { method: "POST" }
+      );
+      setBatch(updated);
+      setNotice("The selected patient's job was queued for an individual retry.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The patient could not be re-queued.");
+    } finally {
+      setRetryingItemId(null);
+    }
+  }
+
+  function batchStatusLabel(status: string): string {
+    switch (status) {
+      case "created": return "Ready for processing";
+      case "queued": return "Queued";
+      case "processing": return "Processing";
+      case "completed": return "Completed";
+      case "partially_failed": return "Partially completed";
+      case "failed": return "Failed";
+      case "cancelled": return "Cancelled";
+      default: return status;
+    }
+  }
+
+  function itemStatusLabel(status: string): string {
+    switch (status) {
+      case "selected": return "Selected";
+      case "queued": return "Queued";
+      case "processing": return "Processing";
+      case "completed": return "Completed";
+      case "failed": return "Failed";
+      case "cancelled": return "Cancelled";
+      default: return status;
+    }
+  }
 
   function addFiles(itemId: string, fileList: FileList | null) {
     if (!fileList) return;
@@ -440,6 +557,44 @@ export default function PatientBatchesPage() {
               <div><span>Patients</span><strong>{batch.patient_count} / {MAX_PATIENTS}</strong></div>
               <div><span>Files uploaded in this session</span><strong>{uploadedCount}</strong></div>
             </div>
+            <section className={styles.processingPanel} aria-live="polite">
+              <div className={styles.processingPanelHeader}>
+                <div>
+                  <p className={styles.eyebrow}>BATCH PROCESSING</p>
+                  <strong>{batchStatusLabel(batch.status)}</strong>
+                  <span>{batch.completed_count || 0} completed · {batch.processing_count || 0} processing · {batch.queued_count || 0} queued · {batch.failed_count || 0} failed</span>
+                </div>
+                {batch.status === "created" && (
+                  <button
+                    type="button"
+                    className={styles.primaryButton}
+                    disabled={processing || uploadingItemId !== null || batch.items.some((item) => {
+                      const records = uploadsByItem[item.id] || [];
+                      const pendingFiles = (queuedFiles[item.id] || []).some((file) =>
+                        file.status === "ready" || file.status === "failed" || file.status === "uploading"
+                      );
+                      const hasEligibleUpload = records.some((record) => record.processing_eligible);
+                      const pendingValidation = records.some((record) =>
+                        !record.processing_eligible && record.status !== "rejected"
+                      );
+                      return !hasEligibleUpload || pendingValidation || pendingFiles;
+                    })}
+                    onClick={() => void startBatchProcessing()}
+                  >
+                    {processing ? "Queueing batch…" : "Start batch processing"} <Icon name="arrow-right" size={16} />
+                  </button>
+                )}
+                {["queued", "processing"].includes(batch.status) && (
+                  <span className={styles.processingNotice}>The worker updates this view automatically</span>
+                )}
+              </div>
+              <div className={styles.progressCounts} role="group" aria-label="Batch processing progress">
+                <div><strong>{batch.completed_count || 0}</strong><span>Completed</span></div>
+                <div><strong>{batch.processing_count || 0}</strong><span>Processing</span></div>
+                <div><strong>{batch.queued_count || 0}</strong><span>Queued</span></div>
+                <div><strong>{batch.failed_count || 0}</strong><span>Failed</span></div>
+              </div>
+            </section>
             <div className={styles.patientUploads}>
               {batch.items.map((item) => {
                 const files = queuedFiles[item.id] || [];
@@ -455,6 +610,25 @@ export default function PatientBatchesPage() {
                       </div>
                       <span className={styles.encounterTag}>{item.encounter_created ? "New encounter" : "Existing encounter confirmed"}</span>
                     </div>
+                    <div className={styles.itemProcessingRow}>
+                      <div>
+                        <span className={styles.itemStatus}>{itemStatusLabel(item.status)}</span>
+                        {item.status !== "selected" && (
+                          <small>Attempt {item.attempt_count} of {item.max_attempts}</small>
+                        )}
+                        {item.last_error_code && <small className={styles.itemErrorCode}>Issue: {item.last_error_code.replace(/_/g, " ")}</small>}
+                      </div>
+                      {item.status === "failed" && item.attempt_count < item.max_attempts && (
+                        <button
+                          type="button"
+                          className={styles.secondaryButton}
+                          disabled={retryingItemId !== null}
+                          onClick={() => void retryBatchItem(item.id)}
+                        >
+                          {retryingItemId === item.id ? "Queueing retry…" : "Retry this patient"}
+                        </button>
+                      )}
+                    </div>
                     <label className={styles.filePicker}>
                       <Icon name="upload" size={19} />
                       <span><strong>Add documents</strong><small>PDF, DOCX, XLSX, PNG, JPEG, TIFF, WebP · up to 20 MB each</small></span>
@@ -463,7 +637,7 @@ export default function PatientBatchesPage() {
                         multiple
                         accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg,.tif,.tiff,.webp"
                         onChange={(event) => { addFiles(item.id, event.target.files); event.target.value = ""; }}
-                        disabled={uploadingItemId === item.id}
+                        disabled={uploadingItemId === item.id || batch.status !== "created"}
                       />
                     </label>
                     {files.length > 0 && (
@@ -514,7 +688,7 @@ export default function PatientBatchesPage() {
                         <button
                           type="button"
                           className={styles.secondaryButton}
-                          disabled={uploadingItemId !== null}
+                          disabled={uploadingItemId !== null || batch.status !== "created"}
                           onClick={() => void loadBatchUploads(batch).catch((cause) => setError(cause instanceof Error ? cause.message : "Validation status could not be refreshed."))}
                         >
                           Refresh validation
@@ -522,7 +696,7 @@ export default function PatientBatchesPage() {
                         <button
                           type="button"
                           className={styles.primaryButton}
-                        disabled={uploadingItemId !== null || !files.some((entry) => entry.status === "ready" || entry.status === "failed")}
+                          disabled={uploadingItemId !== null || batch.status !== "created" || !files.some((entry) => entry.status === "ready" || entry.status === "failed")}
                           onClick={() => void uploadPatientFiles(item)}
                         >
                           {uploadingItemId === item.id ? "Uploading…" : "Upload for this patient"}
@@ -533,7 +707,7 @@ export default function PatientBatchesPage() {
                 );
               })}
             </div>
-            <p className={styles.mappingNotice}>Document assignment is enforced by the API: each upload must reference this batch item and its exact encounter. Uploaded documents remain subject to the existing security validation process.</p>
+            <p className={styles.mappingNotice}>Document assignment is enforced by the API: each upload must reference this batch item and its exact encounter. At least one validated document is required per patient; rejected files are excluded from processing.</p>
           </>
         )}
       </section>

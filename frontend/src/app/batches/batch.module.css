@@ -134,6 +134,54 @@
 .batchSummary div { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .batchSummary span { color: #778176; font-size: 12px; }
 .batchSummary strong { overflow-wrap: anywhere; font-size: 14px; }
+.processingPanel {
+  margin: 24px 0 8px;
+  padding: 18px 0;
+  border-top: 1px solid #dfe5dc;
+  border-bottom: 1px solid #dfe5dc;
+}
+.processingPanelHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+.processingPanelHeader > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.processingPanelHeader strong { font-size: 16px; }
+.processingPanelHeader span, .processingNotice {
+  color: #778176;
+  font-size: 12px;
+}
+.processingNotice { text-align: right; }
+.progressCounts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px;
+  margin-top: 18px;
+  padding-top: 15px;
+  border-top: 1px solid #e7ebe5;
+}
+.progressCounts div { display: flex; flex-direction: column; gap: 4px; }
+.progressCounts strong { font-size: 20px; font-variant-numeric: tabular-nums; }
+.progressCounts span { color: #778176; font-size: 11px; }
+.itemProcessingRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0 0 18px;
+  padding: 10px 0;
+  border-top: 1px solid #e7ebe5;
+  border-bottom: 1px solid #e7ebe5;
+}
+.itemProcessingRow > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; }
+.itemStatus { color: #4c6049; font-size: 12px; font-weight: 700; }
+.itemProcessingRow small { color: #788178; font-size: 11px; }
+.itemProcessingRow .itemErrorCode { color: #965b47; }
 .patientUploads { display: grid; gap: 26px; margin-top: 26px; }
 .uploadActions { display: flex; align-items: center; gap: 10px; }
 .patientUpload { padding: 22px 0; border-bottom: 1px solid #dfe5dc; }
@@ -181,6 +229,9 @@
 @media (max-width: 720px) {
   .content { width: min(100% - 28px, 620px); padding-top: 28px; }
   .heading, .selectionHeader, .patientUploadHeader, .footer, .uploadFooter { align-items: flex-start; flex-direction: column; }
+  .processingPanelHeader, .itemProcessingRow { align-items: flex-start; flex-direction: column; }
+  .processingNotice { text-align: left; }
+  .progressCounts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .uploadActions { width: 100%; flex-wrap: wrap; }
   .patientRow { align-items: flex-start; }
   .patientEmail { display: none; }

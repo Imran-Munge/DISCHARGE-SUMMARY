@@ -170,6 +170,22 @@ def get_validation_service() -> ValidationService:
     return ValidationService()
 
 
+def get_deterministic_pipeline_orchestrator() -> PipelineOrchestrator:
+    """Build the local Python-first pipeline used by the batch worker.
+
+    This composition deliberately bypasses real-provider routing. Batch
+    processing must remain deterministic and must not make external AI API
+    calls, including when the worker runs with APP_ENV=production.
+    """
+    return PipelineOrchestrator(
+        transcription_service=TranscriptionService(provider=MockTranscriptionProvider()),
+        document_extractor=DocumentExtractorService(ocr_service=TesseractOcrService()),
+        normalization_service=MockNormalizationService(),
+        generation_service=GenerationService(),
+        validation_service=ValidationService(),
+    )
+
+
 def get_pipeline_orchestrator(
     transcription_service=None,
     document_extractor=None,

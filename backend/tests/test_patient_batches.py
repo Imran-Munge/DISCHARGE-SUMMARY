@@ -13,6 +13,8 @@ from app.api.batches import (
     create_patient_batch,
     get_patient_batch,
     list_patient_batches,
+    retry_patient_batch_item,
+    start_patient_batch_processing,
 )
 from app.api.encounters import create_encounter
 from app.api.patients import archive_patient
@@ -26,6 +28,7 @@ from app.models import (
     Patient,
     PatientBatch,
     PatientBatchItem,
+    ProcessingJob,
     Tenant,
     TenantMembership,
     UploadObject,
@@ -400,6 +403,214 @@ class PatientBatchTests(unittest.TestCase):
                 db.scalar(select(func.count()).select_from(UploadObject)),
                 0,
             )
+
+    def _add_upload(self, db, tenant, user, encounter, *, status="clean", filename="record.pdf"):
+        upload = UploadObject(
+            tenant_id=tenant.id,
+            encounter_id=encounter.id,
+            uploaded_by_user_id=user.id,
+            original_filename=filename,
+            storage_key=f"discharge-uploads/{tenant.id}/{uuid4()}",
+            content_type="application/pdf",
+            expected_bytes=128,
+            checksum_sha256="C" * 43 + "=",
+            status=status,
+        )
+        db.add(upload)
+        db.flush()
+        return upload
+
+    def test_start_batch_processing_queues_one_job_per_patient(self):
+        with Session(self.engine) as db:
+            tenant, user, first_patient, identity = self.workspace(db)
+            second_patient = Patient(
+                tenant_id=tenant.id,
+                owner_user_id=user.id,
+                patient_code=f"PT-{uuid4().hex[:10].upper()}",
+                name="Second Patient",
+                phone="+919876543212",
+            )
+            db.add(second_patient)
+            db.commit()
+            created = self.create_batch(
+                db,
+                identity,
+                [
+                    BatchPatientSelection(patient_id=first_patient.id),
+                    BatchPatientSelection(patient_id=second_patient.id),
+                ],
+            )
+            items_by_patient = {item.patient.id: item for item in created.items}
+            for patient_id in (first_patient.id, second_patient.id):
+                encounter = db.get(Encounter, items_by_patient[patient_id].encounter.id)
+                self._add_upload(db, tenant, user, encounter, filename=f"{patient_id}.pdf")
+            db.commit()
+
+            queued = start_patient_batch_processing(
+                created.id,
+                self.request(),
+                None,
+                identity,
+                db,
+            )
+
+            self.assertEqual(queued.status, "queued")
+            self.assertEqual(queued.patient_count, 2)
+            self.assertEqual(queued.queued_count, 2)
+            self.assertEqual(queued.processing_count, 0)
+            self.assertEqual(queued.completed_count, 0)
+            self.assertEqual(queued.failed_count, 0)
+            for item in queued.items:
+                persisted = db.get(PatientBatchItem, item.id)
+                job = db.get(ProcessingJob, item.processing_job_id)
+                self.assertEqual(persisted.status, "queued")
+                self.assertEqual(job.status, "queued")
+                self.assertEqual(job.tenant_id, tenant.id)
+                self.assertEqual(job.encounter_id, persisted.encounter_id)
+                self.assertEqual(job.job_type, "discharge_summary_generation")
+                self.assertEqual(job.max_retries, 4)
+                self.assertEqual(item.max_attempts, 4)
+
+    def test_start_batch_processing_requires_all_documents_to_be_security_eligible(self):
+        with Session(self.engine) as db:
+            tenant, user, patient, identity = self.workspace(db)
+            created = self.create_batch(
+                db,
+                identity,
+                [BatchPatientSelection(patient_id=patient.id)],
+            )
+            item = created.items[0]
+            encounter = db.get(Encounter, item.encounter.id)
+            self._add_upload(db, tenant, user, encounter, status="clean")
+            self._add_upload(db, tenant, user, encounter, status="quarantined", filename="pending.pdf")
+            db.commit()
+
+            with self.assertRaises(HTTPException) as blocked:
+                start_patient_batch_processing(created.id, self.request(), None, identity, db)
+            self.assertEqual(blocked.exception.status_code, 409)
+            self.assertEqual(db.get(PatientBatch, created.id).status, "created")
+            self.assertEqual(
+                db.scalar(select(func.count()).select_from(ProcessingJob)),
+                0,
+            )
+
+    def test_rejected_upload_does_not_block_clean_replacement(self):
+        with Session(self.engine) as db:
+            tenant, user, patient, identity = self.workspace(db)
+            created = self.create_batch(
+                db,
+                identity,
+                [BatchPatientSelection(patient_id=patient.id)],
+            )
+            item = created.items[0]
+            encounter = db.get(Encounter, item.encounter.id)
+            self._add_upload(db, tenant, user, encounter, status="rejected", filename="rejected.pdf")
+            self._add_upload(db, tenant, user, encounter, status="clean", filename="replacement.pdf")
+            db.commit()
+
+            queued = start_patient_batch_processing(
+                created.id,
+                self.request(),
+                None,
+                identity,
+                db,
+            )
+
+            self.assertEqual(queued.status, "queued")
+            self.assertEqual(queued.queued_count, 1)
+
+    def test_start_batch_processing_requires_at_least_one_document_per_patient(self):
+        with Session(self.engine) as db:
+            _tenant, _user, patient, identity = self.workspace(db)
+            created = self.create_batch(
+                db,
+                identity,
+                [BatchPatientSelection(patient_id=patient.id)],
+            )
+            with self.assertRaises(HTTPException) as blocked:
+                start_patient_batch_processing(created.id, self.request(), None, identity, db)
+            self.assertEqual(blocked.exception.status_code, 409)
+            self.assertEqual(db.get(PatientBatch, created.id).status, "created")
+
+    def test_manual_retry_requeues_only_the_failed_patient(self):
+        with Session(self.engine) as db:
+            tenant, user, first_patient, identity = self.workspace(db)
+            second_patient = Patient(
+                tenant_id=tenant.id,
+                owner_user_id=user.id,
+                patient_code=f"PT-{uuid4().hex[:10].upper()}",
+                name="Second Patient",
+                phone="+919876543213",
+            )
+            db.add(second_patient)
+            db.commit()
+            created = self.create_batch(
+                db,
+                identity,
+                [
+                    BatchPatientSelection(patient_id=first_patient.id),
+                    BatchPatientSelection(patient_id=second_patient.id),
+                ],
+            )
+            first_item, second_item = created.items
+            job = ProcessingJob(
+                tenant_id=tenant.id,
+                encounter_id=first_item.encounter.id,
+                job_type="discharge_summary_generation",
+                status="failed",
+                retry_count=1,
+                max_retries=3,
+                failure_details="Storage unavailable",
+            )
+            db.add(job)
+            db.flush()
+            first_item.processing_job_id = job.id
+            first_item.status = "failed"
+            first_item.attempt_count = 1
+            first_item.max_attempts = 4
+            second_item.status = "completed"
+            db.commit()
+
+            result = retry_patient_batch_item(
+                created.id,
+                first_item.id,
+                self.request(),
+                None,
+                identity,
+                db,
+            )
+
+            self.assertEqual(result.status, "queued")
+            self.assertEqual(result.queued_count, 1)
+            self.assertEqual(result.completed_count, 1)
+            self.assertEqual(result.failed_count, 0)
+            self.assertEqual(db.get(PatientBatchItem, first_item.id).status, "queued")
+            self.assertEqual(db.get(PatientBatchItem, second_item.id).status, "completed")
+            self.assertEqual(db.get(ProcessingJob, job.id).status, "queued")
+
+    def test_batch_processing_and_retry_endpoints_are_tenant_scoped(self):
+        with Session(self.engine) as db:
+            tenant_a, _user_a, patient_a, identity_a = self.workspace(db, "First")
+            tenant_b, _user_b, _patient_b, identity_b = self.workspace(db, "Second")
+            created = self.create_batch(
+                db,
+                identity_a,
+                [BatchPatientSelection(patient_id=patient_a.id)],
+            )
+            db.info["tenant_id"] = tenant_b.id
+            with self.assertRaises(HTTPException) as process_denied:
+                start_patient_batch_processing(created.id, self.request(), None, identity_b, db)
+            self.assertEqual(process_denied.exception.status_code, 404)
+            with self.assertRaises(HTTPException) as retry_denied:
+                retry_patient_batch_item(
+                    created.id,
+                    created.items[0].id,
+                    self.request(),
+                    None,
+                    identity_b,
+                    db,
+                )
+            self.assertEqual(retry_denied.exception.status_code, 404)
 
     def test_list_and_detail_are_tenant_scoped(self):
         with Session(self.engine) as db:

@@ -2,7 +2,7 @@ import ast
 from pathlib import Path
 import unittest
 
-from app.models import GeneratedPDF, UploadObject, UploadScanJob
+from app.models import GeneratedPDF, PatientBatchItem, UploadObject, UploadScanJob
 
 
 VERSIONS = Path(__file__).parents[1] / "alembic" / "versions"
@@ -164,6 +164,45 @@ class MigrationChainContractTests(unittest.TestCase):
         ]
         self.assertEqual(len(check_calls), 1)
         self.assertIn("UPDATE upload_objects SET status = 'quarantined' WHERE status = 'ready'", migration)
+
+    def test_batch_processing_queue_migration_matches_batch_item_model(self):
+        migration = (VERSIONS / "o0p1q2r3s4t5_add_batch_processing_queue.py").read_text()
+        tree = ast.parse(migration)
+        assignments = {
+            target.id: ast.literal_eval(node.value)
+            for node in tree.body if isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            for target in [node.target]
+        }
+        self.assertEqual(assignments["revision"], "o0p1q2r3s4t5")
+        self.assertEqual(assignments["down_revision"], "n8o9p0q1r2s3")
+
+        for column in (
+            "processing_job_id",
+            "attempt_count",
+            "max_attempts",
+            "next_attempt_at",
+            "locked_at",
+            "lease_token",
+            "last_error_code",
+            "finished_at",
+        ):
+            self.assertIn(column, PatientBatchItem.__table__.columns)
+
+        processing_job_fk = next(
+            constraint for constraint in PatientBatchItem.__table__.foreign_key_constraints
+            if constraint.name == "fk_patient_batch_items_processing_job"
+        )
+        self.assertEqual(processing_job_fk.ondelete, "SET NULL")
+        self.assertIn(
+            "ix_patient_batch_items_queue",
+            {index.name for index in PatientBatchItem.__table__.indexes},
+        )
+        self.assertIn("uq_patient_batch_items_processing_job", {
+            constraint.name for constraint in PatientBatchItem.__table__.constraints
+        })
+        self.assertIn("ix_patient_batch_items_queue", migration)
+        self.assertIn('ondelete="SET NULL"', migration)
 
     def test_policy_exempt_upload_status_migration_matches_current_orm_constraint(self):
         migration = (VERSIONS / "n8o9p0q1r2s3_add_policy_exempt_upload_status.py").read_text()

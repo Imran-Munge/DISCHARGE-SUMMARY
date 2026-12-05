@@ -37,7 +37,7 @@ from app.services.ai.repository import (
     fail_processing_job,
 )
 from app.services.audit import record_event
-from app.models import DischargeSummary
+from app.models import DischargeSummary, ProcessingJob
 from app.services.storage_factory import get_upload_storage, read_upload
 from app.services.r2_storage import R2Storage
 from app.services.storage import InvalidUpload, StorageUnavailable
@@ -947,11 +947,15 @@ class PipelineOrchestrator:
         db: Session,
         tenant_id: UUID,
         encounter_id: UUID,
+        processing_job_id: UUID | None = None,
+        processing_execution_id: UUID | None = None,
     ) -> PipelineResult:
         """Run the full AI processing pipeline with job lifecycle management.
 
-        Creates or claims a processing job, runs the pipeline, and updates
-        the job status based on the result.
+        Creates/claims a processing job for synchronous callers, or accepts
+        an exact pre-claimed job from the durable batch worker. In both cases
+        it runs the same extraction/normalization/generation/validation stages
+        and persists the final processing-job state.
 
         Job lifecycle:
         - Creates a new 'queued' job, or returns an existing active job
@@ -982,26 +986,51 @@ class PipelineOrchestrator:
             result.stage_statuses["build_context"] = "skipped"
             return result
 
-        # Create or find an existing active job
-        job = create_processing_job(
-            db=db,
-            tenant_id=tenant_id,
-            encounter_id=encounter_id,
-            job_type="discharge_summary_generation",
-        )
-
-        # Claim the job atomically
-        claimed_job = claim_processing_job(db=db, job_id=job.id)
-        if claimed_job is None:
-            # Another worker claimed it; return a result indicating the job
-            # is already being processed by another worker
-            result = PipelineResult(encounter_id=encounter_id)
-            result.status = "error"
-            result.errors.append(
-                f"Encounter {encounter_id} is already being processed by another job {job.id}"
+        if processing_job_id is None:
+            # Synchronous single-encounter callers keep the original lifecycle:
+            # create/find the job and claim it within this request.
+            job = create_processing_job(
+                db=db,
+                tenant_id=tenant_id,
+                encounter_id=encounter_id,
+                job_type="discharge_summary_generation",
             )
-            result.stage_statuses["build_context"] = "skipped"
-            return result
+            claimed_job = claim_processing_job(db=db, job_id=job.id)
+            if claimed_job is None:
+                result = PipelineResult(encounter_id=encounter_id)
+                result.status = "error"
+                result.errors.append(
+                    f"Encounter {encounter_id} is already being processed by another job {job.id}"
+                )
+                result.stage_statuses["build_context"] = "skipped"
+                return result
+        else:
+            # The durable batch worker claims and commits the queue row before
+            # starting extraction. Accept only that exact running job and never
+            # create or claim a second job for the same encounter.
+            if processing_execution_id is None:
+                result = PipelineResult(encounter_id=encounter_id)
+                result.status = "error"
+                result.errors.append("A pre-claimed processing job requires its execution identifier.")
+                result.stage_statuses["build_context"] = "skipped"
+                return result
+            claimed_job = db.scalar(
+                select(ProcessingJob)
+                .where(
+                    ProcessingJob.id == processing_job_id,
+                    ProcessingJob.tenant_id == tenant_id,
+                    ProcessingJob.encounter_id == encounter_id,
+                    ProcessingJob.job_type == "discharge_summary_generation",
+                    ProcessingJob.status == "running",
+                    ProcessingJob.execution_id == processing_execution_id,
+                )
+            )
+            if claimed_job is None:
+                result = PipelineResult(encounter_id=encounter_id)
+                result.status = "error"
+                result.errors.append("The claimed batch processing job is no longer available.")
+                result.stage_statuses["build_context"] = "skipped"
+                return result
 
         try:
             result = self.process_encounter(
@@ -1017,12 +1046,15 @@ class PipelineOrchestrator:
                 # Classify failure: permanent clinical validation failures
                 # are not retried; recoverable infrastructure failures are.
                 is_permanent = _is_permanent_failure(result)
-                fail_processing_job(
+                failed_job = fail_processing_job(
                     db=db,
                     job_id=claimed_job.id,
                     failure_details="; ".join(result.errors) if result.errors else "Pipeline error",
                     increment_retry=not is_permanent,
+                    execution_id=claimed_job.execution_id,
                 )
+                if failed_job is None:
+                    raise RuntimeError("Processing job execution lease was lost before failure could be recorded.")
                 record_event(
                     db,
                     action="encounter.ai_summary.job.failed",
@@ -1036,7 +1068,13 @@ class PipelineOrchestrator:
                     new_status="failed",
                 )
             else:
-                complete_processing_job(db=db, job_id=claimed_job.id)
+                completed_job = complete_processing_job(
+                    db=db,
+                    job_id=claimed_job.id,
+                    execution_id=claimed_job.execution_id,
+                )
+                if completed_job is None:
+                    raise RuntimeError("Processing job execution lease was lost before completion could be recorded.")
                 record_event(
                     db,
                     action="encounter.ai_summary.job.completed",
@@ -1058,6 +1096,7 @@ class PipelineOrchestrator:
                 job_id=claimed_job.id,
                 failure_details=str(exc),
                 increment_retry=True,
+                execution_id=claimed_job.execution_id,
             )
             raise
 

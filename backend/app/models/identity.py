@@ -981,8 +981,13 @@ class PatientBatchItem(UUIDPrimaryKey, Timestamped, Base):
             "status IN ('selected', 'queued', 'processing', 'completed', 'failed', 'cancelled')",
             name="ck_patient_batch_items_status",
         ),
+        CheckConstraint("attempt_count >= 0", name="ck_patient_batch_items_attempt_count"),
+        CheckConstraint("max_attempts > 0", name="ck_patient_batch_items_max_attempts"),
         UniqueConstraint(
             "batch_id", "patient_id", name="uq_patient_batch_items_batch_patient"
+        ),
+        UniqueConstraint(
+            "processing_job_id", name="uq_patient_batch_items_processing_job"
         ),
         UniqueConstraint(
             "batch_id", "encounter_id", name="uq_patient_batch_items_batch_encounter"
@@ -1005,8 +1010,20 @@ class PatientBatchItem(UUIDPrimaryKey, Timestamped, Base):
             name="fk_patient_batch_items_encounter_tenant_patient",
             ondelete="CASCADE",
         ),
+        ForeignKeyConstraint(
+            ["processing_job_id"],
+            ["processing_jobs.id"],
+            name="fk_patient_batch_items_processing_job",
+            ondelete="SET NULL",
+        ),
         Index("ix_patient_batch_items_batch_created", "batch_id", "created_at"),
         Index("ix_patient_batch_items_tenant_encounter", "tenant_id", "encounter_id"),
+        Index(
+            "ix_patient_batch_items_queue",
+            "status",
+            "next_attempt_at",
+            "created_at",
+        ),
     )
 
     tenant_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
@@ -1019,5 +1036,19 @@ class PatientBatchItem(UUIDPrimaryKey, Timestamped, Base):
     status: Mapped[str] = mapped_column(
         String(24), nullable=False, default="selected", server_default="selected"
     )
+    processing_job_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    attempt_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    max_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=4, server_default="4"
+    )
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_token: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    last_error_code: Mapped[str | None] = mapped_column(String(64))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     batch: Mapped[PatientBatch] = relationship(back_populates="items")
