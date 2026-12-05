@@ -106,7 +106,7 @@ export default function BatchProgressPage() {
   }, []);
 
   useEffect(() => {
-    void loadBatches();
+    void loadBatches(true);
     const redirectToLogin = () => { window.location.href = "/login"; };
     window.addEventListener("summary-auth-required", redirectToLogin);
     return () => window.removeEventListener("summary-auth-required", redirectToLogin);
