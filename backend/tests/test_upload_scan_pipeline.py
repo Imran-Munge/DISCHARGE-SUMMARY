@@ -343,11 +343,21 @@ class UploadScanPipelineTests(unittest.TestCase):
                     # Status is always policy_exempt regardless of scanner side effect
                     self.assertEqual(upload.status, "policy_exempt")
                     self.assertIsNone(job)
-                    # Storage key retains /quarantine/ prefix from upload completion;
-                    # policy exemption changes status but not the storage location
-                    self.assertEqual(upload.storage_key, f"discharge-uploads/{self.tenant_id}/quarantine/{upload_id}")
-                    # Note: copy_object is not called since no scan/scanning was performed
-                    # storage.client.copy_object.assert_called_once()  # Skipped - no scan occurred
+                    # Policy-exempt uploads are finalized immediately so the
+                    # extraction pipeline can read the final tenant-scoped key.
+                    quarantine_key = f"discharge-uploads/{self.tenant_id}/quarantine/{upload_id}"
+                    final_key = f"discharge-uploads/{self.tenant_id}/{upload_id}"
+                    self.assertEqual(upload.storage_key, final_key)
+                    storage.client.copy_object.assert_any_call(
+                        Bucket=storage.bucket,
+                        CopySource={"Bucket": storage.bucket, "Key": quarantine_key},
+                        Key=final_key,
+                        MetadataDirective="COPY",
+                    )
+                    storage.client.delete_object.assert_any_call(
+                        Bucket=storage.bucket,
+                        Key=quarantine_key,
+                    )
 
             return upload_id
 
