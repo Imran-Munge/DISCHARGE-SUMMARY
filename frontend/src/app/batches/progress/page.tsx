@@ -18,6 +18,8 @@ type BatchItem = {
   attempt_count: number;
   max_attempts: number;
   last_error_code?: string | null;
+  finalized_pdf_available: boolean;
+  finalized_draft_version_id?: string | null;
 };
 
 type PatientBatch = BatchProgressRecord & {
@@ -87,6 +89,7 @@ export default function BatchProgressPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [retryingItem, setRetryingItem] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
 
@@ -176,6 +179,55 @@ export default function BatchProgressPage() {
       setError(cause instanceof Error ? cause.message : "The patient could not be queued for retry.");
     } finally {
       setRetryingItem(null);
+    }
+  }
+
+  async function downloadPatientPdf(item: BatchItem) {
+    if (!item.finalized_pdf_available || !item.finalized_draft_version_id || downloading) return;
+    setDownloading(item.id);
+    setError("");
+    try {
+      const result = await requestJson<{ download_url: string }>(
+        `/v1/encounters/${encodeURIComponent(item.encounter.id)}/pdf/download?draft_version_id=${encodeURIComponent(item.finalized_draft_version_id)}`
+      );
+      window.location.assign(result.download_url);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The finalized PDF could not be downloaded.");
+    } finally {
+      setDownloading(null);
+    }
+  }
+
+  async function downloadBatchZip(batchId: string) {
+    if (downloading) return;
+    setDownloading(batchId);
+    setError("");
+    try {
+      const response = await fetch(
+        `${API}/v1/batches/${encodeURIComponent(batchId)}/pdfs.zip`,
+        { credentials: "include", cache: "no-store" }
+      );
+      if (response.status === 401) {
+        window.dispatchEvent(new Event("summary-auth-required"));
+        throw new Error("Your session has expired. Sign in again to continue.");
+      }
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        throw new Error(typeof data?.detail === "string" ? data.detail : "The ZIP could not be prepared.");
+      }
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = `batch-${batchId.slice(0, 8)}-finalized-pdfs.zip`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(objectUrl);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "The ZIP could not be downloaded.");
+    } finally {
+      setDownloading(null);
     }
   }
 
@@ -303,6 +355,16 @@ export default function BatchProgressPage() {
                           {item.status !== "selected" && <small>Attempt {item.attempt_count} of {item.max_attempts}</small>}
                           {item.last_error_code && <small className={styles.errorCode}>{item.last_error_code.replace(/_/g, " ")}</small>}
                         </div>
+                        {item.finalized_pdf_available && (
+                          <button
+                            type="button"
+                            className={styles.retryButton}
+                            disabled={downloading !== null}
+                            onClick={() => void downloadPatientPdf(item)}
+                          >
+                            {downloading === item.id ? "Preparing…" : "Download PDF"}
+                          </button>
+                        )}
                         {item.status === "failed" && item.attempt_count < item.max_attempts && (
                           <button
                             type="button"
@@ -319,6 +381,16 @@ export default function BatchProgressPage() {
 
                   <footer className={styles.batchFooter}>
                     <span>Last activity {formatDate(batch.updated_at)}</span>
+                    {batch.items.some((item) => item.finalized_pdf_available) && (
+                      <button
+                        type="button"
+                        className={styles.secondaryButton}
+                        disabled={downloading !== null}
+                        onClick={() => void downloadBatchZip(batch.id)}
+                      >
+                        {downloading === batch.id ? "Preparing ZIP…" : `Download finalized PDFs (${batch.items.filter((item) => item.finalized_pdf_available).length})`}
+                      </button>
+                    )}
                     <Link href={`/batches?batch_id=${encodeURIComponent(batch.id)}`} className={styles.textLink}>
                       Open batch details <Icon name="arrow-up-right" size={15} />
                     </Link>
