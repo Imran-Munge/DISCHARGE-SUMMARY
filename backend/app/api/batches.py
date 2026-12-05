@@ -63,65 +63,68 @@ def _new_encounter_number(db: Session, tenant_id: UUID) -> str:
             return candidate
 
 
-def _finalized_pdf_for_encounter(db: Session, encounter_id: UUID, tenant_id: UUID):
-    """Return the current finalized version and completed PDF, if both are verified."""
-    summary = db.scalar(
-        select(DischargeSummary).where(
-            DischargeSummary.tenant_id == tenant_id,
-            DischargeSummary.encounter_id == encounter_id,
-            DischargeSummary.status == "finalized",
+def _finalized_pdf_map(
+    db: Session,
+    encounter_ids: list[UUID],
+    tenant_id: UUID,
+) -> dict[UUID, tuple[DraftVersion, GeneratedPDF]]:
+    """Return eligible current finalized PDFs for a set of tenant encounters."""
+    if not encounter_ids:
+        return {}
+    rows = db.execute(
+        select(DraftVersion, GeneratedPDF)
+        .join(
+            DischargeSummary,
+            (DischargeSummary.tenant_id == DraftVersion.tenant_id)
+            & (DischargeSummary.encounter_id == DraftVersion.encounter_id)
+            & (DischargeSummary.status == "finalized"),
         )
-    )
-    if summary is None:
-        return None, None
-
-    version = db.scalar(
-        select(DraftVersion).where(
+        .join(
+            GeneratedPDF,
+            (GeneratedPDF.tenant_id == DraftVersion.tenant_id)
+            & (GeneratedPDF.encounter_id == DraftVersion.encounter_id)
+            & (GeneratedPDF.draft_version_id == DraftVersion.id)
+            & (GeneratedPDF.status == "completed"),
+        )
+        .join(
+            AuditEvent,
+            (AuditEvent.tenant_id == DraftVersion.tenant_id)
+            & (AuditEvent.resource_id == DraftVersion.encounter_id)
+            & (AuditEvent.action == "encounter.summary.finalized")
+            & (AuditEvent.outcome == "success"),
+        )
+        .where(
             DraftVersion.tenant_id == tenant_id,
-            DraftVersion.encounter_id == encounter_id,
+            DraftVersion.encounter_id.in_(encounter_ids),
             DraftVersion.status == "finalized",
             DraftVersion.finalized_by_user_id.is_not(None),
             DraftVersion.finalized_at.is_not(None),
-        ).order_by(DraftVersion.version_number.desc()).limit(1)
-    )
-    if version is None:
-        return None, None
-
-    content = version.content if isinstance(version.content, dict) else {}
-    sections = content.get("sections")
-    if (
-        content.get("status") != "draft"
-        or content.get("requires_clinician_review") is not True
-        or not isinstance(sections, dict)
-        or not any(
-            isinstance(section, dict) and str(section.get("text", "")).strip()
-            for section in sections.values()
         )
-    ):
-        return None, None
+        .order_by(
+            DraftVersion.encounter_id,
+            DraftVersion.version_number.desc(),
+            GeneratedPDF.created_at.desc(),
+        )
+    ).all()
 
-    finalization = db.scalar(
-        select(AuditEvent.id).where(
-            AuditEvent.tenant_id == tenant_id,
-            AuditEvent.resource_id == encounter_id,
-            AuditEvent.action == "encounter.summary.finalized",
-            AuditEvent.outcome == "success",
-        ).limit(1)
-    )
-    if finalization is None:
-        return None, None
-
-    pdf = db.scalar(
-        select(GeneratedPDF).where(
-            GeneratedPDF.tenant_id == tenant_id,
-            GeneratedPDF.encounter_id == encounter_id,
-            GeneratedPDF.draft_version_id == version.id,
-            GeneratedPDF.status == "completed",
-        ).order_by(GeneratedPDF.created_at.desc()).limit(1)
-    )
-    if pdf is None:
-        return None, None
-    return version, pdf
+    eligible: dict[UUID, tuple[DraftVersion, GeneratedPDF]] = {}
+    for version, pdf in rows:
+        if version.encounter_id in eligible:
+            continue
+        content = version.content if isinstance(version.content, dict) else {}
+        sections = content.get("sections")
+        if (
+            content.get("status") != "draft"
+            or content.get("requires_clinician_review") is not True
+            or not isinstance(sections, dict)
+            or not any(
+                isinstance(section, dict) and str(section.get("text", "")).strip()
+                for section in sections.values()
+            )
+        ):
+            continue
+        eligible[version.encounter_id] = (version, pdf)
+    return eligible
 
 
 def _batch_response(
@@ -149,11 +152,13 @@ def _batch_response(
         .order_by(PatientBatchItem.created_at, PatientBatchItem.id)
     ).all()
 
+    finalized_pdfs = _finalized_pdf_map(
+        db, [encounter.id for _item, _patient, encounter in rows], tenant_id
+    )
     items = []
     for item, patient, encounter in rows:
-        finalized_version, _finalized_pdf = _finalized_pdf_for_encounter(
-            db, encounter.id, tenant_id
-        )
+        finalized_entry = finalized_pdfs.get(encounter.id)
+        finalized_version = finalized_entry[0] if finalized_entry else None
         items.append(PatientBatchItemResponse(
             id=item.id,
             patient=BatchPatientSummary(
@@ -715,15 +720,19 @@ def download_finalized_batch_pdfs(
         .order_by(PatientBatchItem.created_at, PatientBatchItem.id)
     ).all()
 
+    finalized_pdfs = _finalized_pdf_map(
+        db, [encounter.id for _item, _patient, encounter in rows], tenant_id
+    )
     archive = BytesIO()
     included = 0
     try:
         storage = None
         with ZipFile(archive, "w", compression=ZIP_DEFLATED) as zipped:
             for _item, patient, encounter in rows:
-                _version, pdf = _finalized_pdf_for_encounter(db, encounter.id, tenant_id)
-                if pdf is None:
+                finalized_entry = finalized_pdfs.get(encounter.id)
+                if finalized_entry is None:
                     continue
+                _version, pdf = finalized_entry
                 if storage is None:
                     storage = get_pdf_storage()
                 pdf_bytes = storage.read_pdf(pdf.storage_key, tenant_id)
