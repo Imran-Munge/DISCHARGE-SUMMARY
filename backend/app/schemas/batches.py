@@ -51,6 +51,8 @@ class PatientBatchItemResponse(BaseModel):
     next_attempt_at: datetime | None = None
     last_error_code: str | None = None
     finished_at: datetime | None = None
+    finalized_pdf_available: bool = False
+    finalized_draft_version_id: UUID | None = None
     created_at: datetime
 
 
