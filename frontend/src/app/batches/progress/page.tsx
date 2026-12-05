@@ -279,7 +279,7 @@ export default function BatchProgressPage() {
           <div>
             <p className={styles.eyebrow}>HOSPITAL WORKSPACE</p>
             <h1>Batch progress</h1>
-            <p className={styles.lead}>Monitor each patient independently, retry failures, and download finalized PDFs individually or as a ZIP. Only doctor-finalized summaries are included.</p>
+            <p className={styles.lead}>Monitor each patient independently, retry failures, and download approved or finalized PDFs individually or as a ZIP.</p>
           </div>
           <div className={styles.headingActions}>
             <button type="button" className={styles.secondaryButton} onClick={() => void loadBatches()} disabled={refreshing}>
@@ -432,7 +432,7 @@ export default function BatchProgressPage() {
                         disabled={downloading !== null}
                         onClick={() => void downloadBatchZip(batch.id)}
                       >
-                        {downloading === batch.id ? "Preparing ZIP…" : `Download finalized PDFs (${batch.items.filter((item) => item.finalized_pdf_available).length})`}
+                        {downloading === batch.id ? "Preparing ZIP…" : `Download approved PDFs (${batch.items.filter((item) => item.finalized_pdf_available).length})`}
                       </button>
                     )}
                     <Link href={`/batches?batch_id=${encodeURIComponent(batch.id)}`} className={styles.textLink}>
