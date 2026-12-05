@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { Icon } from "../lib/Icon";
 import { WorkspaceHeader } from "../lib/WorkspaceHeader";
 import styles from "./batch.module.css";
@@ -448,7 +449,10 @@ export default function PatientBatchesPage() {
             <h1>Multi-patient batch</h1>
             <p className={styles.lead}>Select up to five existing patients, confirm each encounter, then upload documents into the matching patient record.</p>
           </div>
-          {batch && <button type="button" className={styles.secondaryButton} onClick={startAnotherBatch}>Create another batch</button>}
+          <div className={styles.headingActions}>
+            <Link href="/batches/progress" className={styles.secondaryButton}>Batch progress <Icon name="activity" size={15} /></Link>
+            {batch && <button type="button" className={styles.secondaryButton} onClick={startAnotherBatch}>Create another batch</button>}
+          </div>
         </div>
 
         {error && <p className={styles.error} role="alert">{error}</p>}
