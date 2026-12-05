@@ -556,6 +556,19 @@ class R2Storage:
         except (BotoCoreError, ClientError) as exc:
             raise StorageUnavailable("Could not prepare PDF download") from exc
 
+    def read_pdf(self, object_key: str, tenant_id: UUID) -> bytes:
+        """Read a private generated PDF after validating tenant ownership."""
+        _verify_tenant_in_key(tenant_id, object_key, PDF_PREFIX)
+        try:
+            response = self.client.get_object(Bucket=self.bucket, Key=object_key)
+            body = response["Body"]
+            try:
+                return body.read()
+            finally:
+                body.close()
+        except (BotoCoreError, ClientError, KeyError, OSError) as exc:
+            raise StorageUnavailable("Could not read generated PDF") from exc
+
     def delete_pdf(self, object_key: str, tenant_id: UUID) -> None:
         """Delete a private generated PDF after validating tenant ownership."""
         _verify_tenant_in_key(tenant_id, object_key, PDF_PREFIX)
