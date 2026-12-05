@@ -284,21 +284,21 @@ class PatientBatchTests(unittest.TestCase):
                 db,
             )
             encounter = db.get(Encounter, encounter_response.id)
-            encounter.summary.status = "finalized"
-            db.commit()
-
-            with self.assertRaises(HTTPException) as finalized_error:
-                self.create_batch(
-                    db,
-                    identity,
-                    [
-                        BatchPatientSelection(
-                            patient_id=patient.id,
-                            encounter_id=encounter.id,
-                        )
-                    ],
-                )
-            self.assertEqual(finalized_error.exception.status_code, 409)
+            for blocked_status in ("in_review", "approved", "finalized"):
+                encounter.summary.status = blocked_status
+                db.commit()
+                with self.assertRaises(HTTPException) as blocked_error:
+                    self.create_batch(
+                        db,
+                        identity,
+                        [
+                            BatchPatientSelection(
+                                patient_id=patient.id,
+                                encounter_id=encounter.id,
+                            )
+                        ],
+                    )
+                self.assertEqual(blocked_error.exception.status_code, 409)
 
     def test_list_and_detail_are_tenant_scoped(self):
         with Session(self.engine) as db:
