@@ -718,12 +718,14 @@ def download_finalized_batch_pdfs(
     archive = BytesIO()
     included = 0
     try:
-        storage = get_pdf_storage()
+        storage = None
         with ZipFile(archive, "w", compression=ZIP_DEFLATED) as zipped:
             for _item, patient, encounter in rows:
                 _version, pdf = _finalized_pdf_for_encounter(db, encounter.id, tenant_id)
                 if pdf is None:
                     continue
+                if storage is None:
+                    storage = get_pdf_storage()
                 pdf_bytes = storage.read_pdf(pdf.storage_key, tenant_id)
                 safe_patient_code = patient.patient_code.replace("/", "_").replace("\\", "_")
                 safe_encounter_number = encounter.encounter_number.replace("/", "_").replace("\\", "_")
