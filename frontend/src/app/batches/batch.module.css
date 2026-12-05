@@ -63,6 +63,11 @@
 .progressCounts div { display: flex; flex-direction: column; gap: 4px; }
 .progressCounts strong { color: #294b3b; font-size: 19px; font-variant-numeric: tabular-nums; }
 .progressCounts span { color: #778176; font-size: 11px; }
+.overallProgress { margin-top: 15px; }
+.overallProgress > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; color: #778176; font-size: 10px; }
+.overallProgress strong { color: #4e5f4b; font-size: 11px; font-variant-numeric: tabular-nums; }
+.overallProgressTrack { display: block; height: 5px; overflow: hidden; border-radius: 6px; background: #e9eee7; }
+.overallProgressTrack > span { display: block; height: 100%; border-radius: inherit; background: #668260; transition: width .25s ease; }
 .patientUploads { display: grid; gap: 16px; margin-top: 17px; }
 .patientUpload { min-width: 0; padding: 19px; border: 1px solid #e2e8df; border-radius: 9px; background: #fffefa; }
 .patientUploadHeader { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
@@ -159,6 +164,44 @@
 .directoryMessage { padding: 36px 18px; border: 1px dashed #dce4d9; border-radius: 9px; background: #fafcf9; color: #778176; font-size: 12px; text-align: center; }
 .selectionFootnote { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 14px; color: #879087; font-size: 10px; }
 .selectionFootnote span:first-child { display: inline-flex; align-items: center; gap: 6px; }
+.batchProgressLabel { color: #4e5f4b !important; font-weight: 650; }
+.processingActions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 9px; }
+.patientProgress { margin: -3px 0 14px; }
+.patientProgressMeta { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; color: #778176; font-size: 10px; }
+.patientProgressMeta strong { color: #4e5f4b; font-variant-numeric: tabular-nums; }
+.patientProgressTrack { display: block; height: 5px; overflow: hidden; border-radius: 6px; background: #e9eee7; }
+.patientProgressTrack > span { display: block; height: 100%; border-radius: inherit; background: #668260; transition: width .25s ease; }
+.workflowSection { margin-top: 17px; padding: 16px 0; border-top: 1px solid #e4e9e2; border-bottom: 1px solid #e4e9e2; }
+.workflowHeading, .draftSectionHeader, .sectionActions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.workflowHeading { margin-bottom: 12px; }
+.workflowHeading .eyebrow { margin-bottom: 5px; }
+.page .workflowHeading h3 { margin: 0; color: #354334; font-size: 15px; font-weight: 650; }
+.workflowMessage { color: #778176; font-size: 11px; line-height: 1.5; }
+.workflowErrors { margin: 10px 0; padding: 10px 13px 10px 28px; border: 1px solid #f0d2cd; border-radius: 6px; background: #fff7f5; color: #913d33; font-size: 11px; line-height: 1.5; }
+.pipelineStages { display: flex; flex-wrap: wrap; gap: 7px; margin: 12px 0; }
+.pipelineStages span { display: flex; flex-direction: column; gap: 3px; padding: 7px 9px; border: 1px solid #e1e7df; border-radius: 6px; color: #778176; font-size: 9px; text-transform: capitalize; }
+.pipelineStages strong { color: #4e5f4b; font-size: 9px; font-weight: 700; text-transform: capitalize; }
+.draftSections { display: grid; gap: 10px; margin: 12px 0; }
+.draftSection { min-width: 0; padding: 12px; border: 1px solid #e3e8e1; border-radius: 7px; background: #fffefa; }
+.draftSectionHeader { align-items: flex-start; }
+.page .draftSectionHeader h4 { margin: 0; color: #354334; font-size: 12px; font-weight: 650; }
+.sectionText { margin: 10px 0; color: #39443a; font-size: 11px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.textButton { padding: 4px 0; border: 0; background: transparent; color: #49664a; font: inherit; font-size: 10px; font-weight: 700; cursor: pointer; }
+.sectionEditor, .reviewComments textarea { display: block; width: 100%; min-height: 100px; margin-top: 9px; padding: 10px; border: 1px solid #d7e2d6; border-radius: 6px; background: #fff; color: #29372c; font: inherit; font-size: 11px; line-height: 1.5; resize: vertical; }
+.sectionActions { justify-content: flex-end; margin-top: 10px; }
+.evidenceNote { margin: 8px 0; color: #778176; font-size: 10px; line-height: 1.5; }
+.approvalPanel { margin-top: 15px; padding: 12px; border: 1px solid #e1e7df; border-radius: 7px; background: #f8faf6; }
+.reviewComments { display: block; color: #566456; font-size: 10px; font-weight: 650; }
+.reviewComments textarea { min-height: 62px; }
+.acknowledge { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; color: #566456; font-size: 10px; line-height: 1.5; }
+.acknowledge input { flex: 0 0 auto; margin-top: 1px; accent-color: #173f2a; }
+@media (max-width: 640px) {
+  .processingActions { width: 100%; justify-content: flex-start; }
+  .workflowHeading { align-items: flex-start; flex-direction: column; }
+  .draftSection { padding: 10px; }
+  .sectionActions { align-items: stretch; flex-direction: column; }
+  .sectionActions > * { width: 100%; }
+}
 @media (max-width: 900px) {
   .selectionWorkspace { padding: 21px 18px 15px; }
   .patientRow { grid-template-columns: 18px 34px minmax(130px, 1fr) minmax(145px, .9fr) 105px; gap: 10px; padding-inline: 12px; }
