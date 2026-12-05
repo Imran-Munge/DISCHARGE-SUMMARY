@@ -119,29 +119,22 @@ def main() -> int:
                 "No schema or version changes were made."
             )
 
-        inspector = inspect(connection)
-        existing_tables = set(inspector.get_table_names(schema="public"))
-        for table_name in BATCH_TABLES:
-            if table_name in existing_tables:
-                expected_columns = set(Base.metadata.tables[table_name].columns.keys())
-                actual_columns = {
-                    column["name"]
-                    for column in inspector.get_columns(table_name, schema="public")
-                }
-                if not expected_columns.issubset(actual_columns):
-                    _fail(
-                        f"Recovery stopped: {table_name} already exists but is "
-                        "missing expected columns. No Alembic version change was made."
-                    )
+        existing_tables = set(inspect(connection).get_table_names(schema="public"))
+        existing_batch_tables = existing_tables.intersection(BATCH_TABLES)
+        if existing_batch_tables:
+            _fail(
+                "Recovery stopped because one or both batch tables already exist. "
+                "This recovery is intended only for the confirmed state where both "
+                "batch tables are absent. No Alembic version change was made."
+            )
 
-        # Create only missing batch tables from the application's authoritative
+        # Create both batch tables from the application's authoritative
         # SQLAlchemy metadata. Existing application data is not modified.
         for table_name in BATCH_TABLES:
-            if table_name not in existing_tables:
-                Base.metadata.tables[table_name].create(
-                    bind=connection,
-                    checkfirst=True,
-                )
+            Base.metadata.tables[table_name].create(
+                bind=connection,
+                checkfirst=True,
+            )
 
         _ensure_batch_rls(
             connection,
