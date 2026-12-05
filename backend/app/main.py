@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from sqlalchemy import text
+from sqlalchemy.exc import ProgrammingError
 from fastapi.responses import JSONResponse
 
 from app.api.auth import router as auth_router
@@ -24,6 +25,32 @@ from app.core.performance import reset_request_id, set_request_id
 from app.db.session import engine
 
 logger = logging.getLogger("app.performance")
+
+
+@app.exception_handler(ProgrammingError)
+async def database_schema_error_handler(_request: Request, exc: ProgrammingError):
+    """Return a safe, actionable response when a database table is missing."""
+    original_error = getattr(exc, "orig", None)
+    sqlstate = getattr(original_error, "sqlstate", None) or getattr(original_error, "pgcode", None)
+    if sqlstate == "42P01":
+        logger.error("database_schema_incomplete error_type=%s", type(original_error).__name__)
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={
+                "detail": {
+                    "code": "DATABASE_SCHEMA_INCOMPLETE",
+                    "message": (
+                        "The batch workspace database setup is incomplete. "
+                        "Apply the latest backend database recovery and try again."
+                    ),
+                }
+            },
+        )
+    logger.exception("database_query_failed error_type=%s", type(original_error).__name__)
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": "The database request could not be completed."},
+    )
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 _SLOW_REQUEST_MS = 500.0
 
