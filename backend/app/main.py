@@ -11,6 +11,7 @@ from sqlalchemy import text
 from fastapi.responses import JSONResponse
 
 from app.api.auth import router as auth_router
+from app.api.batches import router as batches_router
 from app.api.dashboard import router as dashboard_router
 from app.api.platform_admins import router as platform_admins_router
 from app.api.tenants import router as tenants_router
@@ -130,6 +131,7 @@ async def apply_security_headers(request: Request, call_next):
 
 
 app.include_router(auth_router)
+app.include_router(batches_router)
 app.include_router(dashboard_router)
 app.include_router(platform_admins_router)
 app.include_router(tenants_router)
