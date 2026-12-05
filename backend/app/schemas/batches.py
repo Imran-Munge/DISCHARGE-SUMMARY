@@ -8,8 +8,8 @@ class BatchPatientSelection(BaseModel):
     model_config = {"extra": "forbid"}
 
     patient_id: UUID
-    # Required when the patient already has one or more active encounters.
-    # Omitting it is allowed only when the backend can safely create a new encounter.
+    # Legacy compatibility only. New batches always create a fresh encounter
+    # and intentionally ignore any encounter_id supplied by older clients.
     encounter_id: UUID | None = None
 
 
