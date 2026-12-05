@@ -287,7 +287,18 @@ export function CreateSummaryPageInner() {
       setLoading(true);
       try {
         const rows = await requestJson<Patient[]>("/v1/patients");
-        if (!cancelled) setPatients(rows);
+        if (!cancelled) {
+          setPatients(rows);
+          // Preserve patient-card navigation without a synchronous state update
+          // in a separate effect. The functional updates avoid overwriting a
+          // patient restored from a draft while the directory request is pending.
+          const urlPatientId = new URLSearchParams(window.location.search).get("patient_id");
+          const matchingPatient = urlPatientId ? rows.find((patient) => patient.id === urlPatientId) : undefined;
+          if (matchingPatient) {
+            setPatientId((current) => current || matchingPatient.id);
+            setSelectedPatient((current) => current || matchingPatient);
+          }
+        }
       } catch (error) {
         if (!cancelled) {
           setPatientError(error instanceof Error ? error.message : "Unable to load patients.");
@@ -300,21 +311,6 @@ export function CreateSummaryPageInner() {
     void loadPatients();
     return () => { cancelled = true; };
   }, [showErrorToast]);
-
-  // Read patient_id from URL to preselect patient from card navigation
-  useEffect(() => {
-    if (!patientId && patients.length > 0) {
-      const searchParams = new URLSearchParams(window.location.search);
-      const urlPatientId = searchParams.get("patient_id");
-      if (urlPatientId) {
-        const matchingPatient = patients.find((p) => p.id === urlPatientId);
-        if (matchingPatient) {
-          setPatientId(matchingPatient.id);
-          setSelectedPatient(matchingPatient);
-        }
-      }
-    }
-  }, [patients]);
 
   useEffect(() => {
     const searchParams = new URLSearchParams(window.location.search);
