@@ -46,7 +46,6 @@ from app.services.storage_factory import get_pdf_storage
 router = APIRouter(prefix="/v1/batches", tags=["patient-batches"])
 MAX_PATIENTS_PER_BATCH = 5
 ACTIVE_ENCOUNTER_STATUSES = ("draft", "in_progress")
-NON_REUSABLE_SUMMARY_STATUSES = ("in_review", "approved", "finalized")
 
 
 def _new_encounter_number(db: Session, tenant_id: UUID) -> str:
@@ -213,10 +212,8 @@ def create_patient_batch(
 ) -> PatientBatchResponse:
     """Create a batch for one to five existing patients.
 
-    Every batch item references exactly one patient and one encounter.
-    If a patient has an active encounter, the caller must explicitly select
-    its encounter_id. If no active encounter exists, a new encounter and
-    standard draft summary are created transactionally.
+    Every batch item receives a new encounter and standard draft summary.
+    Existing encounters and summaries are never reused or modified.
     """
     if len(payload.patients) > MAX_PATIENTS_PER_BATCH:
         raise HTTPException(
@@ -248,72 +245,22 @@ def create_patient_batch(
         if patient is None:
             raise HTTPException(status_code=404, detail="Patient not found")
 
-        if selection.encounter_id is not None:
-            encounter = db.scalar(
-                select(Encounter)
-                .where(
-                    Encounter.id == selection.encounter_id,
-                    Encounter.tenant_id == tenant_id,
-                    Encounter.patient_id == patient.id,
-                )
-                .with_for_update()
-            )
-            if encounter is None:
-                raise HTTPException(status_code=404, detail="Encounter not found for this patient")
-            if encounter.status not in ACTIVE_ENCOUNTER_STATUSES:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Only an active encounter can be added to a new batch.",
-                )
-            if encounter.summary and encounter.summary.status in NON_REUSABLE_SUMMARY_STATUSES:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="An encounter already under review, approved, or finalized cannot be added to a new batch.",
-                )
-            existing_batch_item = db.scalar(
-                select(PatientBatchItem.id)
-                .join(PatientBatch, PatientBatch.id == PatientBatchItem.batch_id)
-                .where(
-                    PatientBatchItem.tenant_id == tenant_id,
-                    PatientBatchItem.encounter_id == encounter.id,
-                    PatientBatch.status.in_(("created", "queued", "processing")),
-                )
-                .limit(1)
-            )
-            if existing_batch_item is not None:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="This encounter is already included in an active batch.",
-                )
-            plans.append(
-                {
-                    "patient": patient,
-                    "encounter": encounter,
-                    "encounter_created": False,
-                    "create_summary": encounter.summary is None,
-                }
-            )
-            continue
-
-        active_encounters = db.scalars(
-            select(Encounter)
+        # A patient can have multiple independent admissions/summary workflows.
+        # Never reuse an existing encounter for a new batch.
+        active_batch_item = db.scalar(
+            select(PatientBatchItem.id)
+            .join(PatientBatch, PatientBatch.id == PatientBatchItem.batch_id)
             .where(
-                Encounter.tenant_id == tenant_id,
-                Encounter.patient_id == patient.id,
-                Encounter.status.in_(ACTIVE_ENCOUNTER_STATUSES),
+                PatientBatchItem.tenant_id == tenant_id,
+                PatientBatchItem.patient_id == patient.id,
+                PatientBatch.status.in_(("created", "queued", "processing")),
             )
-            .order_by(Encounter.updated_at.desc(), Encounter.id.desc())
-            .with_for_update()
-        ).all()
-        if active_encounters:
+            .limit(1)
+        )
+        if active_batch_item is not None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail={
-                    "code": "ACTIVE_ENCOUNTER_SELECTION_REQUIRED",
-                    "message": "Select the active encounter that belongs to this admission before creating the batch.",
-                    "patient_id": str(patient.id),
-                    "encounter_ids": [str(encounter.id) for encounter in active_encounters],
-                },
+                detail="This patient is already included in an active batch.",
             )
 
         plans.append(
