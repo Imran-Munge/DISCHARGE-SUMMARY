@@ -242,3 +242,9 @@
   .fileStatus { grid-column: 1; }
   .removeFile { grid-column: 2; grid-row: 1 / span 2; }
 }
+
+.headingActions { display: flex; align-items: center; gap: 10px; }
+.headingActions a { text-decoration: none; }
+@media (max-width: 720px) {
+  .headingActions { width: 100%; flex-wrap: wrap; }
+}
