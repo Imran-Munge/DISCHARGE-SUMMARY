@@ -1726,12 +1726,12 @@ class PipelineStatusContractTests(unittest.TestCase):
         data = response.json()
         self.assertEqual(data["stage_statuses"]["build_context"], "not_started")
 
-        # Queued job → pending
+        # Queued job → waiting until the worker starts
         self._make_job_with_execution(status="queued")
         self.db.commit()
         response = self._get()
         data = response.json()
-        self.assertEqual(data["stage_statuses"]["build_context"], "pending")
+        self.assertEqual(data["stage_statuses"]["build_context"], "waiting")
 
         # Running job → running
         self.db.query(ProcessingJob).delete()
