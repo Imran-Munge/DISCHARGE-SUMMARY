@@ -84,6 +84,6 @@ export async function saveDraftCheckpoint({
       warnings: Array.isArray(data.warnings) ? data.warnings : [],
       errors: Array.isArray(data.errors) ? data.errors : [],
     },
-    message: "Draft checkpoint confirmed. Uncommitted section edits are not saved by this action.",
+    message: "Draft saved successfully.",
   };
 }
