@@ -124,10 +124,11 @@ class Settings(BaseSettings):
     UPLOAD_SCAN_DATABASE_URL: str = ""
     SUPABASE_PROJECT_ID: str = ""
 
-    # PostgreSQL-backed patient batch queue. The worker is a separate process
-    # (python -m app.services.batch_processing_worker); no Redis broker is used.
-    BATCH_PROCESSING_WORKER_POLL_SECONDS: float = 2.0
-    BATCH_PROCESSING_MAX_CONCURRENCY: int = 1
+    # PostgreSQL-backed patient batch queue. The API starts an embedded consumer
+    # by default; a dedicated worker process can run alongside it safely.
+    BATCH_PROCESSING_WORKER_ENABLED: bool = True
+    BATCH_PROCESSING_WORKER_POLL_SECONDS: float = 0.5
+    BATCH_PROCESSING_MAX_CONCURRENCY: int = 5
     BATCH_PROCESSING_LEASE_SECONDS: int = 600
     BATCH_PROCESSING_MAX_ATTEMPTS: int = 4
     BATCH_PROCESSING_RETRY_BASE_SECONDS: int = 15
