@@ -37,3 +37,24 @@ test("the batch workspace provides the existing authorized ZIP download", () => 
   assert.match(page, /\/v1\/batches\/\$\{encodeURIComponent\(batch\.id\)\}\/pdfs\.zip/);
   assert.match(page, /Download all available PDFs/);
 });
+
+test("batch upload screen presents a clear patient-by-patient checklist", () => {
+  assert.match(page, /Prepare patient documents/);
+  assert.match(page, /Add documents for each patient/);
+  assert.match(page, /PATIENT \{patientIndex \+ 1\} OF \{batch\.items\.length\}/);
+  assert.match(page, /Choose documents or drag them here/);
+  assert.match(page, /Security check/);
+  assert.match(page, /patients ready/);
+  assert.match(page, /Start batch processing/);
+  assert.match(page, /disabled=\{!canStartBatch \|\| processing\}/);
+});
+
+test("each patient's documents remain isolated and uploads are confirmed before processing", () => {
+  assert.match(page, /batchId: batch\.id/);
+  assert.match(page, /batchItemId: item\.id/);
+  assert.match(page, /encounterId: item\.encounter\.id/);
+  assert.match(page, /await loadBatchUploads\(batch\)/);
+  assert.match(page, /processing_eligible/);
+  assert.match(page, /uploadPatientFiles\(item\)/);
+  assert.match(page, /Upload selected files/);
+});
