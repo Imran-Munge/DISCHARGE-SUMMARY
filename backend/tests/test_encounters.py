@@ -2055,6 +2055,29 @@ class DoctorReviewDraftCheckpointTests(unittest.TestCase):
         self.assertTrue(details["requires_clinician_review"])
         self.assertEqual(details["sections"]["diagnosis"]["text"], "Pneumonia")
 
+        drafts_response = self.client.get("/v1/encounters/drafts")
+        self.assertEqual(drafts_response.status_code, 200, drafts_response.text)
+        self.assertIn(self.encounter.id, [row["id"] for row in drafts_response.json()])
+
+        # Repeated saves update the same generation's draft and still record
+        # a separate successful checkpoint event for each confirmed click.
+        repeated_save = self.client.post(
+            f"/v1/encounters/{self.encounter.id}/doctor-review/draft",
+            json={},
+            headers={"Origin": "http://localhost:3000"},
+        )
+        self.assertEqual(repeated_save.status_code, 200, repeated_save.text)
+        self.assertEqual(
+            self.db.scalar(
+                select(DraftVersion.id).where(
+                    DraftVersion.tenant_id == self.tenant.id,
+                    DraftVersion.encounter_id == self.encounter.id,
+                    DraftVersion.generation_id == gen.id,
+                )
+            ),
+            saved_version.id,
+        )
+
         events = self.db.scalars(
             select(AuditEvent).where(
                 AuditEvent.tenant_id == self.tenant.id,
@@ -2063,7 +2086,7 @@ class DoctorReviewDraftCheckpointTests(unittest.TestCase):
                 AuditEvent.outcome == "success",
             )
         ).all()
-        self.assertEqual(len(events), 1)
+        self.assertEqual(len(events), 2)
 
     def test_hospital_admin_can_save_draft(self):
         """hospital_admin role should be able to save drafts during doctor approval phase."""
