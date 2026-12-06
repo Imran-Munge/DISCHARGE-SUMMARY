@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import and_, not_, select, text
 from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.authz import (
     AuthenticatedUser,
@@ -30,13 +31,17 @@ from app.models import (
 )
 from app.schemas.ai_pipeline import PipelineResponse, PipelineStatusResponse, map_pipeline_result
 from app.schemas.encounters import (
+    ClinicalValidationResponse,
     DoctorReviewDecisionRequest,
     DraftDetailsResponse, DraftSectionEditRequest, DraftSectionEditResponse, DraftSectionUpdateResponse,
     EncounterCreate, EncounterResponse, EncounterUpdate, FinalizeRequest,
     PDFDownloadResponse, PDFGenerationResponse, SummaryResponse,
 )
-from app.services.ai.dependencies import get_pipeline_orchestrator
+from app.services.ai.contracts import DraftSection, GenerationResult, StructuredDischargeDraft
+from app.services.ai.dependencies import get_pipeline_orchestrator, get_validation_service
+from app.services.ai.normalization_contracts import NormalizationResult, NormalizedClinicalData
 from app.services.ai.pipeline import PipelineOrchestrator
+from app.services.ai.repository import save_validation_result
 from app.services.audit import record_event
 from app.services.pdf import generate_discharge_summary_pdf, generate_discharge_summary_docx, get_pdf_download_url
 from app.services.storage import StorageUnavailable
@@ -232,6 +237,22 @@ def get_encounter(
     tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
     encounter = _get(db, encounter_id, tenant_id)
     return _response(encounter, db.get(Patient, encounter.patient_id))
+
+
+def _is_validation_current(
+    draft_version: DraftVersion | None,
+    validation_result: ValidationResult | None,
+) -> bool:
+    """Return True when validation_result was executed for draft_version's current revision."""
+    if draft_version is None or validation_result is None:
+        return False
+    if validation_result.generation_run_id != draft_version.generation_id:
+        return False
+    content = draft_version.content if isinstance(draft_version.content, dict) else {}
+    validated_rev = content.get("validated_content_revision")
+    if validated_rev is not None:
+        return validated_rev == draft_version.content_revision
+    return draft_version.content_revision == 1
 
 
 @router.get(
@@ -535,6 +556,8 @@ def get_pipeline_status(
         stage_statuses=stage_statuses,
         provider_modes=provider_modes,
         validation_issues=validation_issues,
+        validation_status=latest_validation.status if latest_validation is not None else None,
+        validation_is_current=_is_validation_current(draft_version, latest_validation),
         validation_can_proceed_to_review=validation_can_proceed,
         warnings=warnings,
         errors=errors,
@@ -1241,6 +1264,9 @@ def get_draft_details(
         content_revision=latest_version.content_revision,
         sections=section_responses,
         validation_issues=validation_issues,
+        validation_status=validation_result.status if validation_result is not None else None,
+        validation_summary=validation_result.summary if validation_result is not None else None,
+        validation_is_current=_is_validation_current(latest_version, validation_result),
         warnings=list(dict.fromkeys(draft_warnings)),
         missing_information=list(content.get("missing_information", [])) if isinstance(content, dict) else [],
         conflicts=list(content.get("conflicts", [])) if isinstance(content, dict) else [],
@@ -1348,7 +1374,8 @@ def edit_draft_section(
     section["text"] = payload.text
 
     # Update the draft version content
-    latest_version.content = content
+    latest_version.content = dict(content)
+    flag_modified(latest_version, "content")
     latest_version.content_revision += 1
     db.add(latest_version)
 
@@ -1378,6 +1405,211 @@ def edit_draft_section(
         conflicts=list(updated_section.get("conflicts", [])),
         draft_version_id=latest_version.id,
         content_revision=latest_version.content_revision,
+    )
+
+
+@router.post(
+    "/encounters/{encounter_id}/validate",
+    response_model=ClinicalValidationResponse,
+    tags=["encounters"],
+)
+def validate_encounter_draft(
+    encounter_id: UUID,
+    execution_id: UUID | None = Query(default=None),
+    draft_version_id: UUID | None = Query(default=None),
+    force: bool = Query(default=False),
+    identity: AuthenticatedUser = Depends(get_authenticated_user),
+    db: Session = Depends(get_tenant_db),
+) -> ClinicalValidationResponse:
+    """Explicitly run deterministic clinical validation for an encounter draft.
+
+    Reuses ValidationService without external AI calls. Avoids duplicate
+    execution when validation is already current for the unchanged draft
+    revision unless force=true.
+    """
+    tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
+    require_tenant_membership(
+        db, identity, tenant_id, allowed_roles={"doctor", "medical_staff", "hospital_admin"}
+    )
+    encounter = _get(db, encounter_id, tenant_id)
+    if encounter.summary is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No discharge summary found for this encounter",
+        )
+
+    version_query = select(DraftVersion).where(
+        DraftVersion.tenant_id == tenant_id,
+        DraftVersion.encounter_id == encounter_id,
+    )
+    if execution_id is not None:
+        version_query = version_query.join(
+            GenerationRun, DraftVersion.generation_id == GenerationRun.id
+        ).where(
+            GenerationRun.tenant_id == tenant_id,
+            GenerationRun.encounter_id == encounter_id,
+            GenerationRun.execution_id == execution_id,
+        )
+    if draft_version_id is not None:
+        version_query = version_query.where(DraftVersion.id == draft_version_id)
+    latest_version = db.scalar(
+        version_query.order_by(DraftVersion.version_number.desc()).limit(1)
+    )
+    if latest_version is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No draft version found for this encounter",
+        )
+
+    existing_validation = db.scalar(
+        select(ValidationResult)
+        .where(
+            ValidationResult.tenant_id == tenant_id,
+            ValidationResult.encounter_id == encounter_id,
+            ValidationResult.generation_run_id == latest_version.generation_id,
+        )
+        .order_by(ValidationResult.created_at.desc())
+        .limit(1)
+    )
+
+    if _is_validation_current(latest_version, existing_validation) and not force:
+        assert existing_validation is not None
+        issues_payload = [
+            {
+                "severity": issue.severity,
+                "field": issue.field,
+                "description": issue.description,
+                "source_references": list(issue.source_references),
+                "section": issue.section,
+            }
+            for issue in existing_validation.issues_detail
+        ]
+        return ClinicalValidationResponse(
+            encounter_id=encounter_id,
+            draft_version_id=latest_version.id,
+            generation_run_id=latest_version.generation_id,
+            content_revision=latest_version.content_revision,
+            status=existing_validation.status,  # type: ignore[arg-type]
+            can_proceed_to_review=bool(existing_validation.can_proceed_to_review),
+            summary=existing_validation.summary,
+            issues=issues_payload,
+            executed=False,
+            already_current=True,
+        )
+
+    generation_run = db.scalar(
+        select(GenerationRun).where(
+            GenerationRun.id == latest_version.generation_id,
+            GenerationRun.tenant_id == tenant_id,
+            GenerationRun.encounter_id == encounter_id,
+        )
+    )
+    norm_query = select(NormalizationRun).where(
+        NormalizationRun.tenant_id == tenant_id,
+        NormalizationRun.encounter_id == encounter_id,
+    )
+    if generation_run is not None and generation_run.execution_id is not None:
+        norm_run = db.scalar(
+            norm_query.where(NormalizationRun.execution_id == generation_run.execution_id)
+            .order_by(NormalizationRun.created_at.desc())
+            .limit(1)
+        )
+    else:
+        norm_run = db.scalar(norm_query.order_by(NormalizationRun.created_at.desc()).limit(1))
+
+    if norm_run is not None and isinstance(norm_run.normalized_data, dict):
+        norm_data = NormalizedClinicalData.model_validate(norm_run.normalized_data)
+        norm_result = NormalizationResult(
+            encounter_id=encounter_id,
+            status=norm_run.status,  # type: ignore[arg-type]
+            data=norm_data,
+            warnings=list(norm_run.warnings or []),
+            errors=list(norm_run.errors or []),
+            provider=norm_run.provider,
+            model=norm_run.model,
+        )
+    else:
+        norm_result = NormalizationResult(
+            encounter_id=encounter_id,
+            status="empty",
+            data=NormalizedClinicalData(encounter_id=encounter_id),
+        )
+
+    content = dict(latest_version.content) if isinstance(latest_version.content, dict) else {}
+    raw_sections = content.get("sections") if isinstance(content.get("sections"), dict) else {}
+    sections_dict: dict[str, DraftSection] = {}
+    for sec_key, sec_val in raw_sections.items():
+        if isinstance(sec_val, dict):
+            sections_dict[sec_key] = DraftSection(
+                text=str(sec_val.get("text", "")),
+                source_references=list(sec_val.get("source_references", [])),
+                missing_information=list(sec_val.get("missing_information", [])),
+                conflicts=list(sec_val.get("conflicts", [])),
+            )
+    draft_obj = StructuredDischargeDraft(
+        schema_version=str(content.get("schema_version", "1.0")),
+        status="draft",
+        sections=sections_dict,
+        global_warnings=list(content.get("global_warnings", [])),
+        requires_clinician_review=True,
+    )
+    gen_result = GenerationResult(
+        draft=draft_obj,
+        provider=generation_run.provider if generation_run else "deterministic",
+        model=generation_run.model if generation_run else None,
+    )
+
+    validation_service = get_validation_service()
+    val_result = validation_service.validate(norm_result, gen_result)
+
+    persisted_vr = save_validation_result(
+        db=db,
+        tenant_id=tenant_id,
+        encounter_id=encounter_id,
+        generation_run_id=latest_version.generation_id,
+        result=val_result,
+    )
+
+    content["validated_content_revision"] = latest_version.content_revision
+    latest_version.content = content
+    flag_modified(latest_version, "content")
+    db.add(latest_version)
+
+    record_event(
+        db,
+        action="encounter.validation.executed",
+        resource_type="encounter",
+        outcome="success",
+        actor_user_id=identity.user.id,
+        actor_type="user",
+        tenant_id=tenant_id,
+        resource_id=encounter_id,
+        reason_code=val_result.status,
+    )
+    db.commit()
+    db.refresh(persisted_vr)
+
+    issues_payload = [
+        {
+            "severity": issue.severity,
+            "field": issue.field,
+            "description": issue.description,
+            "source_references": list(issue.source_references),
+            "section": issue.section,
+        }
+        for issue in val_result.issues
+    ]
+    return ClinicalValidationResponse(
+        encounter_id=encounter_id,
+        draft_version_id=latest_version.id,
+        generation_run_id=latest_version.generation_id,
+        content_revision=latest_version.content_revision,
+        status=persisted_vr.status,  # type: ignore[arg-type]
+        can_proceed_to_review=bool(persisted_vr.can_proceed_to_review),
+        summary=persisted_vr.summary,
+        issues=issues_payload,
+        executed=True,
+        already_current=False,
     )
 
 
@@ -1564,8 +1796,9 @@ def generate_pdf(
     except Exception as exc:
         db.rollback()
         pdf_record = db.get(GeneratedPDF, pdf_record.id)
+        detail_msg = str(exc).strip() or "PDF generation or private storage failed."
         pdf_record.status = "failed"
-        pdf_record.failure_reason = str(exc)
+        pdf_record.failure_reason = detail_msg[:500]
         db.commit()
         record_event(
             db,
@@ -1583,7 +1816,7 @@ def generate_pdf(
             encounter_id=encounter_id,
             draft_version_id=latest_version.id,
             status="failed",
-            failure_reason="PDF generation or private storage failed.",
+            failure_reason=pdf_record.failure_reason,
         )
 
     record_event(
