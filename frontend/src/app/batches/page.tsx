@@ -784,7 +784,10 @@ export default function PatientBatchesPage() {
                 const hasPendingValidation = records.some((record) => !record.processing_eligible && record.status !== "rejected");
                 const patientUploadLabel = readyCount > 0 && !pendingFileCount && !hasPendingValidation
                   ? "Documents verified"
-                  : files.length > 0 || records.length > 0 ? "Upload in progress" : "Needs documents";
+                  : hasPendingValidation ? "Security check pending"
+                    : pendingFileCount > 0 ? "Ready to upload"
+                      : records.some((record) => record.status === "rejected") ? "Replace rejected file"
+                        : files.length > 0 ? "Uploaded — checking" : "Needs documents";
                 const pipeline = pipelineByItem[item.id];
                 const draft = draftByItem[item.id];
                 const doctorCanReview = doctorTenantIds.includes(item.encounter.tenant_id);
@@ -958,7 +961,7 @@ export default function PatientBatchesPage() {
                           disabled={uploadingItemId !== null || batch.status !== "created" || !files.some((entry) => entry.status === "ready" || entry.status === "failed")}
                           onClick={() => void uploadPatientFiles(item)}
                         >
-                          {uploadingItemId === item.id ? "Uploading files…" : "Upload selected files"}
+                          {uploadingItemId === item.id ? "Uploading files…" : pendingFileCount > 0 ? "Upload " + pendingFileCount + " selected " + (pendingFileCount === 1 ? "file" : "files") : "Upload selected files"}
                         </button>
                       </div>
                     </div>
