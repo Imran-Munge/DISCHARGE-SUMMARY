@@ -1549,6 +1549,8 @@ def validate_encounter_draft(
             encounter_id=encounter_id,
             status="empty",
             data=NormalizedClinicalData(encounter_id=encounter_id),
+            provider="deterministic",
+            model="empty-validation-fallback",
         )
 
     content = dict(latest_version.content) if isinstance(latest_version.content, dict) else {}
