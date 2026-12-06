@@ -1282,8 +1282,18 @@ export default function PatientBatchesPage() {
                                     );
                                   })}
                                 </div>
+                                {draft.summary_status === "draft" && !doctorCanReview && (
+                                  <p className={styles.workflowMessage}>
+                                    A doctor in this hospital must start the review and record approval. Your current account can prepare and revalidate the draft, but cannot approve it.
+                                  </p>
+                                )}
+                                {draft.summary_status === "draft" && doctorCanReview && !validationInfo.isCurrent && (
+                                  <p className={styles.workflowMessage}>
+                                    Run or re-run clinical validation for this exact draft revision before starting doctor review. Critical findings can still be reviewed by a doctor, but unresolved findings must be explicitly acknowledged before approval.
+                                  </p>
+                                )}
                                 {doctorCanReview && draft.summary_status === "draft" && (
-                                  <button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id] || editingThisPatient} onClick={() => void startPatientReview(item)}>
+                                  <button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id] || editingThisPatient || !validationInfo.isCurrent} onClick={() => void startPatientReview(item)}>
                                     {workflowBusy[item.id] === "review" ? "Starting review…" : "Start doctor review"}
                                   </button>
                                 )}
@@ -1321,7 +1331,11 @@ export default function PatientBatchesPage() {
                                     </div>
                                   </div>
                                 )}
-                                {draft.summary_status === "in_review" && !doctorCanReview && <p className={styles.workflowMessage}>A doctor in this hospital must record the approval decision.</p>}
+                                {draft.summary_status === "in_review" && !doctorCanReview && (
+                                  <p className={styles.workflowMessage}>
+                                    Doctor review is in progress. A doctor in this hospital must record the approval decision; this account cannot approve the summary.
+                                  </p>
+                                )}
                               </>
                             ) : item.status === "completed" ? <p className={styles.workflowMessage}>Processing completed. Loading the persisted draft and validation results…</p> : null}
                           </section>
