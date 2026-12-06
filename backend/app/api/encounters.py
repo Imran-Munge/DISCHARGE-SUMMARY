@@ -533,17 +533,18 @@ def get_pipeline_status(
     # Validation findings are clinical attention flags, not workflow
     # permissions. Review eligibility depends on the persisted draft and job.
     execution_valid = latest_job is None or latest_job.status == "completed"
+    validation_is_current = _is_validation_current(draft_version, latest_validation)
     can_proceed_to_review = bool(
         draft_exists
         and draft_status_val == "draft"
-        and latest_validation is not None
+        and validation_is_current
         and summary_status not in ("approved", "in_review", "finalized")
         and execution_valid
     )
     can_finalize = bool(
         draft_exists
         and draft_status_val in ("draft", "in_review")
-        and latest_validation is not None
+        and validation_is_current
         and summary_status not in ("approved", "finalized")
         and execution_valid
     )
@@ -557,7 +558,7 @@ def get_pipeline_status(
         provider_modes=provider_modes,
         validation_issues=validation_issues,
         validation_status=latest_validation.status if latest_validation is not None else None,
-        validation_is_current=_is_validation_current(draft_version, latest_validation),
+        validation_is_current=validation_is_current,
         validation_can_proceed_to_review=validation_can_proceed,
         warnings=warnings,
         errors=errors,
@@ -766,6 +767,11 @@ def initiate_doctor_review(
     ))
     if not has_reviewable_content or validation is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This draft is not available for doctor review")
+    if not _is_validation_current(latest_version, validation):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Clinical validation is out of date for this draft. Re-run clinical validation before starting doctor review.",
+        )
 
     existing_reviews = db.scalars(select(DoctorReview).where(
         DoctorReview.tenant_id == tenant_id,
@@ -935,6 +941,11 @@ def decide_doctor_review(
     blocking_findings = blocking_validation_findings(findings)
     if decision == "approved" and validation is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Validation results are unavailable for this draft")
+    if decision == "approved" and not _is_validation_current(reviewed_version, validation):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Clinical validation is out of date for this draft. Re-run clinical validation before approval.",
+        )
     if decision == "approved" and blocking_findings and not payload.acknowledge_unresolved_findings:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -1113,6 +1124,11 @@ def finalize_summary(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Validation results are unavailable for this draft",
+        )
+    if not _is_validation_current(latest_version, validation):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Clinical validation is out of date for this draft. Re-run clinical validation before finalizing.",
         )
     if blocking_findings and not payload.acknowledge_unresolved_findings:
         raise HTTPException(
@@ -1703,6 +1719,11 @@ def generate_pdf(
     ))
     findings = validation_findings(db, validation) if validation is not None else []
     blocking_findings = blocking_validation_findings(findings)
+    if validation is None or not _is_validation_current(latest_version, validation):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Current clinical validation is required before PDF generation. Re-run validation and complete doctor approval again if the draft changed.",
+        )
     if is_finalized:
         finalization = db.scalar(select(AuditEvent).where(
             AuditEvent.tenant_id == tenant_id,
