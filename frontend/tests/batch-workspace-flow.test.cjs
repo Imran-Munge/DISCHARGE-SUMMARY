@@ -97,10 +97,11 @@ test("batch workspace shows distinct PDF states and retry action", () => {
   assert.match(page, /Retry PDF generation/);
 });
 
-test("batch workspace explains doctor-only review and prevents review on stale validation", () => {
-  assert.match(page, /A doctor in this hospital must start the review and record approval/);
-  assert.match(page, /Your current account can prepare and revalidate the draft, but cannot approve it/);
-  assert.match(page, /!validationInfo\.isCurrent/);
-  assert.match(page, /Critical findings can still be reviewed by a doctor/);
-  assert.match(page, /this account cannot approve the summary/);
+test("batch workspace allows the signed-in hospital user to review and approve, while blocking stale validation", () => {
+  assert.match(page, /const canReview = true/);
+  assert.doesNotMatch(page, /doctorTenantIds|doctorCanReview|A doctor in this hospital must/);
+  assert.match(page, /Start review/);
+  assert.match(page, /Approve and generate PDF/);
+  assert.match(page, /!validationInfo\\.isCurrent/);
+  assert.match(page, /unresolved findings must be explicitly acknowledged before approval/);
 });
