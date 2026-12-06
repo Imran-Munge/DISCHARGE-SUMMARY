@@ -39,7 +39,7 @@ test("saveDraftCheckpoint confirms a valid 200 OK checkpoint response", async ()
   assert.equal(result.checkpoint.normalized_status, "success");
   assert.equal(result.checkpoint.has_clinical_data, true);
   assert.deepEqual(result.checkpoint.source_references, ["doc-1#p1"]);
-  assert.match(result.message, /Draft checkpoint confirmed/);
+  assert.equal(result.message, "Draft saved successfully.");
 });
 
 test("saveDraftCheckpoint does not confirm success when response encounter_id mismatches", async () => {
@@ -116,4 +116,5 @@ test("CreateSummaryClient saveDraft delegates to saveDraftCheckpoint and gates s
   assert.match(source, /import\s+\{\s*saveDraftCheckpoint\s*\}\s+from\s+"@\/app\/lib\/draft-checkpoint-flow\.js"/);
   assert.match(source, /const result = await saveDraftCheckpoint\(/);
   assert.match(source, /if \(!result\.ok\) \{\s*setNotice\(result\.message\);\s*return;\s*\}/);
+  assert.match(source, /showSuccessToast\("Draft saved successfully\."\)/);
 });
