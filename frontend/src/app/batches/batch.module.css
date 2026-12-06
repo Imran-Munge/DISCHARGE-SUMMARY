@@ -108,6 +108,11 @@
   .content { margin-left: 0; width: 100%; padding: 26px 16px 36px; }
 }
 @media (max-width: 640px) {
+  .pipelineStages { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .pipelineStage { min-height: 54px; padding: 9px 11px; }
+  .stageCopy strong { font-size: 13px; }
+  .stageCopy small { font-size: 12px; }
+
   .heading, .selectionHeader, .patientUploadHeader, .footer, .uploadFooter { align-items: flex-start; flex-direction: column; }
   .headingActions { width: 100%; flex-wrap: wrap; }
   .headingActions > * { flex: 1; }
@@ -178,9 +183,24 @@
 .page .workflowHeading h3 { margin: 0; color: #354334; font-size: 15px; font-weight: 650; }
 .workflowMessage { color: #778176; font-size: 11px; line-height: 1.5; }
 .workflowErrors { margin: 10px 0; padding: 10px 13px 10px 28px; border: 1px solid #f0d2cd; border-radius: 6px; background: #fff7f5; color: #913d33; font-size: 11px; line-height: 1.5; }
-.pipelineStages { display: flex; flex-wrap: wrap; gap: 7px; margin: 12px 0; }
-.pipelineStages span { display: flex; flex-direction: column; gap: 3px; padding: 7px 9px; border: 1px solid #e1e7df; border-radius: 6px; color: #778176; font-size: 9px; text-transform: capitalize; }
-.pipelineStages strong { color: #4e5f4b; font-size: 9px; font-weight: 700; text-transform: capitalize; }
+.pipelineStages { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 12px; margin: 16px 0 20px; padding: 0; list-style: none; }
+.pipelineStage { display: flex; align-items: center; gap: 11px; min-width: 0; min-height: 58px; padding: 10px 12px; border: 1px solid #e3e9e1; border-radius: 8px; background: #fffefa; }
+.stageMarker { display: grid; place-items: center; flex: 0 0 27px; width: 27px; height: 27px; border-radius: 50%; background: #edf0eb; color: #687465; font-size: 14px; font-weight: 750; }
+.stageCopy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.stageCopy strong { color: #354334; font-size: 13px; line-height: 1.3; font-weight: 700; }
+.stageCopy small { color: #778176; font-size: 12px; line-height: 1.25; }
+.stageSuccess { border-color: #cfe0cc; background: #f7fbf5; }
+.stageSuccess .stageMarker { background: #e0efdc; color: #3f7040; }
+.stageSuccess .stageCopy small { color: #477347; }
+.stageRunning { border-color: #b9d3e8; background: #f4f9fd; }
+.stageRunning .stageMarker { background: #dfedf8; color: #28648e; }
+.stageRunning .stageCopy small { color: #28648e; font-weight: 650; }
+.stageFailed { border-color: #edc9c3; background: #fff8f6; }
+.stageFailed .stageMarker { background: #f9e4e0; color: #a34437; }
+.stageFailed .stageCopy small { color: #a34437; }
+.stageOptional { background: #fafbf9; }
+.stageOptional .stageMarker { color: #8a9387; }
+.stageWaiting .stageCopy small { color: #7b8579; }
 .draftSections { display: grid; gap: 10px; margin: 12px 0; }
 .draftSection { min-width: 0; padding: 12px; border: 1px solid #e3e8e1; border-radius: 7px; background: #fffefa; }
 .draftSectionHeader { align-items: flex-start; }
