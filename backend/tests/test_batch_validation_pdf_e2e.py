@@ -319,6 +319,22 @@ class BatchClinicalValidationAndPdfE2ETests(unittest.TestCase):
             draft1_after_edit = get_draft_details(item1.encounter.id, identity=identity, db=db)
             self.assertFalse(draft1_after_edit.validation_is_current)
 
+            # A stale validation result must not enable doctor review, even
+            # though a previous result exists for the same generation run.
+            stale_status = get_pipeline_status(item1.encounter.id, identity=identity, db=db)
+            self.assertFalse(stale_status.validation_is_current)
+            self.assertFalse(stale_status.can_proceed_to_doctor_review)
+            with self.assertRaises(HTTPException) as stale_review:
+                initiate_doctor_review(
+                    item1.encounter.id,
+                    execution_id=None,
+                    draft_version_id=draft1.draft_version_id,
+                    identity=identity,
+                    db=db,
+                )
+            self.assertEqual(stale_review.exception.status_code, 409)
+            self.assertIn("out of date", stale_review.exception.detail.lower())
+
             val1_rerun = validate_encounter_draft(
                 item1.encounter.id,
                 execution_id=None,
