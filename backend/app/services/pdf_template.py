@@ -124,7 +124,7 @@ class HeaderFooterCanvas(canvas.Canvas):
 
         # Hospital name and address (vertically centered alongside logo/emblem)
         hospital_name = self.template_data.hospital_name or "The Millennium Multispeciality Hospital & Diagnostic Center"
-        hospital_address = "9, Ulwe, Navi Mumbai, Maharashtra - 410206"
+        hospital_address = self.template_data.hospital_address or "9, Ulwe, Navi Mumbai, Maharashtra - 410206"
 
         # Font metrics for 11pt Helvetica (used by both name and address).
         # ascent/descent are expressed in 1/1000 of the em square.

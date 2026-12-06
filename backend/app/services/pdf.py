@@ -50,17 +50,23 @@ def _load_hospital_branding_assets() -> tuple[bytes | None, bytes | None]:
     """Read immutable hospital branding images once per worker process."""
     module_dir = os.path.dirname(os.path.abspath(__file__))
     backend_dir = os.path.dirname(os.path.dirname(module_dir))
+    repo_dir = os.path.dirname(backend_dir)
     images_dir = os.path.join(backend_dir, "app", "static", "images")
+    reference_dir = os.path.join(repo_dir, "docs", "reference")
 
-    def read_asset(filename: str) -> bytes | None:
-        path = os.path.join(images_dir, filename)
-        try:
-            with open(path, "rb") as asset_file:
-                return asset_file.read()
-        except FileNotFoundError:
-            return None
+    def read_asset(primary_name: str, fallback_name: str) -> bytes | None:
+        for path in (
+            os.path.join(images_dir, primary_name),
+            os.path.join(reference_dir, fallback_name),
+        ):
+            try:
+                with open(path, "rb") as asset_file:
+                    return asset_file.read()
+            except FileNotFoundError:
+                continue
+        return None
 
-    return read_asset("hospital_logo.png"), read_asset("hospital_emblem.png")
+    return read_asset("hospital_logo.png", "logo.png"), read_asset("hospital_emblem.png", "emblem.png")
 
 
 class PDFGenerationError(Exception):
