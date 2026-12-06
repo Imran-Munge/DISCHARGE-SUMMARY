@@ -2335,8 +2335,12 @@ def save_as_draft(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="An approved or finalized draft version cannot be changed back to a draft.",
             )
-        if draft_version.status != "superseded":
-            draft_version.status = "draft"
+        if draft_version.status == "superseded":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This draft version has been superseded. Reload the latest summary before saving.",
+            )
+        draft_version.status = "draft"
         if source_references:
             draft_version.source_references = list(dict.fromkeys(
                 list(draft_version.source_references or []) + source_references
