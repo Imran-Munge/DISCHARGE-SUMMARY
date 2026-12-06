@@ -58,3 +58,15 @@ test("each patient's documents remain isolated and uploads are confirmed before 
   assert.match(page, /uploadPatientFiles\(item\)/);
   assert.match(page, /Upload selected files/);
 });
+
+
+test("batch patient AI pipeline renders readable ordered stages in the batch workspace", () => {
+  assert.match(page, /PIPELINE_STAGE_LABELS/);
+  assert.match(page, /Prepare patient context/);
+  assert.match(page, /Extract documents/);
+  assert.match(page, /Normalize clinical data/);
+  assert.match(page, /Generate discharge summary/);
+  assert.match(page, /Validate clinical summary/);
+  assert.match(page, /pipelineStages/);
+  assert.doesNotMatch(page, /router\\.push\\(.*create-summary/);
+});
