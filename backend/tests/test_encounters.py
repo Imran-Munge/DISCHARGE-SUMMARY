@@ -2057,7 +2057,7 @@ class DoctorReviewDraftCheckpointTests(unittest.TestCase):
 
         drafts_response = self.client.get("/v1/encounters/drafts")
         self.assertEqual(drafts_response.status_code, 200, drafts_response.text)
-        self.assertIn(self.encounter.id, [row["id"] for row in drafts_response.json()])
+        self.assertIn(str(self.encounter.id), [row["id"] for row in drafts_response.json()])
 
         # Repeated saves update the same generation's draft and still record
         # a separate successful checkpoint event for each confirmed click.
