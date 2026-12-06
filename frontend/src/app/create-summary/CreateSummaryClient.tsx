@@ -14,6 +14,7 @@ import {
   shouldContinueUploadValidationPolling,
 } from "@/app/lib/document-upload-flow.js";
 import { createFinishRunner, isReviewablePersistedDraft } from "@/app/lib/create-summary-finish.js";
+import { saveDraftCheckpoint } from "@/app/lib/draft-checkpoint-flow.js";
 import { Step1PatientSelection } from "./steps/Step1PatientSelection";
 import type {
   Patient,
@@ -1134,40 +1135,25 @@ export function CreateSummaryPageInner() {
     setIsSavingDraft(true);
     setNotice("");
     try {
-      const response = await fetch(`${API}/v1/encounters/${encounter.id}/doctor-review/draft`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
+      const result = await saveDraftCheckpoint({
+        apiBase: API,
+        encounterId: encounter.id,
+        onUnauthorized: () => {
+          window.dispatchEvent(new Event("summary-auth-required"));
+        },
       });
-      if (response.status === 401) {
-        window.dispatchEvent(new Event("summary-auth-required"));
-        setNotice("Your session has expired. Sign in again to continue.");
+      if (!result.ok) {
+        setNotice(result.message);
         return;
       }
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      const data = await response.json() as {
-        encounter_id: string;
-        normalized_status: string;
-        has_clinical_data: boolean;
-        normalization_available: boolean;
-        source_references: string[];
-        warnings: string[];
-        errors: string[];
-      };
-      if (data.encounter_id !== encounter.id) throw new Error("Checkpoint response did not match this encounter.");
-      setNormalizedStatus(data.normalized_status || "partial");
-      setHasClinicalData(data.has_clinical_data || false);
-      setNormalizationAvailable(data.normalization_available || false);
-      setSourceReferences(data.source_references || []);
-      setCheckpointWarnings(data.warnings || []);
-      setCheckpointErrors(data.errors || []);
+      setNormalizedStatus(result.checkpoint.normalized_status);
+      setHasClinicalData(result.checkpoint.has_clinical_data);
+      setNormalizationAvailable(result.checkpoint.normalization_available);
+      setSourceReferences(result.checkpoint.source_references);
+      setCheckpointWarnings(result.checkpoint.warnings);
+      setCheckpointErrors(result.checkpoint.errors);
       setLastSaved(new Date());
-      setNotice("Draft checkpoint confirmed. Uncommitted section edits are not saved by this action.");
-    } catch {
-      setNotice("Draft checkpoint could not be confirmed. Check your connection and try again.");
+      setNotice(result.message);
     } finally {
       setIsSavingDraft(false);
     }
