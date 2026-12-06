@@ -23,10 +23,10 @@ test("batch page restores persisted processing and draft data for every patient"
   assert.match(page, /Refresh patient status/);
 });
 
-test("each patient has its own review, section edit, approval, and PDF workflow", () => {
+test("each patient has its own validation, section edit, approval, and PDF workflow", () => {
   assert.match(page, /draftByItem\[item\.id\]/);
   assert.match(page, /draft\/sections\/\$\{encodeURIComponent\(editTarget\.sectionKey\)\}/);
-  assert.match(page, /doctor-review/);
+  assert.match(page, /\/finalize/);
   assert.match(page, /expected_content_revision: draft\.content_revision/);
   assert.match(page, /acknowledge_unresolved_findings:/);
   assert.match(page, /pdf\/generate\?draft_version_id=/);
@@ -71,10 +71,12 @@ test("batch patient AI pipeline renders readable ordered stages in the batch wor
   assert.doesNotMatch(page, /create-summary/);
 });
 
-test("batch workspace uses single-expanded accordion and preserves unsaved edits per patient", () => {
+test("batch workspace supports independent patient expansion, uploads, and unsaved edits", () => {
   assert.match(page, /patientAccordionList/);
   assert.match(page, /aria-expanded=\{isExpanded\}/);
   assert.match(page, /unsavedEditsByItem/);
+  assert.match(page, /uploadingItems/);
+  assert.match(page, /retryingItems/);
   assert.match(page, /Open workspace/);
   assert.match(page, /Hide details/);
 });
@@ -97,11 +99,13 @@ test("batch workspace shows distinct PDF states and retry action", () => {
   assert.match(page, /Retry PDF generation/);
 });
 
-test("batch workspace allows the signed-in hospital user to review and approve, while blocking stale validation", () => {
-  assert.match(page, /const canReview = true/);
+test("batch workspace allows the signed-in hospital user to approve and generate PDF directly", () => {
   assert.doesNotMatch(page, /doctorTenantIds|doctorCanReview|A doctor in this hospital must/);
-  assert.match(page, /Start review/);
-  assert.match(page, /Approve and generate PDF/);
-  assert.match(page, /!validationInfo\.isCurrent/);
-  assert.match(page, /unresolved findings must be explicitly acknowledged before approval/);
+  assert.doesNotMatch(page, /Start review/);
+  assert.doesNotMatch(page, /acknowledgeFindings/);
+  assert.match(page, /Approve and Generate PDF/);
+  assert.match(page, /approveAndGeneratePdf/);
+  assert.match(page, /Validating summary/);
+  assert.match(page, /Saving approval/);
+  assert.match(page, /Generating PDF/);
 });

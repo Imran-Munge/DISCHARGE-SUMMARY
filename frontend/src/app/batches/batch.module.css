@@ -34,7 +34,7 @@
 .patientRow input { width: 16px; height: 16px; margin: 0; accent-color: #173f2a; }
 .patientIdentity { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
 .patientIdentity strong { color: #354334; font-size: 13px; font-weight: 650; }
-.patientIdentity small, .patientEmail { color: #788178; font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+.patientIdentity small, .patientEmail { color: #788178; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
 .patientEmail { min-width: 0; }
 .patientSelected, .patientSelected:hover { background: #eff4ee; }
 .patientSelected .patientIdentity strong { color: #173f2a; }
@@ -136,43 +136,43 @@
 /* Patient selection workspace */
 .selectionWorkspace { margin-top: 28px; padding: 25px 26px 17px; border: 1px solid #e1e7df; border-radius: 12px; background: #fffefa; box-shadow: 0 8px 24px rgba(35, 54, 37, .035); }
 .selectionTopline { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-bottom: 21px; border-bottom: 1px solid #edf0eb; }
-.stepLabel { margin: 0 0 8px; color: #72836f; font-size: 10px; font-weight: 750; letter-spacing: .13em; }
+.stepLabel { margin: 0 0 8px; color: #72836f; font-size: 12px; font-weight: 750; letter-spacing: .1em; }
 .page .selectionTopline h2 { margin: 0; color: #294b3b; font-size: 21px; font-weight: 650; letter-spacing: -.025em; }
-.selectionTopline p:last-child { margin: 7px 0 0; color: #778176; font-size: 12px; line-height: 1.5; }
-.selectionCounter { display: flex; flex: 0 0 112px; flex-direction: column; align-items: center; justify-content: center; min-height: 78px; border: 1px solid #dfe8dc; border-radius: 9px; background: #f5f8f2; }
+.selectionTopline p:last-child { margin: 7px 0 0; color: #647163; font-size: 14px; line-height: 1.5; }
+.selectionCounter { display: flex; flex: 0 0 118px; flex-direction: column; align-items: center; justify-content: center; min-height: 78px; border: 1px solid #dfe8dc; border-radius: 9px; background: #f5f8f2; }
 .selectionCounter strong { color: #294b3b; font-size: 25px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .selectionCounter strong span { color: #879284; font-size: 15px; font-weight: 500; }
-.selectionCounter small { margin-top: 5px; color: #778176; font-size: 10px; }
+.selectionCounter small { margin-top: 5px; color: #647163; font-size: 12px; }
 .patientToolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 17px 0 12px; }
 .patientSearch { display: flex; align-items: center; gap: 10px; width: min(470px, 100%); min-height: 42px; padding: 0 12px; border: 1px solid #dce4da; border-radius: 8px; background: #fff; color: #7a8778; }
 .patientSearch:focus-within { border-color: #83a187; box-shadow: 0 0 0 3px rgba(65,119,78,.09); }
-.patientSearch input { width: 100%; border: 0; outline: 0; background: transparent; color: #29372c; font: inherit; font-size: 12px; }
-.patientSearch input::placeholder { color: #9aa397; }
-.directoryCount { color: #879087; font-size: 11px; white-space: nowrap; }
+.patientSearch input { width: 100%; border: 0; outline: 0; background: transparent; color: #29372c; font: inherit; font-size: 14px; }
+.patientSearch input::placeholder { color: #8c9689; }
+.directoryCount { color: #6c776c; font-size: 13px; white-space: nowrap; }
 .patientList { overflow: hidden; border: 1px solid #e5eae3; border-radius: 9px; background: #fff; }
-.patientRow { display: grid; grid-template-columns: 18px 38px minmax(150px, 1fr) minmax(170px, .9fr) 112px; align-items: center; gap: 14px; min-height: 76px; padding: 12px 16px; border-bottom: 1px solid #edf0eb; cursor: pointer; transition: background .15s ease, border-color .15s ease; }
+.patientRow { display: grid; grid-template-columns: 18px 38px minmax(150px, 1fr) minmax(170px, .9fr) 124px; align-items: center; gap: 14px; min-height: 76px; padding: 12px 16px; border-bottom: 1px solid #edf0eb; cursor: pointer; transition: background .15s ease, border-color .15s ease; }
 .patientRow:last-child { border-bottom: 0; }
 .patientRow:hover { background: #f8faf7; }
 .patientRow input { width: 16px; height: 16px; margin: 0; accent-color: #234b35; }
-.patientAvatar { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border: 1px solid #e2e9df; border-radius: 50%; background: #f1f5ef; color: #49644a; font-size: 13px; font-weight: 700; }
-.patientIdentity { display: flex; min-width: 0; flex-direction: column; gap: 5px; }
-.patientIdentity strong { color: #354334; font-size: 13px; font-weight: 650; }
-.patientIdentity small { color: #879087; font-size: 10px; line-height: 1.4; overflow-wrap: anywhere; }
-.patientContact { display: flex; min-width: 0; flex-direction: column; gap: 5px; color: #566456; font-size: 11px; overflow-wrap: anywhere; }
-.patientContact small { color: #879087; font-size: 10px; }
+.patientAvatar { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border: 1px solid #e2e9df; border-radius: 50%; background: #f1f5ef; color: #49644a; font-size: 14px; font-weight: 700; }
+.patientIdentity { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
+.patientIdentity strong { color: #354334; font-size: 15px; font-weight: 650; }
+.patientIdentity small { color: #6c776c; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.patientContact { display: flex; min-width: 0; flex-direction: column; gap: 4px; color: #566456; font-size: 13px; overflow-wrap: anywhere; }
+.patientContact small { color: #6c776c; font-size: 12px; }
 .patientSelected, .patientSelected:hover { background: #f1f6ef; }
 .patientSelected .patientAvatar { border-color: #cbdcc8; background: #e6efe3; color: #31583a; }
 .patientSelected .patientIdentity strong { color: #214a31; }
 .patientDisabled { opacity: .55; cursor: not-allowed; }
-.selectTag, .selectedTag { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; padding: 0 9px; border: 1px solid #e1e7df; border-radius: 6px; color: #6f7b6d; font-size: 10px; font-weight: 650; white-space: nowrap; }
-.selectedTag { border-color: #d2e2ce; background: #eaf2e7; color: #41623f; }
-.directoryMessage { padding: 36px 18px; border: 1px dashed #dce4d9; border-radius: 9px; background: #fafcf9; color: #778176; font-size: 12px; text-align: center; }
-.selectionFootnote { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 14px; color: #879087; font-size: 10px; }
+.selectTag, .selectedTag { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 30px; padding: 0 11px; border: 1px solid #e1e7df; border-radius: 6px; color: #5c6a5a; font-size: 12px; font-weight: 650; white-space: nowrap; }
+.selectedTag { border-color: #d2e2ce; background: #eaf2e7; color: #335431; }
+.directoryMessage { padding: 36px 18px; border: 1px dashed #dce4d9; border-radius: 9px; background: #fafcf9; color: #647163; font-size: 14px; text-align: center; }
+.selectionFootnote { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 14px; color: #6c776c; font-size: 12px; }
 .selectionFootnote span:first-child { display: inline-flex; align-items: center; gap: 6px; }
 .batchProgressLabel { color: #4e5f4b !important; font-weight: 650; }
 .processingActions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 9px; }
 .patientProgress { margin: -3px 0 14px; }
-.patientProgressMeta { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; color: #778176; font-size: 10px; }
+.patientProgressMeta { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; color: #5d6a5c; font-size: 13px; }
 .patientProgressMeta strong { color: #4e5f4b; font-variant-numeric: tabular-nums; }
 .patientProgressTrack { display: block; height: 5px; overflow: hidden; border-radius: 6px; background: #e9eee7; }
 .patientProgressTrack > span { display: block; height: 100%; border-radius: inherit; background: #668260; transition: width .25s ease; }
@@ -237,10 +237,10 @@
   .directoryCount { text-align: right; }
   .patientRow { grid-template-columns: 18px 32px minmax(0, 1fr) auto; gap: 9px; min-height: 68px; padding: 10px 9px; }
   .patientAvatar { width: 31px; height: 31px; }
-  .patientContact { grid-column: 3 / 4; margin-top: -5px; font-size: 10px; }
+  .patientContact { grid-column: 3 / 4; margin-top: -5px; font-size: 12px; }
   .patientContact small { overflow-wrap: anywhere; }
   .patientIdentity { align-self: end; }
-  .selectTag, .selectedTag { grid-column: 4; grid-row: 1 / span 2; padding: 0 7px; font-size: 9px; }
+  .selectTag, .selectedTag { grid-column: 4; grid-row: 1 / span 2; padding: 0 9px; font-size: 12px; }
   .selectionFootnote { align-items: flex-start; flex-direction: column; gap: 7px; }
 }
 

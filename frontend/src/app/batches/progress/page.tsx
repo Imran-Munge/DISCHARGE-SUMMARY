@@ -96,8 +96,8 @@ export default function BatchProgressPage() {
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [retryingItem, setRetryingItem] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState<string | null>(null);
+  const [retryingItems, setRetryingItems] = useState<Record<string, boolean>>({});
+  const [downloadingItems, setDownloadingItems] = useState<Record<string, boolean>>({});
   const [deletingBatch, setDeletingBatch] = useState<string | null>(null);
   const [confirmingBatch, setConfirmingBatch] = useState<PatientBatch | null>(null);
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
@@ -177,8 +177,8 @@ export default function BatchProgressPage() {
   }, { batches: 0, patients: 0, completed: 0, processing: 0, queued: 0, failed: 0, active: 0 }), [batches]);
 
   async function retryPatient(batchId: string, itemId: string) {
-    if (retryingItem) return;
-    setRetryingItem(itemId);
+    if (retryingItems[itemId]) return;
+    setRetryingItems((current) => ({ ...current, [itemId]: true }));
     setError("");
     try {
       await requestJson<PatientBatch>(
@@ -189,7 +189,11 @@ export default function BatchProgressPage() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The patient could not be queued for retry.");
     } finally {
-      setRetryingItem(null);
+      setRetryingItems((current) => {
+        const next = { ...current };
+        delete next[itemId];
+        return next;
+      });
     }
   }
 
@@ -207,8 +211,11 @@ export default function BatchProgressPage() {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [closeDeleteDialog, confirmingBatch]);
 
+  const anyDownloading = Object.keys(downloadingItems).length > 0;
+  const anyRetrying = Object.keys(retryingItems).length > 0;
+
   async function deleteBatch(batch: PatientBatch) {
-    if (deletingBatch || downloading || retryingItem) return;
+    if (deletingBatch || anyDownloading || anyRetrying) return;
     setConfirmingBatch(null);
     setDeletingBatch(batch.id);
     setError("");
@@ -223,8 +230,8 @@ export default function BatchProgressPage() {
   }
 
   async function downloadPatientPdf(item: BatchItem) {
-    if (!item.finalized_pdf_available || !item.finalized_draft_version_id || downloading) return;
-    setDownloading(item.id);
+    if (!item.finalized_pdf_available || !item.finalized_draft_version_id || downloadingItems[item.id]) return;
+    setDownloadingItems((current) => ({ ...current, [item.id]: true }));
     setError("");
     try {
       const result = await requestJson<{ download_url: string }>(
@@ -234,13 +241,17 @@ export default function BatchProgressPage() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The finalized PDF could not be downloaded.");
     } finally {
-      setDownloading(null);
+      setDownloadingItems((current) => {
+        const next = { ...current };
+        delete next[item.id];
+        return next;
+      });
     }
   }
 
   async function downloadBatchZip(batchId: string) {
-    if (downloading) return;
-    setDownloading(batchId);
+    if (downloadingItems[batchId]) return;
+    setDownloadingItems((current) => ({ ...current, [batchId]: true }));
     setError("");
     try {
       const response = await fetch(
@@ -267,7 +278,11 @@ export default function BatchProgressPage() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The ZIP could not be downloaded.");
     } finally {
-      setDownloading(null);
+      setDownloadingItems((current) => {
+        const next = { ...current };
+        delete next[batchId];
+        return next;
+      });
     }
   }
 
@@ -401,20 +416,20 @@ export default function BatchProgressPage() {
                               <button
                                 type="button"
                                 className={styles.retryButton}
-                                disabled={downloading !== null}
+                                disabled={!!downloadingItems[item.id]}
                                 onClick={() => void downloadPatientPdf(item)}
                               >
-                                {downloading === item.id ? "Preparing…" : "Download PDF"}
+                                {downloadingItems[item.id] ? "Preparing…" : "Download PDF"}
                               </button>
                             )}
                             {item.status === "failed" && item.attempt_count < item.max_attempts && (
                               <button
                                 type="button"
                                 className={styles.retryButton}
-                                disabled={retryingItem !== null}
+                                disabled={!!retryingItems[item.id]}
                                 onClick={() => void retryPatient(batch.id, item.id)}
                               >
-                                {retryingItem === item.id ? "Queueing…" : "Retry patient"}
+                                {retryingItems[item.id] ? "Queueing…" : "Retry patient"}
                               </button>
                             )}
                           </div>
@@ -429,10 +444,10 @@ export default function BatchProgressPage() {
                       <button
                         type="button"
                         className={styles.secondaryButton}
-                        disabled={downloading !== null}
+                        disabled={!!downloadingItems[batch.id]}
                         onClick={() => void downloadBatchZip(batch.id)}
                       >
-                        {downloading === batch.id ? "Preparing ZIP…" : `Download approved PDFs (${batch.items.filter((item) => item.finalized_pdf_available).length})`}
+                        {downloadingItems[batch.id] ? "Preparing ZIP…" : `Download approved PDFs (${batch.items.filter((item) => item.finalized_pdf_available).length})`}
                       </button>
                     )}
                     <Link href={`/batches?batch_id=${encodeURIComponent(batch.id)}`} className={styles.textLink}>
@@ -441,7 +456,7 @@ export default function BatchProgressPage() {
                     <button
                       type="button"
                       className={styles.deleteButton}
-                      disabled={deletingBatch !== null || downloading !== null || retryingItem !== null}
+                      disabled={deletingBatch !== null || anyDownloading || anyRetrying}
                       onClick={(event) => { deleteButtonRef.current = event.currentTarget; setConfirmingBatch(batch); }}
                       aria-label={`Delete batch ${batch.id.slice(0, 8)}`}
                     >

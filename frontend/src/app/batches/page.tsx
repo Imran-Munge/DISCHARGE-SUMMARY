@@ -258,21 +258,21 @@ export default function PatientBatchesPage() {
   const [uploadsByItem, setUploadsByItem] = useState<Record<string, UploadRecord[]>>({});
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
-  const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
+  const [uploadingItems, setUploadingItems] = useState<Record<string, boolean>>({});
   const [processing, setProcessing] = useState(false);
-  const [retryingItemId, setRetryingItemId] = useState<string | null>(null);
+  const [retryingItems, setRetryingItems] = useState<Record<string, boolean>>({});
   const [error, setError] = useState("");
+  const [itemErrors, setItemErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
   const [patientQuery, setPatientQuery] = useState("");
   const [activeBatchCount, setActiveBatchCount] = useState<number | null>(null);
   const [pipelineByItem, setPipelineByItem] = useState<Record<string, PipelineStatus>>({});
   const [draftByItem, setDraftByItem] = useState<Record<string, DraftDetails>>({});
   const [workflowBusy, setWorkflowBusy] = useState<Record<string, string>>({});
-  const [expandedItemId, setExpandedItemId] = useState<string | null | undefined>(undefined);
+  const [approvalStepByItem, setApprovalStepByItem] = useState<Record<string, "validating" | "finalizing" | "generating_pdf">>({});
+  const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>({});
   const [unsavedEditsByItem, setUnsavedEditsByItem] = useState<Record<string, { sectionKey: string; text: string }>>({});
   const [pdfStateByItem, setPdfStateByItem] = useState<Record<string, PdfState>>({});
-  const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
-  const [acknowledgeFindings, setAcknowledgeFindings] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -381,8 +381,38 @@ export default function PatientBatchesPage() {
 
   const pollingBatchId = batch?.id;
   const pollingBatchStatus = batch?.status;
+  const hasPendingUploadScans = !!batch && batch.status === "created" && batch.items.some((item) => {
+    const records = uploadsByItem[item.id] || [];
+    return records.some((record) => !record.processing_eligible && record.status !== "rejected");
+  });
+  const hasPendingPdfs = !!batch && batch.items.some((item) =>
+    item.pdf_status === "pending" || pdfStateByItem[item.id]?.status === "generating"
+  );
+
   useEffect(() => {
-    if (!pollingBatchId || !["queued", "processing"].includes(pollingBatchStatus || "")) return;
+    if (!pollingBatchId || !hasPendingUploadScans) return;
+    let active = true;
+    let inFlight = false;
+    const pollUploads = async () => {
+      if (inFlight || !batch) return;
+      inFlight = true;
+      try {
+        await loadBatchUploads(batch);
+      } catch {
+        // Keep last known upload state on transient network errors.
+      } finally {
+        inFlight = false;
+      }
+    };
+    const intervalId = window.setInterval(() => { if (active) void pollUploads(); }, 2500);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, [batch, hasPendingUploadScans, loadBatchUploads, pollingBatchId]);
+
+  useEffect(() => {
+    if (!pollingBatchId || (!["queued", "processing"].includes(pollingBatchStatus || "") && !hasPendingPdfs)) return;
     let active = true;
     let inFlight = false;
     const poll = async () => {
@@ -403,12 +433,12 @@ export default function PatientBatchesPage() {
         inFlight = false;
       }
     };
-    const intervalId = window.setInterval(() => { void poll(); }, 1000);
+    const intervalId = window.setInterval(() => { void poll(); }, 1500);
     return () => {
       active = false;
       window.clearInterval(intervalId);
     };
-  }, [pollingBatchId, pollingBatchStatus, refreshPatientWorkflow]);
+  }, [hasPendingPdfs, pollingBatchId, pollingBatchStatus, refreshPatientWorkflow]);
 
   async function startBatchProcessing() {
     if (!batch || processing || batch.status !== "created") return;
@@ -454,9 +484,19 @@ export default function PatientBatchesPage() {
   async function withWorkflowAction(itemId: string, action: string, operation: () => Promise<void>) {
     if (workflowBusy[itemId]) return;
     setError("");
+    setItemErrors((current) => {
+      if (!current[itemId]) return current;
+      const next = { ...current };
+      delete next[itemId];
+      return next;
+    });
     setWorkflowBusy((current) => ({ ...current, [itemId]: action }));
     try { await operation(); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "The patient workflow action failed."); }
+    catch (cause) {
+      const message = cause instanceof Error ? cause.message : "The patient workflow action failed.";
+      setError(message);
+      setItemErrors((current) => ({ ...current, [itemId]: message }));
+    }
     finally { setWorkflowBusy((current) => { const next = { ...current }; delete next[itemId]; return next; }); }
   }
 
@@ -522,41 +562,76 @@ export default function PatientBatchesPage() {
     });
   }
 
-  async function startPatientReview(item: BatchItem) {
+  async function approveAndGeneratePdf(item: BatchItem) {
     const draft = draftByItem[item.id];
     if (!draft) return;
-    await withWorkflowAction(item.id, "review", async () => {
-      const result = await requestJson<{ id: string; summary: { status: string } | null }>(
-        `/v1/encounters/${encodeURIComponent(item.encounter.id)}/doctor-review${workflowRequestQuery(draft)}`,
-        { method: "POST" },
-      );
-      if (result.id !== item.encounter.id || result.summary?.status !== "in_review") throw new Error("The server did not confirm doctor review for this patient.");
-      await refreshPatientWorkflow(item);
-    });
-  }
-
-  async function decidePatientReview(item: BatchItem, decision: "approved" | "requested_changes") {
-    const draft = draftByItem[item.id];
-    if (!draft) return;
-    const blocking = draft.validation_issues.some((issue) => ["error", "critical"].includes(issue.severity.toLowerCase()));
-    if (decision === "approved" && blocking && !acknowledgeFindings[item.id]) {
-      setError(`Review the clinical findings and explicitly acknowledge them before approving ${item.patient.name}'s summary.`);
+    if (unsavedEditsByItem[item.id]) {
+      const msg = "Save or cancel your active section edit before approving.";
+      setError(msg);
+      setItemErrors((current) => ({ ...current, [item.id]: msg }));
       return;
     }
-    await withWorkflowAction(item.id, decision, async () => {
-      const result = await requestJson<{ id: string; draft_version_id: string; summary: { status: string } | null }>(
-        `/v1/encounters/${encodeURIComponent(item.encounter.id)}/doctor-review${workflowRequestQuery(draft)}`,
-        { method: "PATCH", body: JSON.stringify({ decision, comments: reviewComments[item.id] || null, expected_content_revision: draft.content_revision, acknowledge_unresolved_findings: decision === "approved" && blocking }) },
-      );
-      const expected = decision === "approved" ? "approved" : "draft";
-      if (result.id !== item.encounter.id || result.draft_version_id !== draft.draft_version_id || result.summary?.status !== expected) throw new Error("The server did not confirm this patient's review decision.");
-      await refreshPatientWorkflow(item);
-      if (decision === "approved") await generatePatientPdf(item, draft.draft_version_id);
-      else setNotice(`${item.patient.name}'s summary was returned for changes.`);
+    await withWorkflowAction(item.id, "approve_pdf", async () => {
+      try {
+        // 1. Validate summary against the current draft revision
+        setApprovalStepByItem((current) => ({ ...current, [item.id]: "validating" }));
+        const valResult = await requestJson<{
+          encounter_id: string;
+          draft_version_id: string;
+          content_revision: number;
+          status: string;
+          issues: Array<{ severity: string; field: string; description: string; source_references: string[]; section: string | null }>;
+        }>(
+          `/v1/encounters/${encodeURIComponent(item.encounter.id)}/validate${workflowRequestQuery(draft)}`,
+          { method: "POST" },
+        );
+        if (valResult.encounter_id !== item.encounter.id || valResult.draft_version_id !== draft.draft_version_id) {
+          throw new Error("The validation response did not match this patient's draft.");
+        }
+
+        // 2. Save approval / finalize directly (accessible to any authorized hospital user)
+        setApprovalStepByItem((current) => ({ ...current, [item.id]: "finalizing" }));
+        const issuesToCheck = valResult.issues || draft.validation_issues || [];
+        const hasBlocking = issuesToCheck.some((issue) => ["error", "critical"].includes(issue.severity.toLowerCase()));
+        const finalizeResult = await requestJson<{ id: string; draft_version_id: string; summary: { status: string } | null }>(
+          `/v1/encounters/${encodeURIComponent(item.encounter.id)}/finalize`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              draft_version_id: draft.draft_version_id,
+              expected_content_revision: draft.content_revision,
+              acknowledge_unresolved_findings: hasBlocking,
+            }),
+          },
+        );
+        if (
+          finalizeResult.id !== item.encounter.id
+          || finalizeResult.draft_version_id !== draft.draft_version_id
+          || finalizeResult.summary?.status !== "finalized"
+        ) {
+          throw new Error("The server did not confirm approval for this patient's summary.");
+        }
+        setDraftByItem((current) => ({
+          ...current,
+          [item.id]: current[item.id] ? { ...current[item.id], summary_status: "finalized" } : current[item.id],
+        }));
+
+        // 3. Generate and persist PDF in storage
+        setApprovalStepByItem((current) => ({ ...current, [item.id]: "generating_pdf" }));
+        await generatePatientPdf(item, draft.draft_version_id, false);
+        await refreshPatientWorkflow(item);
+        setNotice(`${item.patient.name}'s summary is approved and the PDF is ready to download.`);
+      } finally {
+        setApprovalStepByItem((current) => {
+          const next = { ...current };
+          delete next[item.id];
+          return next;
+        });
+      }
     });
   }
 
-  async function generatePatientPdf(item: BatchItem, draftVersionId?: string) {
+  async function generatePatientPdf(item: BatchItem, draftVersionId?: string, autoDownload = false) {
     const version = draftVersionId || draftByItem[item.id]?.draft_version_id || item.finalized_draft_version_id || item.pdf_draft_version_id;
     if (!version) throw new Error("No persisted draft version is available for this patient.");
     setPdfStateByItem((current) => ({ ...current, [item.id]: { status: "generating", failureReason: null, draftVersionId: version } }));
@@ -579,7 +654,7 @@ export default function PatientBatchesPage() {
       }
       if (result.status !== "completed") {
         setPdfStateByItem((current) => ({ ...current, [item.id]: { status: "generating", failureReason: null, draftVersionId: version } }));
-        setNotice(`${item.patient.name}'s PDF generation is in progress. Refresh patient status to check again.`);
+        setNotice(`${item.patient.name}'s PDF generation is in progress.`);
         return;
       }
       setPdfStateByItem((current) => ({ ...current, [item.id]: { status: "completed", failureReason: null, draftVersionId: version } }));
@@ -587,7 +662,9 @@ export default function PatientBatchesPage() {
         const refreshedBatch = await requestJson<PatientBatch>(`/v1/batches/${encodeURIComponent(batch.id)}`);
         setBatch(refreshedBatch);
       }
-      await downloadExistingPatientPdf(item, version);
+      if (autoDownload) {
+        await downloadExistingPatientPdf(item, version);
+      }
     } catch (cause) {
       const reason = cause instanceof Error ? cause.message : "PDF generation failed.";
       setPdfStateByItem((current) => {
@@ -639,9 +716,15 @@ export default function PatientBatchesPage() {
   }
 
   async function retryBatchItem(itemId: string) {
-    if (!batch || retryingItemId) return;
+    if (!batch || retryingItems[itemId]) return;
     setError("");
-    setRetryingItemId(itemId);
+    setItemErrors((current) => {
+      if (!current[itemId]) return current;
+      const next = { ...current };
+      delete next[itemId];
+      return next;
+    });
+    setRetryingItems((current) => ({ ...current, [itemId]: true }));
     try {
       const updated = await requestJson<PatientBatch>(
         `/v1/batches/${encodeURIComponent(batch.id)}/items/${encodeURIComponent(itemId)}/retry`,
@@ -650,9 +733,15 @@ export default function PatientBatchesPage() {
       setBatch(updated);
       setNotice("The selected patient's job was queued for an individual retry.");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The patient could not be re-queued.");
+      const message = cause instanceof Error ? cause.message : "The patient could not be re-queued.";
+      setError(message);
+      setItemErrors((current) => ({ ...current, [itemId]: message }));
     } finally {
-      setRetryingItemId(null);
+      setRetryingItems((current) => {
+        const next = { ...current };
+        delete next[itemId];
+        return next;
+      });
     }
   }
 
@@ -718,11 +807,17 @@ export default function PatientBatchesPage() {
   }
 
   async function uploadPatientFiles(item: BatchItem) {
-    if (!batch || uploadingItemId) return;
+    if (!batch || uploadingItems[item.id]) return;
     const pending = (queuedFiles[item.id] || []).filter((entry) => entry.status === "ready" || entry.status === "failed");
     if (!pending.length) return;
     setError("");
-    setUploadingItemId(item.id);
+    setItemErrors((current) => {
+      if (!current[item.id]) return current;
+      const next = { ...current };
+      delete next[item.id];
+      return next;
+    });
+    setUploadingItems((current) => ({ ...current, [item.id]: true }));
     try {
       const { uploadDocumentFile } = await import("../lib/document-upload-flow.js");
       for (const entry of pending) {
@@ -757,9 +852,15 @@ export default function PatientBatchesPage() {
       }
       await loadBatchUploads(batch);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Upload status could not be refreshed.");
+      const message = cause instanceof Error ? cause.message : "Upload status could not be refreshed.";
+      setError(message);
+      setItemErrors((current) => ({ ...current, [item.id]: message }));
     } finally {
-      setUploadingItemId(null);
+      setUploadingItems((current) => {
+        const next = { ...current };
+        delete next[item.id];
+        return next;
+      });
     }
   }
 
@@ -795,9 +896,10 @@ export default function PatientBatchesPage() {
       && !records.some((record) => !record.processing_eligible && record.status !== "rejected")
       && !pendingLocalFiles;
   }).length ?? 0;
+  const anyUploading = Object.keys(uploadingItems).length > 0;
   const canStartBatch = !!batch && batch.status === "created"
     && batch.items.length > 0 && readyPatientsCount === batch.items.length
-    && uploadingItemId === null;
+    && !anyUploading;
 
   return (
     <main className={styles.page}>
@@ -915,12 +1017,7 @@ export default function PatientBatchesPage() {
                   <span>{batch.status === "created" ? "patients ready" : "completed"}</span>
                 </div>
               </div>
-              {batch.status === "created" ? (
-                <div className={styles.uploadHint}>
-                  <Icon name="info" size={18} />
-                  <span><strong>Before you start</strong> Every patient needs at least one uploaded document with a completed security check. Files are never shared between patients.</span>
-                </div>
-              ) : (
+              {batch.status === "created" ? null : (
                 <>
                   <div className={styles.processingActions}>
                     {batch.items.some((item) => item.finalized_pdf_available) && (
@@ -960,7 +1057,6 @@ export default function PatientBatchesPage() {
                         : files.length > 0 ? "Uploaded — checking" : "Needs documents";
                 const pipeline = pipelineByItem[item.id];
                 const draft = draftByItem[item.id];
-                const canReview = true;
                 const patientStages = PIPELINE_STAGE_LABELS.map(([stage]) => pipeline?.stage_statuses?.[stage] || "waiting");
                 // Optional stages (such as audio transcription for a
                 // document-only batch) must not inflate visible progress.
@@ -972,23 +1068,29 @@ export default function PatientBatchesPage() {
                   : item.status === "queued" ? 0
                     : item.status === "failed" ? Math.max(5, Math.round((finishedStages / stageCount) * 100))
                       : Math.round(((finishedStages + activeStages * 0.5) / stageCount) * 100);
-                const blockingFindings = (draft?.validation_issues || []).some((issue) => ["error", "critical"].includes(issue.severity.toLowerCase()));
                 const editable = !!draft && ["draft", "in_review"].includes(draft.summary_status);
                 const activeEdit = unsavedEditsByItem[item.id] || null;
                 const editingThisPatient = activeEdit !== null;
-                const resolvedExpandedId = expandedItemId === undefined ? (batch.items[0]?.id ?? null) : expandedItemId;
-                const isExpanded = resolvedExpandedId === item.id;
+                const hasExplicitExpandState = Object.keys(expandedItems).length > 0;
+                const isExpanded = hasExplicitExpandState ? !!expandedItems[item.id] : patientIndex === 0;
                 const validationInfo = clinicalValidationInfo(draft, pipeline);
                 const stageLabel = batch.status === "created" ? patientUploadLabel : currentProcessingStageLabel(item, pipeline);
                 const pdfInfo = pdfAvailabilityInfo(item, pdfStateByItem[item.id]);
                 const effectiveSummaryStatus = draft?.summary_status || item.summary_status;
+                const isApprovedOrFinalized = effectiveSummaryStatus === "approved" || effectiveSummaryStatus === "finalized";
                 const clinicalReviewLabel = batch.status === "created"
                   ? patientUploadLabel
-                  : effectiveSummaryStatus === "approved" || effectiveSummaryStatus === "finalized"
-                    ? effectiveSummaryStatus.replace(/_/g, " ")
-                    : effectiveSummaryStatus === "in_review"
-                      ? "In review"
-                      : validationInfo.label;
+                  : pdfInfo.tone === "ready"
+                    ? "Completed"
+                    : isApprovedOrFinalized
+                      ? "Approved"
+                      : item.status === "completed" && draft
+                        ? "Ready to approve"
+                        : validationInfo.label;
+                const approvalStep = approvalStepByItem[item.id];
+                const isUploadingThisPatient = !!uploadingItems[item.id];
+                const isRetryingThisPatient = !!retryingItems[item.id];
+                const itemError = itemErrors[item.id];
 
                 return (
                   <section className={`${styles.patientUpload} ${isExpanded ? styles.patientExpanded : styles.patientCollapsed}`} key={item.id}>
@@ -996,7 +1098,12 @@ export default function PatientBatchesPage() {
                       type="button"
                       className={styles.patientRowTrigger}
                       aria-expanded={isExpanded}
-                      onClick={() => setExpandedItemId(isExpanded ? null : item.id)}
+                      onClick={() => setExpandedItems((current) => {
+                        const base = Object.keys(current).length > 0
+                          ? current
+                          : Object.fromEntries(batch.items.map((entry, idx) => [entry.id, idx === 0]));
+                        return { ...base, [item.id]: !isExpanded };
+                      })}
                     >
                       <div className={styles.patientRowIdentity}>
                         <span className={styles.patientStep}>PATIENT {patientIndex + 1} OF {batch.items.length}</span>
@@ -1005,7 +1112,7 @@ export default function PatientBatchesPage() {
                       </div>
                       <div className={styles.patientRowMeta}>
                         <div className={styles.rowMetric}>
-                          <span>Processing</span>
+                          <span>Status</span>
                           <strong className={styles.rowStatusPill}>{itemStatusLabel(item.status)}</strong>
                         </div>
                         <div className={styles.rowMetric}>
@@ -1013,12 +1120,12 @@ export default function PatientBatchesPage() {
                           <strong>{batch.status === "created" ? (readyCount > 0 ? "100%" : "0%") : `${itemProgress}%`}</strong>
                         </div>
                         <div className={styles.rowMetric}>
-                          <span>Current stage</span>
+                          <span>Stage</span>
                           <strong>{stageLabel}</strong>
                         </div>
                         <div className={styles.rowMetric}>
-                          <span>Clinical review</span>
-                          <strong className={`${styles.validationTone} ${styles[`tone_${validationInfo.tone}`]}`}>{clinicalReviewLabel}</strong>
+                          <span>Next action</span>
+                          <strong className={`${styles.validationTone} ${styles[`tone_${pdfInfo.tone === "ready" ? "passed" : validationInfo.tone}`]}`}>{clinicalReviewLabel}</strong>
                         </div>
                         <div className={styles.rowMetric}>
                           <span>PDF</span>
@@ -1030,21 +1137,22 @@ export default function PatientBatchesPage() {
 
                     {isExpanded && (
                       <div className={styles.patientAccordionBody}>
-                        {batch.status !== "created" && (
+                        {itemError && <p className={styles.error} role="alert">{itemError}</p>}
+                        {batch.status !== "created" && item.status === "failed" && (
                           <div className={styles.itemProcessingRow}>
                             <div>
                               <span className={styles.itemStatus}>{itemStatusLabel(item.status)}</span>
-                              {item.status !== "selected" && <small>Attempt {item.attempt_count} of {item.max_attempts}</small>}
+                              <small>Attempt {item.attempt_count} of {item.max_attempts}</small>
                               {item.last_error_code && <small className={styles.itemErrorCode}>Issue: {item.last_error_code.replace(/_/g, " ")}</small>}
                             </div>
-                            {item.status === "failed" && item.attempt_count < item.max_attempts && (
+                            {item.attempt_count < item.max_attempts && (
                               <button
                                 type="button"
                                 className={styles.secondaryButton}
-                                disabled={retryingItemId !== null}
+                                disabled={isRetryingThisPatient}
                                 onClick={() => void retryBatchItem(item.id)}
                               >
-                                {retryingItemId === item.id ? "Queueing retry…" : "Retry this patient"}
+                                {isRetryingThisPatient ? "Queueing retry…" : "Retry this patient"}
                               </button>
                             )}
                           </div>
@@ -1058,12 +1166,12 @@ export default function PatientBatchesPage() {
 
                         {batch.status === "created" && (
                           <>
-                            <p className={styles.patientInstruction}>Choose the documents that belong to {item.patient.name}. You can select multiple files.</p>
+                            <p className={styles.patientInstruction}>Add clinical documents for {item.patient.name}.</p>
                             <label
                               className={styles.filePicker}
-                              onDragOver={(event) => { if (uploadingItemId !== item.id) event.preventDefault(); }}
+                              onDragOver={(event) => { if (!isUploadingThisPatient) event.preventDefault(); }}
                               onDrop={(event) => {
-                                if (uploadingItemId === item.id) return;
+                                if (isUploadingThisPatient) return;
                                 event.preventDefault();
                                 addFiles(item.id, event.dataTransfer.files);
                               }}
@@ -1078,7 +1186,7 @@ export default function PatientBatchesPage() {
                                 multiple
                                 accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg,.tif,.tiff,.webp"
                                 onChange={(event) => { addFiles(item.id, event.target.files); event.target.value = ""; }}
-                                disabled={uploadingItemId === item.id}
+                                disabled={isUploadingThisPatient}
                               />
                             </label>
                           </>
@@ -1138,18 +1246,22 @@ export default function PatientBatchesPage() {
                               <button
                                 type="button"
                                 className={styles.secondaryButton}
-                                disabled={uploadingItemId !== null}
-                                onClick={() => void loadBatchUploads(batch).catch((cause) => setError(cause instanceof Error ? cause.message : "Security check status could not be refreshed."))}
+                                disabled={isUploadingThisPatient}
+                                onClick={() => void loadBatchUploads(batch).catch((cause) => {
+                                  const msg = cause instanceof Error ? cause.message : "Security check status could not be refreshed.";
+                                  setError(msg);
+                                  setItemErrors((current) => ({ ...current, [item.id]: msg }));
+                                })}
                               >
                                 Refresh security check
                               </button>
                               <button
                                 type="button"
                                 className={styles.primaryButton}
-                                disabled={uploadingItemId !== null || !files.some((entry) => entry.status === "ready" || entry.status === "failed")}
+                                disabled={isUploadingThisPatient || !files.some((entry) => entry.status === "ready" || entry.status === "failed")}
                                 onClick={() => void uploadPatientFiles(item)}
                               >
-                                {uploadingItemId === item.id ? "Uploading files…" : pendingFileCount > 0 ? "Upload " + pendingFileCount + " selected " + (pendingFileCount === 1 ? "file" : "files") : "Upload selected files"}
+                                {isUploadingThisPatient ? "Uploading files…" : pendingFileCount > 0 ? "Upload " + pendingFileCount + " selected " + (pendingFileCount === 1 ? "file" : "files") : "Upload selected files"}
                               </button>
                             </div>
                           </div>
@@ -1272,35 +1384,44 @@ export default function PatientBatchesPage() {
                                     );
                                   })}
                                 </div>
-                                {draft.summary_status === "draft" && !canReview && (
-                                  <p className={styles.workflowMessage}>
-                                    You can start the review, record your approval or request changes, and continue to PDF generation from this account.
-                                  </p>
-                                )}
-                                {draft.summary_status === "draft" && canReview && !validationInfo.isCurrent && (
-                                  <p className={styles.workflowMessage}>
-                                    Run or re-run clinical validation for this exact draft revision before starting doctor review. Critical findings can still be reviewed by a doctor, but unresolved findings must be explicitly acknowledged before approval.
-                                  </p>
-                                )}
-                                {canReview && draft.summary_status === "draft" && (
-                                  <button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id] || editingThisPatient || !validationInfo.isCurrent} onClick={() => void startPatientReview(item)}>
-                                    {workflowBusy[item.id] === "review" ? "Starting review…" : "Start review"}
-                                  </button>
-                                )}
-                                {canReview && draft.summary_status === "in_review" && (
+                                {editable && (
                                   <div className={styles.approvalPanel}>
-                                    <label className={styles.reviewComments}>Review comments<textarea value={reviewComments[item.id] || ""} onChange={(event) => setReviewComments((current) => ({ ...current, [item.id]: event.target.value }))} placeholder="Optional comments for this patient's review" /></label>
-                                    {blockingFindings && <label className={styles.acknowledge}><input type="checkbox" checked={!!acknowledgeFindings[item.id]} onChange={(event) => setAcknowledgeFindings((current) => ({ ...current, [item.id]: event.target.checked }))} /> I reviewed and acknowledge the unresolved clinical findings for this patient.</label>}
+                                    {editingThisPatient && (
+                                      <p className={styles.workflowMessage}>Save or cancel your active section edit before approving.</p>
+                                    )}
+                                    {approvalStep && (
+                                      <p className={styles.workflowMessage} role="status">
+                                        {approvalStep === "validating"
+                                          ? "Step 1 of 3: Validating clinical summary…"
+                                          : approvalStep === "finalizing"
+                                            ? "Step 2 of 3: Saving approval…"
+                                            : "Step 3 of 3: Generating and storing PDF…"}
+                                      </p>
+                                    )}
                                     <div className={styles.sectionActions}>
-                                      <button type="button" className={styles.secondaryButton} disabled={!!workflowBusy[item.id] || editingThisPatient} onClick={() => void decidePatientReview(item, "requested_changes")}>Request changes</button>
-                                      <button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id] || editingThisPatient || (blockingFindings && !acknowledgeFindings[item.id])} onClick={() => void decidePatientReview(item, "approved")}>{workflowBusy[item.id] === "approved" ? "Approving…" : "Approve and generate PDF"}</button>
+                                      <button
+                                        type="button"
+                                        className={styles.primaryButton}
+                                        disabled={!!workflowBusy[item.id] || editingThisPatient}
+                                        onClick={() => void approveAndGeneratePdf(item)}
+                                      >
+                                        {approvalStep === "validating"
+                                          ? "Validating summary…"
+                                          : approvalStep === "finalizing"
+                                            ? "Saving approval…"
+                                            : approvalStep === "generating_pdf"
+                                              ? "Generating PDF…"
+                                              : "Approve and Generate PDF"}
+                                      </button>
                                     </div>
                                   </div>
                                 )}
-                                {(draft.summary_status === "approved" || draft.summary_status === "finalized") && (
+                                {isApprovedOrFinalized && (
                                   <div className={styles.pdfStatusCard}>
                                     <div className={styles.pdfStatusCopy}>
-                                      <span className={`${styles.pdfTone} ${styles[`pdf_${pdfInfo.tone}`]}`}>{pdfInfo.label}</span>
+                                      <span className={`${styles.pdfTone} ${styles[`pdf_${pdfInfo.tone}`]}`}>
+                                        {pdfInfo.tone === "ready" ? "✓ Approved & PDF ready" : pdfInfo.label}
+                                      </span>
                                       {pdfInfo.tone === "failed" && pdfInfo.failureReason && (
                                         <p className={styles.pdfFailureText}>{pdfInfo.failureReason}</p>
                                       )}
@@ -1310,21 +1431,24 @@ export default function PatientBatchesPage() {
                                     </div>
                                     <div className={styles.pdfActions}>
                                       {pdfInfo.tone === "ready" ? (
-                                        <button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id]} onClick={() => void withWorkflowAction(item.id, "pdf", () => downloadExistingPatientPdf(item))}>
-                                          {workflowBusy[item.id] === "pdf" ? "Preparing download…" : "Download approved PDF"}
-                                        </button>
+                                        <>
+                                          <button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id]} onClick={() => void withWorkflowAction(item.id, "pdf", () => downloadExistingPatientPdf(item))}>
+                                            {workflowBusy[item.id] === "pdf" ? "Preparing download…" : "Download PDF"}
+                                          </button>
+                                          <Link
+                                            href={`/pdf-download/${encodeURIComponent(item.encounter.id)}?draft_version_id=${encodeURIComponent(item.finalized_draft_version_id || draft.draft_version_id)}&batch_id=${encodeURIComponent(batch.id)}&batch_item_id=${encodeURIComponent(item.id)}`}
+                                            className={styles.secondaryButton}
+                                          >
+                                            Open download page
+                                          </Link>
+                                        </>
                                       ) : (
                                         <button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id] || pdfInfo.tone === "generating"} onClick={() => void withWorkflowAction(item.id, "pdf", () => generatePatientPdf(item))}>
-                                          {workflowBusy[item.id] === "pdf" || pdfInfo.tone === "generating" ? "Generating PDF…" : pdfInfo.tone === "failed" ? "Retry PDF generation" : "Generate approved PDF"}
+                                          {workflowBusy[item.id] === "pdf" || pdfInfo.tone === "generating" ? "Generating PDF…" : pdfInfo.tone === "failed" ? "Retry PDF generation" : "Generate PDF"}
                                         </button>
                                       )}
                                     </div>
                                   </div>
-                                )}
-                                {draft.summary_status === "in_review" && !canReview && (
-                                  <p className={styles.workflowMessage}>
-                                    Review is in progress. You can record the approval decision or request changes here.
-                                  </p>
                                 )}
                               </>
                             ) : item.status === "completed" ? <p className={styles.workflowMessage}>Processing completed. Loading the persisted draft and validation results…</p> : null}
@@ -1354,7 +1478,7 @@ export default function PatientBatchesPage() {
                 </button>
               </div>
             )}
-            <p className={styles.mappingNotice}>Patient documents stay separate. Each patient needs at least one document that passes security validation before processing can start.</p>
+            <div style={{ marginBottom: "24px" }} />
           </>
         )}
       </section>
