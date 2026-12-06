@@ -803,6 +803,21 @@ class DoctorReviewContractTests(unittest.TestCase):
         self.assertEqual(edited.status_code, 200, edited.text)
         self.assertIn("Doctor-edited provisional diagnosis", edited.json()["text"])
 
+        stale_approval = self._patch("approved", json_body={
+            "decision": "approved",
+            "comments": "Reviewed",
+            "acknowledge_unresolved_findings": True,
+        })
+        self.assertEqual(stale_approval.status_code, 409, stale_approval.text)
+        self.assertIn("out of date", stale_approval.json()["detail"].lower())
+
+        revalidated = self.client.post(
+            f"/v1/encounters/{self.encounter.id}/validate?draft_version_id={self.draft_version.id}",
+            headers={"Origin": "http://localhost:3000"},
+        )
+        self.assertEqual(revalidated.status_code, 200, revalidated.text)
+        self.assertTrue(revalidated.json()["executed"])
+
         missing_acknowledgment = self._patch(
             "approved", json_body={"decision": "approved", "comments": "Reviewed"}
         )
