@@ -102,6 +102,6 @@ test("batch workspace allows the signed-in hospital user to review and approve, 
   assert.doesNotMatch(page, /doctorTenantIds|doctorCanReview|A doctor in this hospital must/);
   assert.match(page, /Start review/);
   assert.match(page, /Approve and generate PDF/);
-  assert.match(page, /!validationInfo\\.isCurrent/);
+  assert.match(page, /!validationInfo\.isCurrent/);
   assert.match(page, /unresolved findings must be explicitly acknowledged before approval/);
 });
