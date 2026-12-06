@@ -711,7 +711,9 @@ def initiate_doctor_review(
     review record. Only draft summaries can be sent to review.
     """
     tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
-    membership = require_tenant_membership(db, identity, tenant_id, allowed_roles={"doctor"})
+    membership = require_tenant_membership(
+        db, identity, tenant_id, allowed_roles={"doctor", "medical_staff", "hospital_admin"}
+    )
     encounter = _get(db, encounter_id, tenant_id)
     db.execute(
         select(Encounter.id)
@@ -842,7 +844,9 @@ def decide_doctor_review(
     decision = payload.decision
     comments = payload.comments
     tenant_id = db.info.get("tenant_id") or get_tenant_id_from_db(db, identity.user.id)
-    membership = require_tenant_membership(db, identity, tenant_id, allowed_roles={"doctor"})
+    membership = require_tenant_membership(
+        db, identity, tenant_id, allowed_roles={"doctor", "medical_staff", "hospital_admin"}
+    )
     encounter = _get(db, encounter_id, tenant_id)
     db.execute(
         select(Encounter.id)
