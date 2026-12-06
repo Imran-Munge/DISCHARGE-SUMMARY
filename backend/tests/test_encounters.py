@@ -1574,6 +1574,10 @@ class PipelineStatusContractTests(unittest.TestCase):
         self.assertIsNone(data["draft_version_id"])
         self.assertFalse(data["can_proceed_to_doctor_review"])
         self.assertFalse(data["pdf_eligible"])
+        self.assertEqual(data["stage_statuses"]["extract_documents"], "waiting")
+        self.assertEqual(data["stage_statuses"]["normalize"], "waiting")
+        self.assertEqual(data["stage_statuses"]["generate"], "waiting")
+        self.assertEqual(data["stage_statuses"]["transcribe_audio"], "not_applicable")
 
     def test_historical_null_records_plus_retried_queued_job_no_draft_exposed(self):
         """Historical NULL-execution records + a retried queued job (execution_id
