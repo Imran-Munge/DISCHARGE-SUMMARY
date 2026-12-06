@@ -755,7 +755,7 @@ class DoctorReviewContractTests(unittest.TestCase):
         response = self._patch("approved", json_body={"decision": "approved"})
         self.assertEqual(response.status_code, 409, response.text)
 
-    def test_staff_cannot_initiate_or_decide_review(self):
+    def test_medical_staff_can_initiate_and_approve_review(self):
         membership = self.db.scalar(select(TenantMembership).where(
             TenantMembership.tenant_id == self.tenant.id,
             TenantMembership.user_id == self.doctor.id,
@@ -764,8 +764,34 @@ class DoctorReviewContractTests(unittest.TestCase):
         self.summary.status = "draft"
         self.db.delete(self.review)
         self.db.commit()
-        self.assertEqual(self._post().status_code, 403)
-        self.assertEqual(self._patch("approved", json_body={"decision": "approved"}).status_code, 403)
+
+        started = self._post()
+        self.assertEqual(started.status_code, 200, started.text)
+        self.assertEqual(started.json()["summary"]["status"], "in_review")
+
+        approved = self._patch("approved", json_body={"decision": "approved"})
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.assertEqual(approved.json()["summary"]["status"], "approved")
+        review = self._latest_review()
+        self.assertEqual(review.decision, "approved")
+        self.assertEqual(review.reviewer_user_id, self.doctor.id)
+
+    def test_hospital_admin_can_initiate_and_approve_review(self):
+        membership = self.db.scalar(select(TenantMembership).where(
+            TenantMembership.tenant_id == self.tenant.id,
+            TenantMembership.user_id == self.doctor.id,
+        ))
+        membership.role = "hospital_admin"
+        self.summary.status = "draft"
+        self.db.delete(self.review)
+        self.db.commit()
+
+        started = self._post()
+        self.assertEqual(started.status_code, 200, started.text)
+        approved = self._patch("approved", json_body={"decision": "approved"})
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.assertEqual(approved.json()["summary"]["status"], "approved")
+        self.assertEqual(self._latest_review().reviewer_user_id, self.doctor.id)
 
     def test_validation_findings_allow_review_and_require_approval_acknowledgment(self):
         self.summary.status = "draft"
@@ -842,7 +868,7 @@ class DoctorReviewContractTests(unittest.TestCase):
 
     def test_medical_staff_can_edit_draft_sections_for_finalization(self):
         """Appropriately authorized hospital users can edit draft sections as part of
-        the finalization workflow (doctor review/approval remains doctor-only)."""
+        the finalization and approval workflow."""
         membership = self.db.scalar(select(TenantMembership).where(
             TenantMembership.tenant_id == self.tenant.id,
             TenantMembership.user_id == self.doctor.id,
