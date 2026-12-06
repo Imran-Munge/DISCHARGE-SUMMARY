@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
@@ -53,6 +54,10 @@ class PatientBatchItemResponse(BaseModel):
     finished_at: datetime | None = None
     finalized_pdf_available: bool = False
     finalized_draft_version_id: UUID | None = None
+    summary_status: str | None = None
+    pdf_status: Literal["none", "pending", "completed", "failed"] = "none"
+    pdf_failure_reason: str | None = None
+    pdf_draft_version_id: UUID | None = None
     created_at: datetime
 
 
