@@ -13,6 +13,29 @@ const API = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").re
 const MAX_PATIENTS = 5;
 const MAX_ACTIVE_BATCHES = 3;
 const ACTIVE_BATCH_STATUSES = new Set(["created", "queued", "processing", "partially_failed"]);
+const PIPELINE_STAGE_LABELS = [
+  ["build_context", "Prepare patient context"],
+  ["extract_documents", "Extract documents"],
+  ["ocr", "Read scanned pages (OCR)"],
+  ["transcribe_audio", "Transcribe audio"],
+  ["normalize", "Normalize clinical data"],
+  ["generate_provider", "Prepare summary engine"],
+  ["generate", "Generate discharge summary"],
+  ["validate", "Validate clinical summary"],
+] as const;
+
+function pipelineStageLabel(status: string): string {
+  const labels: Record<string, string> = {
+    success: "Completed", valid: "Passed", info_only: "Passed",
+    warnings: "Review findings", critical: "Needs attention", errors: "Needs attention",
+    running: "In progress", pending: "Waiting", waiting: "Waiting",
+    queued: "Queued", not_started: "Waiting", not_applicable: "Not needed",
+    skipped: "Not needed", not_verified: "Not verified", blocked: "Blocked",
+    failed: "Failed", error: "Failed",
+  };
+  return labels[status] || status.replace(/_/g, " ");
+}
+
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const ALLOWED_TYPES = new Set([
   "application/pdf",
@@ -912,7 +935,23 @@ export default function PatientBatchesPage() {
                         </div>
                         {!pipeline && <p className={styles.workflowMessage}>Waiting for the processing worker to report this patient&apos;s status.</p>}
                         {pipeline?.errors?.length ? <ul className={styles.workflowErrors}>{pipeline.errors.map((message, index) => <li key={`${message}-${index}`}>{message}</li>)}</ul> : null}
-                        {pipeline?.stage_statuses && <div className={styles.pipelineStages}>{Object.entries(pipeline.stage_statuses).map(([stage, status]) => <span key={stage}><strong>{stage.replace(/_/g, " ")}</strong>{status.replace(/_/g, " ")}</span>)}</div>}
+                        {pipeline?.stage_statuses && (
+                          <ol className={styles.pipelineStages} aria-label={`${item.patient.name} AI processing pipeline`}>
+                            {PIPELINE_STAGE_LABELS.map(([stage, label]) => {
+                              const status = pipeline.stage_statuses?.[stage] || "waiting";
+                              const completed = ["success", "valid", "info_only"].includes(status);
+                              const failed = ["error", "failed", "critical"].includes(status);
+                              const optional = ["skipped", "not_applicable"].includes(status);
+                              const stageClass = completed ? styles.stageSuccess : failed ? styles.stageFailed : optional ? styles.stageOptional : status === "running" ? styles.stageRunning : styles.stageWaiting;
+                              return (
+                                <li key={stage} className={`${styles.pipelineStage} ${stageClass}`}>
+                                  <span className={styles.stageMarker} aria-hidden="true">{completed ? "✓" : failed ? "!" : optional ? "–" : status === "running" ? "●" : "○"}</span>
+                                  <span className={styles.stageCopy}><strong>{label}</strong><small>{pipelineStageLabel(status)}</small></span>
+                                </li>
+                              );
+                            })}
+                          </ol>
+                        )}
                         {draft ? (
                           <>
                             <p className={styles.workflowMessage}>Draft version {draft.version_number} · Revision {draft.content_revision} · Status: <strong>{draft.summary_status.replace(/_/g, " ")}</strong></p>
