@@ -1947,7 +1947,7 @@ class DoctorReviewDraftCheckpointTests(unittest.TestCase):
         self.assertEqual(self.summary.status, "draft")
 
     def test_medical_staff_can_save_draft(self):
-        """medical_staff role should be able to save drafts during doctor approval phase."""
+        """medical_staff can save and reopen the persisted draft from Saved Drafts."""
         exec_id = uuid4()
         nr = NormalizationRun(
             tenant_id=self.tenant.id,
@@ -1972,7 +1972,31 @@ class DoctorReviewDraftCheckpointTests(unittest.TestCase):
         )
         self.db.add_all([nr, gen])
         self.db.flush()
+        self.db.add_all([
+            ProcessingJob(
+                tenant_id=self.tenant.id,
+                encounter_id=self.encounter.id,
+                job_type="discharge_summary_generation",
+                status="completed",
+                execution_id=exec_id,
+            ),
+            ValidationResult(
+                tenant_id=self.tenant.id,
+                encounter_id=self.encounter.id,
+                generation_run_id=gen.id,
+                status="valid",
+                can_proceed_to_review=True,
+                summary="Validation passed",
+                issues=[],
+            ),
+        ])
+        self.db.commit()
 
+        self.identity = AuthenticatedUser(
+            self.staff,
+            AuthSession(user_id=self.staff.id, token_hash="s" * 64),
+            False,
+        )
         response = self.client.post(
             f"/v1/encounters/{self.encounter.id}/doctor-review/draft",
             json={},
@@ -1990,6 +2014,47 @@ class DoctorReviewDraftCheckpointTests(unittest.TestCase):
 
         self.db.refresh(self.summary)
         self.assertEqual(self.summary.status, "draft")
+        saved_version = self.db.scalar(
+            select(DraftVersion).where(
+                DraftVersion.tenant_id == self.tenant.id,
+                DraftVersion.encounter_id == self.encounter.id,
+                DraftVersion.generation_id == gen.id,
+            )
+        )
+        self.assertIsNotNone(saved_version)
+        self.assertEqual(saved_version.status, "draft")
+        self.assertEqual(saved_version.content["sections"]["diagnosis"]["text"], "Pneumonia")
+
+        # The same persisted records must satisfy the Saved Drafts page's
+        # pipeline-status and draft-detail requirements.
+        pipeline_response = self.client.get(
+            f"/v1/encounters/{self.encounter.id}/pipeline-status"
+        )
+        self.assertEqual(pipeline_response.status_code, 200, pipeline_response.text)
+        pipeline = pipeline_response.json()
+        self.assertTrue(pipeline["draft_exists"])
+        self.assertTrue(pipeline["can_proceed_to_doctor_review"])
+        self.assertEqual(pipeline["draft_version_id"], str(saved_version.id))
+
+        details_response = self.client.get(
+            f"/v1/encounters/{self.encounter.id}/draft",
+            params={"draft_version_id": str(saved_version.id), "execution_id": str(exec_id)},
+        )
+        self.assertEqual(details_response.status_code, 200, details_response.text)
+        details = details_response.json()
+        self.assertEqual(details["summary_status"], "draft")
+        self.assertTrue(details["requires_clinician_review"])
+        self.assertEqual(details["sections"]["diagnosis"]["text"], "Pneumonia")
+
+        events = self.db.scalars(
+            select(AuditEvent).where(
+                AuditEvent.tenant_id == self.tenant.id,
+                AuditEvent.resource_id == self.encounter.id,
+                AuditEvent.action == "encounter.ai_summary.draft.save_checkpoint",
+                AuditEvent.outcome == "success",
+            )
+        ).all()
+        self.assertEqual(len(events), 1)
 
     def test_hospital_admin_can_save_draft(self):
         """hospital_admin role should be able to save drafts during doctor approval phase."""
