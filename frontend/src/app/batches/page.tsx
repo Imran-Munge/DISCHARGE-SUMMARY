@@ -941,6 +941,8 @@ export default function PatientBatchesPage() {
                           </button>
                         </div>
                         {!pipeline && <p className={styles.workflowMessage}>Waiting for the processing worker to report this patient&apos;s status.</p>}
+                        {pipeline?.job_status === "queued" && <p className={styles.workflowMessage}>Queued for processing. The background batch worker must be running to start this patient&apos;s pipeline.</p>}
+                        {pipeline?.job_status === "running" && <p className={styles.workflowMessage}>AI processing is running for this patient. The other patients continue independently.</p>}
                         {pipeline?.errors?.length ? <ul className={styles.workflowErrors}>{pipeline.errors.map((message, index) => <li key={`${message}-${index}`}>{message}</li>)}</ul> : null}
                         {pipeline?.stage_statuses && (
                           <ol className={styles.pipelineStages} aria-label={`${item.patient.name} AI processing pipeline`}>
