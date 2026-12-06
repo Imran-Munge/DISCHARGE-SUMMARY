@@ -181,13 +181,46 @@ def _batch_response(
         .order_by(PatientBatchItem.created_at, PatientBatchItem.id)
     ).all()
 
-    finalized_pdfs = _finalized_pdf_map(
-        db, [encounter.id for _item, _patient, encounter in rows], tenant_id
-    )
+    encounter_ids = [encounter.id for _item, _patient, encounter in rows]
+    finalized_pdfs = _finalized_pdf_map(db, encounter_ids, tenant_id)
+    summary_statuses: dict[UUID, str] = {}
+    latest_pdfs: dict[UUID, GeneratedPDF] = {}
+    if encounter_ids:
+        for enc_id, sum_status in db.execute(
+            select(DischargeSummary.encounter_id, DischargeSummary.status).where(
+                DischargeSummary.tenant_id == tenant_id,
+                DischargeSummary.encounter_id.in_(encounter_ids),
+            )
+        ).all():
+            summary_statuses[enc_id] = sum_status
+        for pdf_row in db.scalars(
+            select(GeneratedPDF)
+            .where(
+                GeneratedPDF.tenant_id == tenant_id,
+                GeneratedPDF.encounter_id.in_(encounter_ids),
+            )
+            .order_by(GeneratedPDF.created_at.desc())
+        ).all():
+            if pdf_row.encounter_id not in latest_pdfs:
+                latest_pdfs[pdf_row.encounter_id] = pdf_row
+
     items = []
     for item, patient, encounter in rows:
         finalized_entry = finalized_pdfs.get(encounter.id)
         finalized_version = finalized_entry[0] if finalized_entry else None
+        latest_pdf = latest_pdfs.get(encounter.id)
+        if finalized_version is not None:
+            pdf_status = "completed"
+            pdf_failure_reason = None
+            pdf_draft_version_id = finalized_version.id
+        elif latest_pdf is not None and latest_pdf.status in ("pending", "failed"):
+            pdf_status = latest_pdf.status
+            pdf_failure_reason = latest_pdf.failure_reason if latest_pdf.status == "failed" else None
+            pdf_draft_version_id = latest_pdf.draft_version_id
+        else:
+            pdf_status = "none"
+            pdf_failure_reason = None
+            pdf_draft_version_id = None
         items.append(PatientBatchItemResponse(
             id=item.id,
             patient=BatchPatientSummary(
@@ -211,6 +244,10 @@ def _batch_response(
             finished_at=item.finished_at,
             finalized_pdf_available=finalized_version is not None,
             finalized_draft_version_id=finalized_version.id if finalized_version else None,
+            summary_status=summary_statuses.get(encounter.id),
+            pdf_status=pdf_status,
+            pdf_failure_reason=pdf_failure_reason,
+            pdf_draft_version_id=pdf_draft_version_id,
             created_at=item.created_at,
         ))
     return PatientBatchResponse(
