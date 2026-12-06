@@ -1,6 +1,9 @@
+import asyncio
 import logging
 import re
 import time
+from contextlib import asynccontextmanager
+from threading import Event, Thread
 from uuid import uuid4
 
 from fastapi import FastAPI, Request, status
@@ -30,10 +33,41 @@ logger = logging.getLogger("app.performance")
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 _SLOW_REQUEST_MS = 500.0
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Run the durable batch consumer with the API as a safe deployment fallback.
+
+    PostgreSQL SKIP LOCKED and per-item leases prevent duplicate processing if a
+    dedicated worker service is also running or the API has multiple replicas.
+    """
+    worker_stop = Event()
+    worker_thread = None
+    if settings.BATCH_PROCESSING_WORKER_ENABLED:
+        from app.services.batch_processing_worker import run_worker
+
+        worker_thread = Thread(
+            target=run_worker,
+            args=(worker_stop,),
+            name="batch-processing-worker",
+            daemon=True,
+        )
+        worker_thread.start()
+        logging.getLogger("batch_processing_worker").info(
+            "batch worker launched from API lifespan"
+        )
+    try:
+        yield
+    finally:
+        if worker_thread is not None:
+            worker_stop.set()
+            await asyncio.to_thread(worker_thread.join, timeout=10)
+
+
 app = FastAPI(
     title="AI Hospital Discharge Summary Generator API",
     description="Backend API for the hospital discharge summary platform",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 
