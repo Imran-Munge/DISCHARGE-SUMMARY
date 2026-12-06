@@ -2408,14 +2408,13 @@ def continue_generating(
         .limit(1)
     )
 
-    if normalization_run is None or normalization_run.result is None:
+    if normalization_run is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No normalization result available to continue generation. Ensure clinical normalization has completed.",
         )
 
-    nr = normalization_run.result
-    if nr.status == "error":
+    if normalization_run.status == "error":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot continue generation: clinical normalization failed.",
@@ -2496,10 +2495,10 @@ def continue_generating(
 
     return DoctorReviewCheckpointResponse(
         encounter_id=encounter_id,
-        normalized_status=nr.status,
-        has_clinical_data=bool(nr.data) if nr.data else False,
+        normalized_status=normalization_run.status or "partial",
+        has_clinical_data=_has_normalized_clinical_data(normalization_run.normalized_data),
         normalization_available=True,
-        source_references=nr.data.source_references if nr.data else [],
+        source_references=_extract_normalized_source_references(normalization_run),
         warnings=global_warnings,
         errors=[result.errors[0]] if result.errors else [] if result.status == "error" else [],
     )
