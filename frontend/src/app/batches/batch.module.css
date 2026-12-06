@@ -517,3 +517,249 @@
   .startProcessingBar span { font-size: 13px; }
   .startProcessingBar .primaryButton { width: 100%; }
 }
+
+.patientAccordionList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.patientCollapsed,
+.patientExpanded {
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid #d9e4d4;
+  border-radius: 14px;
+  background: #fffefa;
+}
+
+.patientExpanded {
+  border-color: #2f5d47;
+  box-shadow: 0 10px 28px rgba(30, 48, 32, 0.08);
+}
+
+.patientRowTrigger {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(190px, 1.3fr) minmax(0, 2.4fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 20px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+}
+
+.patientRowTrigger:hover {
+  background: #f8fbf6;
+}
+
+.patientRowIdentity {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.patientRowIdentity strong {
+  font-size: 16px;
+  color: #1f3327;
+  line-height: 1.3;
+}
+
+.patientIdentifier {
+  font-size: 13px;
+  color: #617163;
+}
+
+.patientRowMeta {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
+}
+
+.rowMetric {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.rowMetric > span {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #6a796c;
+}
+
+.rowMetric > strong {
+  font-size: 13px;
+  color: #21372a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rowStatusPill {
+  color: #294b3b;
+}
+
+.accordionChevron {
+  font-size: 13px;
+  font-weight: 600;
+  color: #294b3b;
+  white-space: nowrap;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #eef4ec;
+}
+
+.patientAccordionBody {
+  padding: 0 20px 20px;
+  border-top: 1px solid #e7eee4;
+}
+
+.workflowHeaderActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.clinicalValidationBar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 14px 0;
+  padding: 13px 16px;
+  border-radius: 10px;
+  background: #f6faf4;
+  border: 1px solid #dce6d8;
+}
+
+.clinicalValidationBar > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  color: #364839;
+}
+
+.validationSummaryText {
+  margin: 0;
+  font-size: 13px;
+  color: #546456;
+  line-height: 1.5;
+}
+
+.validationTone,
+.pdfTone {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  width: fit-content;
+}
+
+.tone_passed,
+.pdf_ready {
+  background: #e6f4ea;
+  color: #1e5b33;
+}
+
+.tone_warnings,
+.pdf_generating {
+  background: #fef4dd;
+  color: #87550a;
+}
+
+.tone_review {
+  background: #fdebd8;
+  color: #93440a;
+}
+
+.tone_blocked,
+.pdf_failed {
+  background: #fce8e8;
+  color: #9b2226;
+}
+
+.tone_unavailable,
+.pdf_none {
+  background: #eef1ee;
+  color: #556457;
+}
+
+.pdfStatusCard {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 16px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: #f8faf7;
+  border: 1px solid #dce5d8;
+}
+
+.pdfStatusCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.pdfFailureText {
+  margin: 0;
+  font-size: 13px;
+  color: #9b2226;
+  line-height: 1.45;
+}
+
+.pdfActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+@media (max-width: 980px) {
+  .patientRowTrigger {
+    grid-template-columns: 1fr auto;
+    align-items: start;
+  }
+  .patientRowMeta {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .patientRowTrigger {
+    padding: 14px;
+    gap: 12px;
+  }
+  .patientRowMeta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .patientAccordionBody {
+    padding: 0 14px 16px;
+  }
+  .workflowHeaderActions,
+  .pdfActions {
+    width: 100%;
+  }
+  .workflowHeaderActions > *,
+  .pdfActions > * {
+    flex: 1 1 auto;
+  }
+}
