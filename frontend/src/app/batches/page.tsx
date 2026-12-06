@@ -661,9 +661,11 @@ export default function PatientBatchesPage() {
         <div className={styles.heading}>
           <div>
             <p className={styles.eyebrow}>HOSPITAL WORKSPACE</p>
-            <h1>{batch ? "Prepare patient documents" : "Create a patient batch"}</h1>
+            <h1>{batch ? (batch.status === "created" ? "Prepare patient documents" : "Batch patient workflows") : "Create a patient batch"}</h1>
             <p className={styles.lead}>{batch
-              ? "Add documents to the correct patient, upload them, and wait for the security check before starting processing."
+              ? (batch.status === "created"
+                ? "Upload documents for each patient. Once every file passes security checks, start processing here."
+                : "Each patient has a separate AI pipeline, clinical review, and PDF. Track and complete every patient's workflow on this page.")
               : "Choose up to five patients. Each patient will have a separate, secure document and summary workflow."}</p>
           </div>
           <div className={styles.headingActions}>
@@ -814,7 +816,12 @@ export default function PatientBatchesPage() {
                 const pipeline = pipelineByItem[item.id];
                 const draft = draftByItem[item.id];
                 const doctorCanReview = doctorTenantIds.includes(item.encounter.tenant_id);
-                const itemProgress = item.status === "completed" ? 100 : item.status === "failed" ? 100 : item.status === "processing" ? 55 : item.status === "queued" ? 18 : 0;
+                const patientStages = PIPELINE_STAGE_LABELS.map(([stage]) => pipeline?.stage_statuses?.[stage] || "waiting");
+                const finishedStages = patientStages.filter((status) => ["success", "valid", "info_only", "not_applicable", "skipped"].includes(status)).length;
+                const activeStages = patientStages.filter((status) => status === "running").length;
+                const itemProgress = item.status === "completed" && draft ? 100
+                  : item.status === "failed" ? Math.max(5, Math.round((finishedStages / patientStages.length) * 100))
+                    : Math.round(((finishedStages + activeStages * 0.5) / patientStages.length) * 100);
                 const blockingFindings = (draft?.validation_issues || []).some((issue) => ["error", "critical"].includes(issue.severity.toLowerCase()));
                 const editable = !!draft && ["draft", "in_review"].includes(draft.summary_status);
                 const editingThisPatient = editTarget?.itemId === item.id;
