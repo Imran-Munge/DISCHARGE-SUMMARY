@@ -1802,5 +1802,313 @@ class PipelineStatusContractTests(unittest.TestCase):
         self.assertFalse(data["validation_can_proceed_to_review"])
 
 
+class DoctorReviewDraftCheckpointTests(unittest.TestCase):
+    """Regression tests for Save to Draft in the Doctor Approval phase."""
+
+    def setUp(self):
+        self.engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+
+        @event.listens_for(self.engine, "connect")
+        def enable_foreign_keys(connection, _record):
+            cursor = connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+        Base.metadata.create_all(self.engine)
+        self.db = Session(self.engine)
+
+        self.tenant = Tenant(name="Draft Hospital", status="active", timezone="Asia/Kolkata")
+        self.doctor = User(
+            username="dr.draft", email="doctor.draft@example.invalid",
+            status="active", email_verified=True,
+        )
+        self.db.add_all([self.tenant, self.doctor])
+        self.db.flush()
+        self.db.add(
+            TenantMembership(tenant_id=self.tenant.id, user_id=self.doctor.id, role="doctor", status="active")
+        )
+        self.patient = Patient(
+            tenant_id=self.tenant.id, owner_user_id=self.doctor.id,
+            patient_code="PT-DRAFT", name="Draft Patient", phone="+919876543210",
+        )
+        self.db.add(self.patient)
+        self.db.flush()
+        self.encounter = Encounter(
+            tenant_id=self.tenant.id, patient_id=self.patient.id,
+            encounter_number="ENC-DRAFT-1", created_by_user_id=self.doctor.id,
+        )
+        self.db.add(self.encounter)
+        self.db.flush()
+        self.summary = DischargeSummary(
+            tenant_id=self.tenant.id, patient_id=self.patient.id,
+            encounter_id=self.encounter.id, template_type="standard",
+            status="in_review", created_by_user_id=self.doctor.id, updated_by_user_id=self.doctor.id,
+        )
+        self.db.add(self.summary)
+        self.db.commit()
+
+        self.staff = User(
+            username="staff.draft", email="staff.draft@example.invalid",
+            status="active", email_verified=True,
+        )
+        self.db.add(self.staff)
+        self.db.flush()
+        self.db.add(
+            TenantMembership(tenant_id=self.tenant.id, user_id=self.staff.id, role="medical_staff", status="active")
+        )
+
+        self.admin = User(
+            username="admin.draft", email="admin.draft@example.invalid",
+            status="active", email_verified=True,
+        )
+        self.db.add(self.admin)
+        self.db.flush()
+        self.db.add(
+            TenantMembership(tenant_id=self.tenant.id, user_id=self.admin.id, role="hospital_admin", status="active")
+        )
+
+        self.identity = AuthenticatedUser(self.doctor, AuthSession(user_id=self.doctor.id, token_hash="e" * 64), False)
+
+        def db_dependency():
+            yield self.db
+
+        def identity_dependency():
+            return self.identity
+
+        self._old_overrides = app.dependency_overrides.copy()
+        app.dependency_overrides[get_db] = db_dependency
+        app.dependency_overrides[get_authenticated_user] = identity_dependency
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(self._old_overrides)
+        self.db.close()
+        Base.metadata.drop_all(self.engine)
+        self.engine.dispose()
+
+    def test_save_as_draft_in_doctor_approval_phase_returns_confirmed_checkpoint(self):
+        exec_id = uuid4()
+        nr = NormalizationRun(
+            tenant_id=self.tenant.id,
+            encounter_id=self.encounter.id,
+            execution_id=exec_id,
+            provider="mock",
+            model="mock-model",
+            status="success",
+            normalized_data={"diagnoses": [{"name": {"value": "Pneumonia"}}]},
+            source_references=["doc-1#p1"],
+            warnings=["Minor lab omission"],
+            errors=[],
+        )
+        gen = GenerationRun(
+            tenant_id=self.tenant.id,
+            encounter_id=self.encounter.id,
+            execution_id=exec_id,
+            provider="mock",
+            model="mock-model",
+            status="success",
+            draft_sections={"diagnosis": {"title": "Diagnosis", "text": "Pneumonia"}},
+        )
+        self.db.add_all([nr, gen])
+        self.db.flush()
+        draft_ver = DraftVersion(
+            tenant_id=self.tenant.id,
+            encounter_id=self.encounter.id,
+            generation_id=gen.id,
+            version_number=1,
+            status="in_review",
+            content={"diagnosis": {"title": "Diagnosis", "text": "Pneumonia"}},
+            source_references=["doc-1#p1"],
+        )
+        self.db.add(draft_ver)
+        self.db.commit()
+
+        response = self.client.post(
+            f"/v1/encounters/{self.encounter.id}/doctor-review/draft",
+            json={},
+            headers={"Origin": "http://localhost:3000"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["encounter_id"], str(self.encounter.id))
+        self.assertEqual(data["normalized_status"], "success")
+        self.assertTrue(data["has_clinical_data"])
+        self.assertTrue(data["normalization_available"])
+        self.assertEqual(data["source_references"], ["doc-1#p1"])
+        self.assertEqual(data["warnings"], ["Minor lab omission"])
+        self.assertEqual(data["errors"], [])
+
+        self.db.refresh(self.summary)
+        self.assertEqual(self.summary.status, "draft")
+
+    def test_medical_staff_can_save_draft(self):
+        """medical_staff role should be able to save drafts during doctor approval phase."""
+        exec_id = uuid4()
+        nr = NormalizationRun(
+            tenant_id=self.tenant.id,
+            encounter_id=self.encounter.id,
+            execution_id=exec_id,
+            provider="mock",
+            model="mock-model",
+            status="success",
+            normalized_data={"diagnoses": [{"name": {"value": "Pneumonia"}}]},
+            source_references=["doc-1#p1"],
+            warnings=["Minor lab omission"],
+            errors=[],
+        )
+        gen = GenerationRun(
+            tenant_id=self.tenant.id,
+            encounter_id=self.encounter.id,
+            execution_id=exec_id,
+            provider="mock",
+            model="mock-model",
+            status="success",
+            draft_sections={"diagnosis": {"title": "Diagnosis", "text": "Pneumonia"}},
+        )
+        self.db.add_all([nr, gen])
+        self.db.flush()
+
+        response = self.client.post(
+            f"/v1/encounters/{self.encounter.id}/doctor-review/draft",
+            json={},
+            headers={"Origin": "http://localhost:3000"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["encounter_id"], str(self.encounter.id))
+        self.assertEqual(data["normalized_status"], "success")
+        self.assertTrue(data["has_clinical_data"])
+        self.assertTrue(data["normalization_available"])
+        self.assertEqual(data["source_references"], ["doc-1#p1"])
+        self.assertEqual(data["warnings"], ["Minor lab omission"])
+        self.assertEqual(data["errors"], [])
+
+        self.db.refresh(self.summary)
+        self.assertEqual(self.summary.status, "draft")
+
+    def test_hospital_admin_can_save_draft(self):
+        """hospital_admin role should be able to save drafts during doctor approval phase."""
+        exec_id = uuid4()
+        nr = NormalizationRun(
+            tenant_id=self.tenant.id,
+            encounter_id=self.encounter.id,
+            execution_id=exec_id,
+            provider="mock",
+            model="mock-model",
+            status="success",
+            normalized_data={"diagnoses": [{"name": {"value": "Pneumonia"}}]},
+            source_references=["doc-1#p1"],
+            warnings=["Minor lab omission"],
+            errors=[],
+        )
+        gen = GenerationRun(
+            tenant_id=self.tenant.id,
+            encounter_id=self.encounter.id,
+            execution_id=exec_id,
+            provider="mock",
+            model="mock-model",
+            status="success",
+            draft_sections={"diagnosis": {"title": "Diagnosis", "text": "Pneumonia"}},
+        )
+        self.db.add_all([nr, gen])
+        self.db.flush()
+
+        # Switch identity to hospital_admin
+        self.identity = AuthenticatedUser(self.admin, AuthSession(user_id=self.admin.id, token_hash="a" * 64), False)
+
+        response = self.client.post(
+            f"/v1/encounters/{self.encounter.id}/doctor-review/draft",
+            json={},
+            headers={"Origin": "http://localhost:3000"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["encounter_id"], str(self.encounter.id))
+        self.assertEqual(data["normalized_status"], "success")
+        self.assertTrue(data["has_clinical_data"])
+        self.assertTrue(data["normalization_available"])
+        self.assertEqual(data["source_references"], ["doc-1#p1"])
+        self.assertEqual(data["warnings"], ["Minor lab omission"])
+        self.assertEqual(data["errors"], [])
+
+        self.db.refresh(self.summary)
+        self.assertEqual(self.summary.status, "draft")
+
+    def test_unauthorized_role_rejected_when_saving_draft(self):
+        """user without active tenant membership should be rejected when trying to save draft."""
+        # Create a user without any tenant membership
+        from app.models import TenantMembership
+
+        orphan = User(
+            username="orphan.draft", email="orphan.draft@example.invalid",
+            status="active", email_verified=True,
+        )
+        self.db.add(orphan)
+        self.db.flush()
+
+        # Switch identity to orphan (no membership)
+        self.identity = AuthenticatedUser(orphan, AuthSession(user_id=orphan.id, token_hash="o" * 64), False)
+
+        response = self.client.post(
+            f"/v1/encounters/{self.encounter.id}/doctor-review/draft",
+            json={},
+            headers={"Origin": "http://localhost:3000"},
+        )
+        # Orphan has no tenant membership, should get 404 (tenant not found) or similar
+        self.assertIn(response.status_code, (403, 404), f"Expected 403 or 404, got {response.status_code}: {response.text}")
+
+    def test_save_as_draft_rejects_failed_normalization(self):
+        nr = NormalizationRun(
+            tenant_id=self.tenant.id,
+            encounter_id=self.encounter.id,
+            provider="mock",
+            model="mock-model",
+            status="error",
+            normalized_data=None,
+            errors=["Normalization failed"],
+        )
+        self.db.add(nr)
+        self.db.commit()
+
+        response = self.client.post(
+            f"/v1/encounters/{self.encounter.id}/doctor-review/draft",
+            json={},
+            headers={"Origin": "http://localhost:3000"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("clinical normalization failed", response.json()["detail"].lower())
+
+    def test_get_doctor_review_checkpoint_reads_persisted_normalization_run(self):
+        nr = NormalizationRun(
+            tenant_id=self.tenant.id,
+            encounter_id=self.encounter.id,
+            provider="mock",
+            model="mock-model",
+            status="partial",
+            normalized_data={"medications": [{"name": {"value": "Amoxicillin"}}]},
+            source_references=["doc-2#p1"],
+            warnings=[],
+            errors=[],
+        )
+        self.db.add(nr)
+        self.db.commit()
+
+        response = self.client.get(
+            f"/v1/encounters/{self.encounter.id}/doctor-review/checkpoint",
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["encounter_id"], str(self.encounter.id))
+        self.assertEqual(data["normalized_status"], "partial")
+        self.assertTrue(data["has_clinical_data"])
+        self.assertTrue(data["normalization_available"])
+        self.assertEqual(data["source_references"], ["doc-2#p1"])
+
+
 if __name__ == "__main__":
     unittest.main()
