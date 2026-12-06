@@ -70,3 +70,29 @@ test("batch patient AI pipeline renders readable ordered stages in the batch wor
   assert.match(page, /pipelineStages/);
   assert.doesNotMatch(page, /create-summary/);
 });
+
+test("batch workspace uses single-expanded accordion and preserves unsaved edits per patient", () => {
+  assert.match(page, /patientAccordionList/);
+  assert.match(page, /aria-expanded=\{isExpanded\}/);
+  assert.match(page, /unsavedEditsByItem/);
+  assert.match(page, /Open workspace/);
+  assert.match(page, /Hide details/);
+});
+
+test("batch workspace exposes explicit clinical validation action and distinct validation states", () => {
+  assert.match(page, /Run clinical validation/);
+  assert.match(page, /Recheck clinical validation/);
+  assert.match(page, /\/validate/);
+  assert.match(page, /"Passed"/);
+  assert.match(page, /"Passed with warnings"/);
+  assert.match(page, /"Needs review"/);
+  assert.match(page, /"Blocked"/);
+  assert.match(page, /"Validation unavailable"/);
+});
+
+test("batch workspace shows distinct PDF states and retry action", () => {
+  assert.match(page, /"Generating PDF"/);
+  assert.match(page, /"PDF ready"/);
+  assert.match(page, /"PDF generation failed"/);
+  assert.match(page, /Retry PDF generation/);
+});
