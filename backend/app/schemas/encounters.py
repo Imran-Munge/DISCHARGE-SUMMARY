@@ -157,10 +157,28 @@ class DraftDetailsResponse(BaseModel):
     content_revision: int
     sections: dict[str, DraftSectionEditResponse] = Field(default_factory=dict)
     validation_issues: list[dict] = Field(default_factory=list)
+    validation_status: Literal["valid", "info_only", "warnings", "errors", "critical"] | None = None
+    validation_summary: str | None = None
+    validation_is_current: bool = False
     warnings: list[str] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)
     conflicts: list[str] = Field(default_factory=list)
     requires_clinician_review: bool = True
+
+
+class ClinicalValidationResponse(BaseModel):
+    """Response from explicit deterministic clinical validation of a draft."""
+    model_config = {"extra": "forbid"}
+    encounter_id: UUID
+    draft_version_id: UUID
+    generation_run_id: UUID | None = None
+    content_revision: int
+    status: Literal["valid", "info_only", "warnings", "errors", "critical"]
+    can_proceed_to_review: bool
+    summary: str | None = None
+    issues: list[dict] = Field(default_factory=list)
+    executed: bool = True
+    already_current: bool = False
 
 
 # ---------------------------------------------------------------------------
