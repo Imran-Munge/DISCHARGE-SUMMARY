@@ -781,7 +781,8 @@ export default function PatientBatchesPage() {
                 const records = uploadsByItem[item.id] || [];
                 const readyCount = records.filter((record) => record.processing_eligible).length;
                 const pendingFileCount = files.filter((entry) => entry.status === "ready" || entry.status === "failed").length;
-                const patientUploadLabel = readyCount > 0 && !pendingFileCount
+                const hasPendingValidation = records.some((record) => !record.processing_eligible && record.status !== "rejected");
+                const patientUploadLabel = readyCount > 0 && !pendingFileCount && !hasPendingValidation
                   ? "Documents verified"
                   : files.length > 0 || records.length > 0 ? "Upload in progress" : "Needs documents";
                 const pipeline = pipelineByItem[item.id];
