@@ -2340,6 +2340,7 @@ def save_as_draft(
                 list(draft_version.source_references or []) + source_references
             ))
 
+    previous_summary_status = summary.status
     summary.status = "draft"
     summary.updated_by_user_id = identity.user.id
 
@@ -2353,7 +2354,7 @@ def save_as_draft(
         tenant_id=tenant_id,
         resource_id=encounter_id,
         reason_code="draft_saved_at_checkpoint",
-        previous_status="in_review",
+        previous_status=previous_summary_status,
         new_status="draft",
     )
     db.commit()
