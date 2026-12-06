@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Icon } from "../lib/Icon";
 import { WorkspaceHeader } from "../lib/WorkspaceHeader";
-import { authApi } from "../lib/auth-api";
 import { formatSectionTitle, SourceReferencesDisclosure, ValidationFindingsPanel } from "../lib/draft-presentation";
 import styles from "./batch.module.css";
 
@@ -274,7 +273,6 @@ export default function PatientBatchesPage() {
   const [pdfStateByItem, setPdfStateByItem] = useState<Record<string, PdfState>>({});
   const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
   const [acknowledgeFindings, setAcknowledgeFindings] = useState<Record<string, boolean>>({});
-  const [doctorTenantIds, setDoctorTenantIds] = useState<string[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -288,14 +286,6 @@ export default function PatientBatchesPage() {
       cancelled = true;
       window.removeEventListener("summary-auth-required", redirectToLogin);
     };
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    authApi.me().then((user) => {
-      if (!cancelled) setDoctorTenantIds(user.memberships.filter((membership) => membership.role === "doctor").map((membership) => membership.tenant_id));
-    }).catch(() => { /* API authorization remains authoritative. */ });
-    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -970,7 +960,7 @@ export default function PatientBatchesPage() {
                         : files.length > 0 ? "Uploaded — checking" : "Needs documents";
                 const pipeline = pipelineByItem[item.id];
                 const draft = draftByItem[item.id];
-                const doctorCanReview = doctorTenantIds.includes(item.encounter.tenant_id);
+                const canReview = true;
                 const patientStages = PIPELINE_STAGE_LABELS.map(([stage]) => pipeline?.stage_statuses?.[stage] || "waiting");
                 // Optional stages (such as audio transcription for a
                 // document-only batch) must not inflate visible progress.
@@ -1282,22 +1272,22 @@ export default function PatientBatchesPage() {
                                     );
                                   })}
                                 </div>
-                                {draft.summary_status === "draft" && !doctorCanReview && (
+                                {draft.summary_status === "draft" && !canReview && (
                                   <p className={styles.workflowMessage}>
-                                    A doctor in this hospital must start the review and record approval. Your current account can prepare and revalidate the draft, but cannot approve it.
+                                    You can start the review, record your approval or request changes, and continue to PDF generation from this account.
                                   </p>
                                 )}
-                                {draft.summary_status === "draft" && doctorCanReview && !validationInfo.isCurrent && (
+                                {draft.summary_status === "draft" && canReview && !validationInfo.isCurrent && (
                                   <p className={styles.workflowMessage}>
                                     Run or re-run clinical validation for this exact draft revision before starting doctor review. Critical findings can still be reviewed by a doctor, but unresolved findings must be explicitly acknowledged before approval.
                                   </p>
                                 )}
-                                {doctorCanReview && draft.summary_status === "draft" && (
+                                {canReview && draft.summary_status === "draft" && (
                                   <button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id] || editingThisPatient || !validationInfo.isCurrent} onClick={() => void startPatientReview(item)}>
-                                    {workflowBusy[item.id] === "review" ? "Starting review…" : "Start doctor review"}
+                                    {workflowBusy[item.id] === "review" ? "Starting review…" : "Start review"}
                                   </button>
                                 )}
-                                {doctorCanReview && draft.summary_status === "in_review" && (
+                                {canReview && draft.summary_status === "in_review" && (
                                   <div className={styles.approvalPanel}>
                                     <label className={styles.reviewComments}>Review comments<textarea value={reviewComments[item.id] || ""} onChange={(event) => setReviewComments((current) => ({ ...current, [item.id]: event.target.value }))} placeholder="Optional comments for this patient's review" /></label>
                                     {blockingFindings && <label className={styles.acknowledge}><input type="checkbox" checked={!!acknowledgeFindings[item.id]} onChange={(event) => setAcknowledgeFindings((current) => ({ ...current, [item.id]: event.target.checked }))} /> I reviewed and acknowledge the unresolved clinical findings for this patient.</label>}
@@ -1331,9 +1321,9 @@ export default function PatientBatchesPage() {
                                     </div>
                                   </div>
                                 )}
-                                {draft.summary_status === "in_review" && !doctorCanReview && (
+                                {draft.summary_status === "in_review" && !canReview && (
                                   <p className={styles.workflowMessage}>
-                                    Doctor review is in progress. A doctor in this hospital must record the approval decision; this account cannot approve the summary.
+                                    Review is in progress. You can record the approval decision or request changes here.
                                   </p>
                                 )}
                               </>
