@@ -23,14 +23,17 @@ const PIPELINE_STAGE_LABELS = [
   ["validate", "Validate clinical summary"],
 ] as const;
 
-function pipelineStageLabel(status: string, stageKey?: string): string {
+function pipelineStageLabel(status: string, stageKey?: string, isFinalized = false): string {
   if (stageKey === "validate") {
+    if (isFinalized && ["valid", "info_only", "warnings", "errors", "critical"].includes(status)) {
+      return status === "valid" || status === "info_only" ? "Passed" : "Completed";
+    }
     const validationLabels: Record<string, string> = {
       valid: "Passed",
       info_only: "Passed",
       warnings: "Passed with warnings",
-      errors: "Needs review",
-      critical: "Blocked",
+      errors: "Completed — review findings",
+      critical: "Completed — review findings",
       running: "In progress",
       pending: "Waiting",
       waiting: "Waiting",
@@ -39,18 +42,18 @@ function pipelineStageLabel(status: string, stageKey?: string): string {
       not_applicable: "Validation unavailable",
       skipped: "Validation unavailable",
       not_verified: "Validation unavailable",
-      blocked: "Validation unavailable",
-      failed: "Validation unavailable",
-      error: "Validation unavailable",
+      blocked: "Waiting on earlier step",
+      failed: "Validation failed",
+      error: "Validation failed",
     };
     return validationLabels[status] || "Validation unavailable";
   }
   const labels: Record<string, string> = {
     success: "Completed", valid: "Passed", info_only: "Passed",
-    warnings: "Passed with warnings", critical: "Blocked", errors: "Needs review",
+    warnings: "Passed with warnings", critical: "Completed — review findings", errors: "Completed — review findings",
     running: "In progress", pending: "Waiting", waiting: "Waiting",
     queued: "Queued", not_started: "Waiting", not_applicable: "Not needed",
-    skipped: "Not needed", not_verified: "Not verified", blocked: "Blocked",
+    skipped: "Not needed", not_verified: "Not verified", blocked: "Waiting on earlier step",
     failed: "Failed", error: "Failed",
   };
   return labels[status] || status.replace(/_/g, " ");
@@ -200,7 +203,15 @@ function clinicalValidationInfo(
   if (!isCurrent) {
     return { label: "Needs review", tone: "review", isCurrent: false };
   }
-  if (status === "critical") return { label: "Blocked", tone: "blocked", isCurrent: true };
+  const isFinalized = draft?.summary_status === "approved" || draft?.summary_status === "finalized";
+  if (isFinalized && ["valid", "info_only", "warnings", "errors", "critical"].includes(status)) {
+    return {
+      label: status === "valid" || status === "info_only" ? "Passed" : "Reviewed & approved",
+      tone: "passed",
+      isCurrent: true,
+    };
+  }
+  if (status === "critical") return { label: "Attention needed", tone: "review", isCurrent: true };
   if (status === "errors") return { label: "Needs review", tone: "review", isCurrent: true };
   if (status === "warnings") return { label: "Passed with warnings", tone: "warnings", isCurrent: true };
   if (status === "valid" || status === "info_only") return { label: "Passed", tone: "passed", isCurrent: true };
@@ -1061,7 +1072,7 @@ export default function PatientBatchesPage() {
                 // Optional stages (such as audio transcription for a
                 // document-only batch) must not inflate visible progress.
                 const applicableStages = patientStages.filter((status) => status !== "not_applicable");
-                const finishedStages = applicableStages.filter((status) => ["success", "valid", "info_only", "skipped"].includes(status)).length;
+                const finishedStages = applicableStages.filter((status) => ["success", "valid", "info_only", "warnings", "errors", "critical", "skipped"].includes(status)).length;
                 const activeStages = applicableStages.filter((status) => status === "running").length;
                 const stageCount = Math.max(1, applicableStages.length);
                 const itemProgress = item.status === "completed" && draft ? 100
@@ -1304,15 +1315,18 @@ export default function PatientBatchesPage() {
                                 {PIPELINE_STAGE_LABELS.map(([stage, label]) => {
                                   const status = pipeline.stage_statuses?.[stage] || "waiting";
                                   const completed = stage === "validate"
-                                    ? ["valid", "info_only", "warnings"].includes(status)
+                                    ? (isApprovedOrFinalized
+                                      ? ["valid", "info_only", "warnings", "errors", "critical"].includes(status)
+                                      : ["valid", "info_only", "warnings"].includes(status))
                                     : ["success", "valid", "info_only"].includes(status);
-                                  const failed = ["error", "failed", "critical"].includes(status) || (stage === "validate" && status === "errors");
+                                  const needsReviewFlag = stage === "validate" && !isApprovedOrFinalized && ["errors", "critical"].includes(status);
+                                  const failed = ["error", "failed"].includes(status) || (stage !== "validate" && status === "critical");
                                   const optional = stage === "validate" ? false : ["skipped", "not_applicable"].includes(status);
-                                  const stageClass = completed ? styles.stageSuccess : failed ? styles.stageFailed : optional ? styles.stageOptional : status === "running" ? styles.stageRunning : styles.stageWaiting;
+                                  const stageClass = completed ? styles.stageSuccess : failed ? styles.stageFailed : (optional || needsReviewFlag) ? styles.stageOptional : status === "running" ? styles.stageRunning : styles.stageWaiting;
                                   return (
                                     <li key={stage} className={`${styles.pipelineStage} ${stageClass}`}>
-                                      <span className={styles.stageMarker} aria-hidden="true">{completed ? "✓" : failed ? "!" : optional ? "–" : status === "running" ? "●" : "○"}</span>
-                                      <span className={styles.stageCopy}><strong>{label}</strong><small>{pipelineStageLabel(status, stage)}</small></span>
+                                      <span className={styles.stageMarker} aria-hidden="true">{completed ? "✓" : failed ? "!" : needsReviewFlag ? "·" : optional ? "–" : status === "running" ? "●" : "○"}</span>
+                                      <span className={styles.stageCopy}><strong>{label}</strong><small>{pipelineStageLabel(status, stage, isApprovedOrFinalized)}</small></span>
                                     </li>
                                   );
                                 })}

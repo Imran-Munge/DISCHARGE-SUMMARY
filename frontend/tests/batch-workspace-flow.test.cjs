@@ -81,15 +81,18 @@ test("batch workspace supports independent patient expansion, uploads, and unsav
   assert.match(page, /Hide details/);
 });
 
-test("batch workspace exposes explicit clinical validation action and distinct validation states", () => {
+test("batch workspace exposes explicit clinical validation action and accurate validation states", () => {
   assert.match(page, /Run clinical validation/);
   assert.match(page, /Recheck clinical validation/);
   assert.match(page, /\/validate/);
   assert.match(page, /"Passed"/);
   assert.match(page, /"Passed with warnings"/);
   assert.match(page, /"Needs review"/);
-  assert.match(page, /"Blocked"/);
+  assert.match(page, /"Attention needed"/);
+  assert.match(page, /"Reviewed & approved"/);
+  assert.match(page, /"Validation failed"/);
   assert.match(page, /"Validation unavailable"/);
+  assert.doesNotMatch(page, /"Blocked"/);
 });
 
 test("batch workspace shows distinct PDF states and retry action", () => {
