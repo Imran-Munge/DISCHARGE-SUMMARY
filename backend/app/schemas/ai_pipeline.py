@@ -45,6 +45,8 @@ class PipelineResponse(BaseModel):
     draft: DraftResponse | None = None
     draft_exists: bool = False
     validation_issues: list[ValidationIssueResponse] = Field(default_factory=list)
+    validation_status: Literal["valid", "info_only", "warnings", "errors", "critical"] | None = None
+    validation_is_current: bool = False
     validation_can_proceed_to_review: bool = Field(
         default=False,
         description="Clinical validation assessment only; not workflow eligibility.",
@@ -74,6 +76,8 @@ class PipelineStatusResponse(BaseModel):
     stage_statuses: dict[str, str] = Field(default_factory=dict)
     provider_modes: dict[str, str] = Field(default_factory=dict)
     validation_issues: list[ValidationIssueResponse] = Field(default_factory=list)
+    validation_status: Literal["valid", "info_only", "warnings", "errors", "critical"] | None = None
+    validation_is_current: bool = False
     validation_can_proceed_to_review: bool = Field(
         default=False,
         description="Clinical validation assessment only; not workflow eligibility.",
