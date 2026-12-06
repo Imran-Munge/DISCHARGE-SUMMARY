@@ -618,6 +618,18 @@ export default function PatientBatchesPage() {
     ).length;
     return total + records.length + pendingLocalUploads;
   }, 0);
+  const readyPatientsCount = batch?.items.filter((item) => {
+    const records = uploadsByItem[item.id] || [];
+    const pendingLocalFiles = (queuedFiles[item.id] || []).some((file) =>
+      file.status === "ready" || file.status === "failed" || file.status === "uploading"
+    );
+    return records.some((record) => record.processing_eligible)
+      && !records.some((record) => !record.processing_eligible && record.status !== "rejected")
+      && !pendingLocalFiles;
+  }).length ?? 0;
+  const canStartBatch = !!batch && batch.status === "created"
+    && batch.items.length > 0 && readyPatientsCount === batch.items.length
+    && uploadingItemId === null;
 
   return (
     <main className={styles.page}>
@@ -626,8 +638,10 @@ export default function PatientBatchesPage() {
         <div className={styles.heading}>
           <div>
             <p className={styles.eyebrow}>HOSPITAL WORKSPACE</p>
-            <h1>Multi-patient batch</h1>
-            <p className={styles.lead}>Select up to five existing patients. A separate new discharge-summary workflow will be created for each patient.</p>
+            <h1>{batch ? "Prepare patient documents" : "Create a patient batch"}</h1>
+            <p className={styles.lead}>{batch
+              ? "Add documents to the correct patient, upload them, and wait for the security check before starting processing."
+              : "Choose up to five patients. Each patient will have a separate, secure document and summary workflow."}</p>
           </div>
           <div className={styles.headingActions}>
             <Link href="/batches/progress" className={styles.secondaryButton}>Batch progress <Icon name="activity" size={15} /></Link>
@@ -713,65 +727,63 @@ export default function PatientBatchesPage() {
         ) : (
           <>
             <div className={styles.batchSummary}>
-              <div><span>Batch reference</span><strong>{batch.id}</strong></div>
-              <div><span>Patients</span><strong>{batch.patient_count} / {MAX_PATIENTS}</strong></div>
-              <div><span>Files uploaded</span><strong>{uploadedCount}</strong></div>
+              <div><span>Batch reference</span><strong>BATCH · {batch.id.slice(0, 8).toUpperCase()}</strong></div>
+              <div><span>Patients</span><strong>{batch.patient_count} selected</strong></div>
+              <div><span>Documents uploaded</span><strong>{uploadedCount}</strong></div>
             </div>
-            <section className={styles.processingPanel} aria-live="polite">
-              <div className={styles.processingPanelHeader}>
+            <section className={styles.uploadOverview} aria-live="polite">
+              <div className={styles.uploadOverviewTop}>
                 <div>
-                  <p className={styles.eyebrow}>BATCH PROCESSING</p>
-                  <strong>{batchStatusLabel(batch.status)}</strong>
-                  <span>{batch.completed_count || 0} completed · {batch.processing_count || 0} processing · {batch.queued_count || 0} queued · {batch.failed_count || 0} failed</span>
-                  <span className={styles.batchProgressLabel}>{batch.items.filter((item) => item.status === "completed").length} of {batch.items.length} patient workflows complete</span>
+                  <p className={styles.eyebrow}>{batch.status === "created" ? "STEP 2 OF 2 · DOCUMENTS" : "BATCH PROCESSING"}</p>
+                  <h2>{batch.status === "created" ? "Add documents for each patient" : batchStatusLabel(batch.status)}</h2>
+                  <p>{batch.status === "created"
+                    ? "Work through the patient list below. Add files to each patient separately, upload them, and wait until the security check is complete."
+                    : "Each patient is processed independently. Track progress and review each summary below."}</p>
                 </div>
-                <div className={styles.processingActions}>
-                  {batch.items.some((item) => item.finalized_pdf_available) && (
-                    <button type="button" className={styles.secondaryButton} disabled={!!workflowBusy.__batch__} onClick={() => void downloadAllPatientPdfs()}>
-                      {workflowBusy.__batch__ === "zip" ? "Preparing ZIP…" : "Download all available PDFs"}
-                    </button>
-                  )}
-                {batch.status === "created" && (
-                  <button
-                    type="button"
-                    className={styles.primaryButton}
-                    disabled={processing || uploadingItemId !== null || batch.items.some((item) => {
-                      const records = uploadsByItem[item.id] || [];
-                      const pendingFiles = (queuedFiles[item.id] || []).some((file) =>
-                        file.status === "ready" || file.status === "failed" || file.status === "uploading"
-                      );
-                      const hasEligibleUpload = records.some((record) => record.processing_eligible);
-                      const pendingValidation = records.some((record) =>
-                        !record.processing_eligible && record.status !== "rejected"
-                      );
-                      return !hasEligibleUpload || pendingValidation || pendingFiles;
-                    })}
-                    onClick={() => void startBatchProcessing()}
-                  >
-                    {processing ? "Queueing batch…" : "Start batch processing"} <Icon name="arrow-right" size={16} />
-                  </button>
-                )}
-                {["queued", "processing"].includes(batch.status) && (
-                  <span className={styles.processingNotice}>The worker updates this view automatically</span>
-                )}
+                <div className={styles.uploadReadiness}>
+                  <strong>{batch.status === "created" ? `${readyPatientsCount}/${batch.items.length}` : `${batch.completed_count || 0}/${batch.items.length}`}</strong>
+                  <span>{batch.status === "created" ? "patients ready" : "completed"}</span>
                 </div>
               </div>
-              <div className={styles.progressCounts} role="group" aria-label="Batch processing progress">
-                <div><strong>{batch.completed_count || 0}</strong><span>Completed</span></div>
-                <div><strong>{batch.processing_count || 0}</strong><span>Processing</span></div>
-                <div><strong>{batch.queued_count || 0}</strong><span>Queued</span></div>
-                <div><strong>{batch.failed_count || 0}</strong><span>Failed</span></div>
-              </div>
-              <div className={styles.overallProgress}>
-                <div><span>Overall patient workflow progress</span><strong>{batch.items.length ? Math.round((batch.items.filter((item) => item.status === "completed").length / batch.items.length) * 100) : 0}%</strong></div>
-                <span className={styles.overallProgressTrack}><span style={{ width: `${batch.items.length ? (batch.items.filter((item) => item.status === "completed").length / batch.items.length) * 100 : 0}%` }} /></span>
-              </div>
+              {batch.status === "created" ? (
+                <div className={styles.uploadHint}>
+                  <Icon name="info" size={18} />
+                  <span><strong>Before you start</strong> Every patient needs at least one uploaded document with a completed security check. Files are never shared between patients.</span>
+                </div>
+              ) : (
+                <>
+                  <div className={styles.processingActions}>
+                    {batch.items.some((item) => item.finalized_pdf_available) && (
+                      <button type="button" className={styles.secondaryButton} disabled={!!workflowBusy.__batch__} onClick={() => void downloadAllPatientPdfs()}>
+                        {workflowBusy.__batch__ === "zip" ? "Preparing ZIP…" : "Download all available PDFs"}
+                      </button>
+                    )}
+                    {["queued", "processing"].includes(batch.status) && (
+                      <span className={styles.processingNotice}>Progress updates automatically</span>
+                    )}
+                  </div>
+                  <div className={styles.progressCounts} role="group" aria-label="Batch processing progress">
+                    <div><strong>{batch.completed_count || 0}</strong><span>Completed</span></div>
+                    <div><strong>{batch.processing_count || 0}</strong><span>Processing</span></div>
+                    <div><strong>{batch.queued_count || 0}</strong><span>Queued</span></div>
+                    <div><strong>{batch.failed_count || 0}</strong><span>Failed</span></div>
+                  </div>
+                  <div className={styles.overallProgress}>
+                    <div><span>Overall patient workflow progress</span><strong>{batch.items.length ? Math.round((batch.items.filter((item) => item.status === "completed").length / batch.items.length) * 100) : 0}%</strong></div>
+                    <span className={styles.overallProgressTrack}><span style={{ width: `${batch.items.length ? (batch.items.filter((item) => item.status === "completed").length / batch.items.length) * 100 : 0}%` }} /></span>
+                  </div>
+                </>
+              )}
             </section>
             <div className={styles.patientUploads}>
-              {batch.items.map((item) => {
+              {batch.items.map((item, patientIndex) => {
                 const files = queuedFiles[item.id] || [];
                 const records = uploadsByItem[item.id] || [];
                 const readyCount = records.filter((record) => record.processing_eligible).length;
+                const pendingFileCount = files.filter((entry) => entry.status === "ready" || entry.status === "failed").length;
+                const patientUploadLabel = readyCount > 0 && !pendingFileCount
+                  ? "Documents verified"
+                  : files.length > 0 || records.length > 0 ? "Upload in progress" : "Needs documents";
                 const pipeline = pipelineByItem[item.id];
                 const draft = draftByItem[item.id];
                 const doctorCanReview = doctorTenantIds.includes(item.encounter.tenant_id);
@@ -783,13 +795,13 @@ export default function PatientBatchesPage() {
                   <section className={styles.patientUpload} key={item.id}>
                     <div className={styles.patientUploadHeader}>
                       <div>
-                        <p className={styles.eyebrow}>PATIENT DOCUMENTS</p>
+                        <p className={styles.patientStep}>PATIENT {patientIndex + 1} OF {batch.items.length}</p>
                         <h2>{item.patient.name}</h2>
-                        <p>{item.patient.patient_code} · Encounter {item.encounter.encounter_number} · Independent discharge summary</p>
+                        <p>Patient ID: {item.patient.patient_code} <span aria-hidden="true">·</span> Encounter: {item.encounter.encounter_number}</p>
                       </div>
-                      <span className={styles.summaryTag}>{draft?.summary_status ? draft.summary_status.replace(/_/g, " ") : "Summary workspace"}</span>
+                      <span className={styles.summaryTag}>{batch.status === "created" ? patientUploadLabel : draft?.summary_status ? draft.summary_status.replace(/_/g, " ") : itemStatusLabel(item.status)}</span>
                     </div>
-                    <div className={styles.itemProcessingRow}>
+                    {batch.status !== "created" && <div className={styles.itemProcessingRow}>
                       <div>
                         <span className={styles.itemStatus}>{itemStatusLabel(item.status)}</span>
                         {item.status !== "selected" && (
@@ -807,14 +819,28 @@ export default function PatientBatchesPage() {
                           {retryingItemId === item.id ? "Queueing retry…" : "Retry this patient"}
                         </button>
                       )}
-                    </div>
-                    <div className={styles.patientProgress} aria-label={`${item.patient.name} processing progress`}>
+                    </div>}
+                    {batch.status !== "created" && <div className={styles.patientProgress} aria-label={`${item.patient.name} processing progress`}>
                       <div className={styles.patientProgressMeta}><strong>{itemProgress}%</strong><span>{pipeline?.job_status ? `Document processing ${pipeline.job_status}` : itemStatusLabel(item.status)}</span></div>
                       <span className={styles.patientProgressTrack}><span style={{ width: `${itemProgress}%` }} /></span>
-                    </div>
-                    <label className={styles.filePicker}>
-                      <Icon name="upload" size={19} />
-                      <span><strong>Add documents</strong><small>PDF, DOCX, XLSX, PNG, JPEG, TIFF, WebP · up to 20 MB each</small></span>
+                    </div>}
+                    {batch.status === "created" && (
+                      <p className={styles.patientInstruction}>Choose the documents that belong to {item.patient.name}. You can select multiple files.</p>
+                    )}
+                    <label
+                      className={styles.filePicker}
+                      onDragOver={(event) => { if (batch.status === "created" && uploadingItemId !== item.id) event.preventDefault(); }}
+                      onDrop={(event) => {
+                        if (batch.status !== "created" || uploadingItemId === item.id) return;
+                        event.preventDefault();
+                        addFiles(item.id, event.dataTransfer.files);
+                      }}
+                    >
+                      <span className={styles.filePickerIcon}><Icon name="upload" size={24} /></span>
+                      <span className={styles.filePickerText}>
+                        <strong>{batch.status === "created" ? "Choose documents or drag them here" : "Documents"}</strong>
+                        <small>PDF, DOCX, XLSX, PNG, JPG, TIFF or WebP · Maximum 20 MB per file</small>
+                      </span>
                       <input
                         type="file"
                         multiple
@@ -824,7 +850,9 @@ export default function PatientBatchesPage() {
                       />
                     </label>
                     {files.length > 0 && (
-                      <ul className={styles.fileList}>
+                      <div className={styles.fileQueue}>
+                        <div className={styles.fileQueueHeading}><strong>Selected files</strong><span>{files.length} {files.length === 1 ? "file" : "files"}</span></div>
+                        <ul className={styles.fileList}>
                         {files.map((entry) => (
                           <li key={entry.key}>
                             <span className={styles.fileName}><Icon name="file-text" size={15} />{entry.file.name}</span>
@@ -850,11 +878,12 @@ export default function PatientBatchesPage() {
                             )}
                           </li>
                         ))}
-                      </ul>
+                        </ul>
+                      </div>
                     )}
                     {records.length > 0 && (
                       <div className={styles.validationSummary}>
-                        <strong>{readyCount} of {records.length} documents cleared for processing</strong>
+                        <strong>Security check · {readyCount} of {records.length} documents ready</strong>
                         {records.map((record) => (
                           <div key={record.upload_id}>
                             <span>{record.original_filename}</span>
@@ -912,7 +941,7 @@ export default function PatientBatchesPage() {
                       </section>
                     )}
                     <div className={styles.uploadFooter}>
-                      <span>{files.filter((entry) => entry.status === "uploaded").length} transferred · {records.length} saved on server</span>
+                      <span>{readyCount} verified · {records.length} received by server</span>
                       <div className={styles.uploadActions}>
                         <button
                           type="button"
@@ -928,7 +957,7 @@ export default function PatientBatchesPage() {
                           disabled={uploadingItemId !== null || batch.status !== "created" || !files.some((entry) => entry.status === "ready" || entry.status === "failed")}
                           onClick={() => void uploadPatientFiles(item)}
                         >
-                          {uploadingItemId === item.id ? "Uploading…" : "Upload for this patient"}
+                          {uploadingItemId === item.id ? "Uploading files…" : "Upload selected files"}
                         </button>
                       </div>
                     </div>
@@ -936,7 +965,25 @@ export default function PatientBatchesPage() {
                 );
               })}
             </div>
-            <p className={styles.mappingNotice}>Each patient&apos;s documents are isolated to their new summary workspace. At least one validated document is required per patient; rejected files are excluded from processing.</p>
+            {batch.status === "created" && (
+              <div className={styles.startProcessingBar}>
+                <div>
+                  <strong>{readyPatientsCount} of {batch.items.length} patients ready</strong>
+                  <span>{canStartBatch
+                    ? "All documents have passed security checks. You can start batch processing."
+                    : "Upload at least one document for every patient and wait for each security check to finish."}</span>
+                </div>
+                <button
+                  type="button"
+                  className={styles.primaryButton}
+                  disabled={!canStartBatch || processing}
+                  onClick={() => void startBatchProcessing()}
+                >
+                  {processing ? "Starting…" : "Start batch processing"} <Icon name="arrow-right" size={17} />
+                </button>
+              </div>
+            )}
+            <p className={styles.mappingNotice}>Patient documents stay separate. Each patient needs at least one document that passes security validation before processing can start.</p>
           </>
         )}
       </section>
