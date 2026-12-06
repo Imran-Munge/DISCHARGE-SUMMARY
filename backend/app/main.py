@@ -42,7 +42,7 @@ async def lifespan(_app: FastAPI):
     """
     worker_stop = Event()
     worker_thread = None
-    if settings.BATCH_PROCESSING_WORKER_ENABLED:
+    if settings.BATCH_PROCESSING_WORKER_ENABLED and settings.APP_ENV.lower() != "test":
         from app.services.batch_processing_worker import run_worker
 
         worker_thread = Thread(
