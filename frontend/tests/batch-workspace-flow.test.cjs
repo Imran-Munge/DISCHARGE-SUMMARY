@@ -68,5 +68,5 @@ test("batch patient AI pipeline renders readable ordered stages in the batch wor
   assert.match(page, /Generate discharge summary/);
   assert.match(page, /Validate clinical summary/);
   assert.match(page, /pipelineStages/);
-  assert.doesNotMatch(page, /router\\.push\\(.*create-summary/);
+  assert.doesNotMatch(page, /create-summary/);
 });
