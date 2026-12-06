@@ -2303,6 +2303,15 @@ def save_as_draft(
         preserve_source_references=payload.preserve_source_references,
     )
     if draft_version is None:
+        generated_sections = generation_run.draft_sections or {}
+        if not isinstance(generated_sections, dict) or not any(
+            isinstance(section, dict) and str(section.get("text", "")).strip()
+            for section in generated_sections.values()
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The generated summary has no reviewable content to save as a draft.",
+            )
         latest_version_number = db.scalar(
             select(DraftVersion.version_number)
             .where(
@@ -2330,6 +2339,16 @@ def save_as_draft(
         )
         db.add(draft_version)
     else:
+        existing_content = draft_version.content if isinstance(draft_version.content, dict) else {}
+        existing_sections = existing_content.get("sections", {})
+        if not isinstance(existing_sections, dict) or not any(
+            isinstance(section, dict) and str(section.get("text", "")).strip()
+            for section in existing_sections.values()
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The existing draft has no reviewable content. Reload the summary before saving.",
+            )
         if draft_version.status in ("approved", "finalized"):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
