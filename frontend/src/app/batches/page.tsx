@@ -322,7 +322,7 @@ export default function PatientBatchesPage() {
         inFlight = false;
       }
     };
-    const intervalId = window.setInterval(() => { void poll(); }, 3000);
+    const intervalId = window.setInterval(() => { void poll(); }, 1000);
     return () => {
       active = false;
       window.clearInterval(intervalId);
@@ -817,11 +817,16 @@ export default function PatientBatchesPage() {
                 const draft = draftByItem[item.id];
                 const doctorCanReview = doctorTenantIds.includes(item.encounter.tenant_id);
                 const patientStages = PIPELINE_STAGE_LABELS.map(([stage]) => pipeline?.stage_statuses?.[stage] || "waiting");
-                const finishedStages = patientStages.filter((status) => ["success", "valid", "info_only", "not_applicable", "skipped"].includes(status)).length;
-                const activeStages = patientStages.filter((status) => status === "running").length;
+                // Optional stages (such as audio transcription for a
+                // document-only batch) must not inflate visible progress.
+                const applicableStages = patientStages.filter((status) => status !== "not_applicable");
+                const finishedStages = applicableStages.filter((status) => ["success", "valid", "info_only", "skipped"].includes(status)).length;
+                const activeStages = applicableStages.filter((status) => status === "running").length;
+                const stageCount = Math.max(1, applicableStages.length);
                 const itemProgress = item.status === "completed" && draft ? 100
-                  : item.status === "failed" ? Math.max(5, Math.round((finishedStages / patientStages.length) * 100))
-                    : Math.round(((finishedStages + activeStages * 0.5) / patientStages.length) * 100);
+                  : item.status === "queued" ? 0
+                    : item.status === "failed" ? Math.max(5, Math.round((finishedStages / stageCount) * 100))
+                      : Math.round(((finishedStages + activeStages * 0.5) / stageCount) * 100);
                 const blockingFindings = (draft?.validation_issues || []).some((issue) => ["error", "critical"].includes(issue.severity.toLowerCase()));
                 const editable = !!draft && ["draft", "in_review"].includes(draft.summary_status);
                 const editingThisPatient = editTarget?.itemId === item.id;
