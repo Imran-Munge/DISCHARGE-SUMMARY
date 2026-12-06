@@ -345,24 +345,32 @@ def get_pipeline_status(
         stage_statuses["validate"] = "not_started"
         overall_job = None
     elif latest_job.status == "queued":
-        stage_statuses["build_context"] = "pending"
-        stage_statuses["extract_documents"] = "skipped"
-        stage_statuses["ocr"] = "skipped"
-        stage_statuses["transcribe_audio"] = "skipped"
-        stage_statuses["normalize"] = "skipped"
-        stage_statuses["generate_provider"] = "skipped"
-        stage_statuses["generate"] = "skipped"
-        stage_statuses["validate"] = "skipped"
+        # A queued job has not executed any stages yet. Future stages are
+        # waiting, not skipped; audio is optional for document-only cases.
+        stage_statuses.update({
+            "build_context": "waiting",
+            "extract_documents": "waiting",
+            "ocr": "waiting",
+            "transcribe_audio": "not_applicable",
+            "normalize": "waiting",
+            "generate_provider": "waiting",
+            "generate": "waiting",
+            "validate": "waiting",
+        })
         overall_job = "queued"
     elif latest_job.status == "running":
-        stage_statuses["build_context"] = "running"
-        stage_statuses["extract_documents"] = "skipped"
-        stage_statuses["ocr"] = "skipped"
-        stage_statuses["transcribe_audio"] = "skipped"
-        stage_statuses["normalize"] = "skipped"
-        stage_statuses["generate_provider"] = "skipped"
-        stage_statuses["generate"] = "skipped"
-        stage_statuses["validate"] = "skipped"
+        # There are no per-stage heartbeats yet. Do not report unobserved
+        # future stages as skipped while the durable job is still running.
+        stage_statuses.update({
+            "build_context": "running",
+            "extract_documents": "waiting",
+            "ocr": "waiting",
+            "transcribe_audio": "not_applicable",
+            "normalize": "waiting",
+            "generate_provider": "waiting",
+            "generate": "waiting",
+            "validate": "waiting",
+        })
         overall_job = "running"
     elif latest_job.status == "completed":
         # build_context was successfully reached; all prior stages are success
@@ -383,13 +391,17 @@ def get_pipeline_status(
             else:
                 stage_statuses["validate"] = "skipped"
         else:
-            stage_statuses["extract_documents"] = "skipped"
-            stage_statuses["ocr"] = "skipped"
-            stage_statuses["transcribe_audio"] = "skipped"
-            stage_statuses["normalize"] = "skipped"
-            stage_statuses["generate_provider"] = "skipped"
-            stage_statuses["generate"] = "skipped"
-            stage_statuses["validate"] = "skipped"
+            # A completed job without correlated normalization output is an
+            # inconsistent processing result, not a successful set of skips.
+            stage_statuses.update({
+                "extract_documents": "error",
+                "ocr": "not_verified",
+                "transcribe_audio": "not_applicable",
+                "normalize": "error",
+                "generate_provider": "blocked",
+                "generate": "blocked",
+                "validate": "blocked",
+            })
         overall_job = "completed"
     elif latest_job.status == "failed":
         # Job failed: report build_context as error and all relevant stages as failed/skipped
@@ -406,13 +418,15 @@ def get_pipeline_status(
             else:
                 stage_statuses["validate"] = "error"
         else:
-            stage_statuses["extract_documents"] = "skipped"
-            stage_statuses["ocr"] = "skipped"
-            stage_statuses["transcribe_audio"] = "skipped"
-            stage_statuses["normalize"] = "skipped"
-            stage_statuses["generate_provider"] = "skipped"
-            stage_statuses["generate"] = "skipped"
-            stage_statuses["validate"] = "skipped"
+            stage_statuses.update({
+                "extract_documents": "error",
+                "ocr": "not_verified",
+                "transcribe_audio": "not_applicable",
+                "normalize": "blocked",
+                "generate_provider": "blocked",
+                "generate": "blocked",
+                "validate": "blocked",
+            })
         overall_job = "failed"
     elif latest_job.status == "cancelled":
         # Job was cancelled: all stages are skipped
