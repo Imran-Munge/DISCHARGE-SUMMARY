@@ -1154,6 +1154,7 @@ export function CreateSummaryPageInner() {
       setCheckpointErrors(result.checkpoint.errors);
       setLastSaved(new Date());
       setNotice(result.message);
+      showSuccessToast("Draft saved successfully.");
     } finally {
       setIsSavingDraft(false);
     }
