@@ -2270,6 +2270,8 @@ def save_as_draft(
         generation_query = generation_query.where(
             GenerationRun.execution_id == normalization_run.execution_id
         )
+    else:
+        generation_query = generation_query.where(GenerationRun.execution_id.is_(None))
     generation_run = db.scalar(
         generation_query.order_by(GenerationRun.created_at.desc(), GenerationRun.id.desc()).limit(1)
     )
