@@ -24,10 +24,31 @@ const PIPELINE_STAGE_LABELS = [
   ["validate", "Validate clinical summary"],
 ] as const;
 
-function pipelineStageLabel(status: string): string {
+function pipelineStageLabel(status: string, stageKey?: string): string {
+  if (stageKey === "validate") {
+    const validationLabels: Record<string, string> = {
+      valid: "Passed",
+      info_only: "Passed",
+      warnings: "Passed with warnings",
+      errors: "Needs review",
+      critical: "Blocked",
+      running: "In progress",
+      pending: "Waiting",
+      waiting: "Waiting",
+      queued: "Queued",
+      not_started: "Validation unavailable",
+      not_applicable: "Validation unavailable",
+      skipped: "Validation unavailable",
+      not_verified: "Validation unavailable",
+      blocked: "Validation unavailable",
+      failed: "Validation unavailable",
+      error: "Validation unavailable",
+    };
+    return validationLabels[status] || "Validation unavailable";
+  }
   const labels: Record<string, string> = {
     success: "Completed", valid: "Passed", info_only: "Passed",
-    warnings: "Review findings", critical: "Needs attention", errors: "Needs attention",
+    warnings: "Passed with warnings", critical: "Blocked", errors: "Needs review",
     running: "In progress", pending: "Waiting", waiting: "Waiting",
     queued: "Queued", not_started: "Waiting", not_applicable: "Not needed",
     skipped: "Not needed", not_verified: "Not verified", blocked: "Blocked",
@@ -69,6 +90,10 @@ type BatchItem = {
   finished_at?: string | null;
   finalized_pdf_available?: boolean;
   finalized_draft_version_id?: string | null;
+  summary_status?: string | null;
+  pdf_status?: "none" | "pending" | "completed" | "failed";
+  pdf_failure_reason?: string | null;
+  pdf_draft_version_id?: string | null;
 };
 type PatientBatch = {
   id: string;
@@ -92,6 +117,8 @@ type PipelineStatus = {
   job_status: string | null;
   draft_version_id?: string | null;
   draft_status?: string | null;
+  validation_status?: string | null;
+  validation_is_current?: boolean;
   errors: string[];
   stage_statuses?: Record<string, string>;
 };
@@ -111,8 +138,16 @@ type DraftDetails = {
   content_revision: number;
   sections: Record<string, DraftSection>;
   validation_issues: Array<{ severity: string; field: string; description: string; source_references: string[]; section: string | null }>;
+  validation_status?: string | null;
+  validation_summary?: string | null;
+  validation_is_current?: boolean;
   missing_information: string[];
   conflicts: string[];
+};
+type PdfState = {
+  status: "idle" | "generating" | "completed" | "failed";
+  failureReason?: string | null;
+  draftVersionId?: string | null;
 };
 type QueuedFile = {
   key: string;
@@ -154,6 +189,60 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+function clinicalValidationInfo(
+  draft?: DraftDetails,
+  pipeline?: PipelineStatus,
+): { label: string; tone: "passed" | "warnings" | "review" | "blocked" | "unavailable"; isCurrent: boolean } {
+  const status = draft?.validation_status || pipeline?.validation_status || null;
+  if (!status) {
+    return { label: "Validation unavailable", tone: "unavailable", isCurrent: false };
+  }
+  const isCurrent = draft ? draft.validation_is_current !== false : pipeline?.validation_is_current !== false;
+  if (!isCurrent) {
+    return { label: "Needs review", tone: "review", isCurrent: false };
+  }
+  if (status === "critical") return { label: "Blocked", tone: "blocked", isCurrent: true };
+  if (status === "errors") return { label: "Needs review", tone: "review", isCurrent: true };
+  if (status === "warnings") return { label: "Passed with warnings", tone: "warnings", isCurrent: true };
+  if (status === "valid" || status === "info_only") return { label: "Passed", tone: "passed", isCurrent: true };
+  return { label: "Validation unavailable", tone: "unavailable", isCurrent: false };
+}
+
+function currentProcessingStageLabel(item: BatchItem, pipeline?: PipelineStatus): string {
+  if (item.status === "selected") return "Awaiting documents";
+  if (item.status === "queued" || pipeline?.job_status === "queued") return "Queued for processing";
+  if (item.status === "cancelled") return "Cancelled";
+  if (pipeline?.stage_statuses) {
+    const running = PIPELINE_STAGE_LABELS.find(([key]) => pipeline.stage_statuses?.[key] === "running");
+    if (running) return running[1];
+    const failed = PIPELINE_STAGE_LABELS.find(([key]) => ["error", "failed"].includes(pipeline.stage_statuses?.[key] || ""));
+    if (failed) return `Failed at ${failed[1]}`;
+  }
+  if (item.status === "failed") return "Processing failed";
+  if (item.status === "completed") return pipeline?.validation_status ? "Summary & validation ready" : "Summary generated";
+  return "In progress";
+}
+
+function pdfAvailabilityInfo(
+  item: BatchItem,
+  pdfState?: PdfState,
+): { label: string; tone: "ready" | "generating" | "failed" | "none"; failureReason: string | null } {
+  if (pdfState?.status === "generating" || item.pdf_status === "pending") {
+    return { label: "Generating PDF", tone: "generating", failureReason: null };
+  }
+  if (item.finalized_pdf_available || pdfState?.status === "completed" || item.pdf_status === "completed") {
+    return { label: "PDF ready", tone: "ready", failureReason: null };
+  }
+  if (pdfState?.status === "failed" || item.pdf_status === "failed") {
+    return {
+      label: "PDF generation failed",
+      tone: "failed",
+      failureReason: pdfState?.failureReason || item.pdf_failure_reason || "PDF generation or storage failed.",
+    };
+  }
+  return { label: "Not ready", tone: "none", failureReason: null };
+}
+
 function checksumBase64(file: File): Promise<string> {
   return file.arrayBuffer().then(async (buffer) => {
     const digest = await crypto.subtle.digest("SHA-256", buffer);
@@ -180,7 +269,9 @@ export default function PatientBatchesPage() {
   const [pipelineByItem, setPipelineByItem] = useState<Record<string, PipelineStatus>>({});
   const [draftByItem, setDraftByItem] = useState<Record<string, DraftDetails>>({});
   const [workflowBusy, setWorkflowBusy] = useState<Record<string, string>>({});
-  const [editTarget, setEditTarget] = useState<{ itemId: string; sectionKey: string; text: string } | null>(null);
+  const [expandedItemId, setExpandedItemId] = useState<string | null | undefined>(undefined);
+  const [unsavedEditsByItem, setUnsavedEditsByItem] = useState<Record<string, { sectionKey: string; text: string }>>({});
+  const [pdfStateByItem, setPdfStateByItem] = useState<Record<string, PdfState>>({});
   const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
   const [acknowledgeFindings, setAcknowledgeFindings] = useState<Record<string, boolean>>({});
   const [doctorTenantIds, setDoctorTenantIds] = useState<string[]>([]);
@@ -380,7 +471,8 @@ export default function PatientBatchesPage() {
   }
 
   async function savePatientSection(item: BatchItem) {
-    if (!editTarget || editTarget.itemId !== item.id) return;
+    const editTarget = unsavedEditsByItem[item.id];
+    if (!editTarget) return;
     const draft = draftByItem[item.id];
     if (!draft) return;
     await withWorkflowAction(item.id, "save", async () => {
@@ -396,14 +488,47 @@ export default function PatientBatchesPage() {
         [item.id]: {
           ...draft,
           content_revision: saved.content_revision,
+          validation_is_current: false,
           sections: {
             ...draft.sections,
             [editTarget.sectionKey]: { ...draft.sections[editTarget.sectionKey], text: saved.text, source_references: saved.source_references, missing_information: saved.missing_information, conflicts: saved.conflicts },
           },
         },
       }));
-      setEditTarget(null);
-      setNotice(`${item.patient.name}'s summary section was saved.`);
+      setUnsavedEditsByItem((current) => {
+        const next = { ...current };
+        delete next[item.id];
+        return next;
+      });
+      setNotice(`${item.patient.name}'s summary section was saved. Recheck clinical validation before approval if needed.`);
+    });
+  }
+
+  async function runClinicalValidation(item: BatchItem, force = false) {
+    const draft = draftByItem[item.id];
+    if (!draft) return;
+    await withWorkflowAction(item.id, "validate", async () => {
+      const query = workflowRequestQuery(draft) + (force ? "&force=true" : "");
+      const result = await requestJson<{
+        encounter_id: string;
+        draft_version_id: string;
+        content_revision: number;
+        status: string;
+        executed: boolean;
+        already_current: boolean;
+      }>(
+        `/v1/encounters/${encodeURIComponent(item.encounter.id)}/validate${query}`,
+        { method: "POST" },
+      );
+      if (result.encounter_id !== item.encounter.id || result.draft_version_id !== draft.draft_version_id) {
+        throw new Error("The validation response did not match this patient's draft.");
+      }
+      await refreshPatientWorkflow(item);
+      if (result.already_current) {
+        setNotice(`Clinical validation is already current for ${item.patient.name}'s draft (revision ${result.content_revision}).`);
+      } else {
+        setNotice(`Clinical validation completed for ${item.patient.name}: ${pipelineStageLabel(result.status, "validate")}.`);
+      }
     });
   }
 
@@ -442,26 +567,56 @@ export default function PatientBatchesPage() {
   }
 
   async function generatePatientPdf(item: BatchItem, draftVersionId?: string) {
-    const version = draftVersionId || draftByItem[item.id]?.draft_version_id;
+    const version = draftVersionId || draftByItem[item.id]?.draft_version_id || item.finalized_draft_version_id || item.pdf_draft_version_id;
     if (!version) throw new Error("No persisted draft version is available for this patient.");
-    const result = await requestJson<{ encounter_id: string; draft_version_id: string; status: string; download_url: string | null; failure_reason: string | null }>(
-      `/v1/encounters/${encodeURIComponent(item.encounter.id)}/pdf/generate?draft_version_id=${encodeURIComponent(version)}`,
-      { method: "POST" },
-    );
-    if (result.encounter_id !== item.encounter.id || result.draft_version_id !== version) throw new Error("The PDF response did not match this patient's encounter and draft.");
-    if (result.status === "failed") throw new Error(result.failure_reason || "PDF generation failed.");
-    if (result.status !== "completed") {
-      setNotice(`${item.patient.name}'s PDF generation is queued. Refresh patient status to check again.`);
-      return;
+    setPdfStateByItem((current) => ({ ...current, [item.id]: { status: "generating", failureReason: null, draftVersionId: version } }));
+    try {
+      const result = await requestJson<{ encounter_id: string; draft_version_id: string; status: string; download_url: string | null; failure_reason: string | null }>(
+        `/v1/encounters/${encodeURIComponent(item.encounter.id)}/pdf/generate?draft_version_id=${encodeURIComponent(version)}`,
+        { method: "POST" },
+      );
+      if (result.encounter_id !== item.encounter.id || result.draft_version_id !== version) {
+        throw new Error("The PDF response did not match this patient's encounter and draft.");
+      }
+      if (result.status === "failed") {
+        const reason = result.failure_reason || "PDF generation failed.";
+        setPdfStateByItem((current) => ({ ...current, [item.id]: { status: "failed", failureReason: reason, draftVersionId: version } }));
+        if (batch) {
+          const refreshedBatch = await requestJson<PatientBatch>(`/v1/batches/${encodeURIComponent(batch.id)}`);
+          setBatch(refreshedBatch);
+        }
+        throw new Error(reason);
+      }
+      if (result.status !== "completed") {
+        setPdfStateByItem((current) => ({ ...current, [item.id]: { status: "generating", failureReason: null, draftVersionId: version } }));
+        setNotice(`${item.patient.name}'s PDF generation is in progress. Refresh patient status to check again.`);
+        return;
+      }
+      setPdfStateByItem((current) => ({ ...current, [item.id]: { status: "completed", failureReason: null, draftVersionId: version } }));
+      if (batch) {
+        const refreshedBatch = await requestJson<PatientBatch>(`/v1/batches/${encodeURIComponent(batch.id)}`);
+        setBatch(refreshedBatch);
+      }
+      await downloadExistingPatientPdf(item, version);
+    } catch (cause) {
+      const reason = cause instanceof Error ? cause.message : "PDF generation failed.";
+      setPdfStateByItem((current) => {
+        if (current[item.id]?.status === "completed") return current;
+        return { ...current, [item.id]: { status: "failed", failureReason: reason, draftVersionId: version } };
+      });
+      throw cause;
     }
-    if (batch) {
-      const refreshedBatch = await requestJson<PatientBatch>(`/v1/batches/${encodeURIComponent(batch.id)}`);
-      setBatch(refreshedBatch);
-    }
+  }
+
+  async function downloadExistingPatientPdf(item: BatchItem, draftVersionId?: string) {
+    const version = draftVersionId || item.finalized_draft_version_id || draftByItem[item.id]?.draft_version_id;
+    if (!version) throw new Error("No approved draft version is available for PDF download.");
     const download = await requestJson<{ encounter_id: string; draft_version_id: string; download_url: string }>(
       `/v1/encounters/${encodeURIComponent(item.encounter.id)}/pdf/download?draft_version_id=${encodeURIComponent(version)}`,
     );
-    if (download.encounter_id !== item.encounter.id || download.draft_version_id !== version) throw new Error("The download did not match this patient's finalized summary.");
+    if (download.encounter_id !== item.encounter.id || download.draft_version_id !== version) {
+      throw new Error("The download did not match this patient's finalized summary.");
+    }
     const link = document.createElement("a");
     link.href = download.download_url;
     link.target = "_blank";
@@ -800,7 +955,7 @@ export default function PatientBatchesPage() {
                 </>
               )}
             </section>
-            <div className={styles.patientUploads}>
+            <div className={styles.patientAccordionList}>
               {batch.items.map((item, patientIndex) => {
                 const files = queuedFiles[item.id] || [];
                 const records = uploadsByItem[item.id] || [];
@@ -829,195 +984,350 @@ export default function PatientBatchesPage() {
                       : Math.round(((finishedStages + activeStages * 0.5) / stageCount) * 100);
                 const blockingFindings = (draft?.validation_issues || []).some((issue) => ["error", "critical"].includes(issue.severity.toLowerCase()));
                 const editable = !!draft && ["draft", "in_review"].includes(draft.summary_status);
-                const editingThisPatient = editTarget?.itemId === item.id;
+                const activeEdit = unsavedEditsByItem[item.id] || null;
+                const editingThisPatient = activeEdit !== null;
+                const resolvedExpandedId = expandedItemId === undefined ? (batch.items[0]?.id ?? null) : expandedItemId;
+                const isExpanded = resolvedExpandedId === item.id;
+                const validationInfo = clinicalValidationInfo(draft, pipeline);
+                const stageLabel = batch.status === "created" ? patientUploadLabel : currentProcessingStageLabel(item, pipeline);
+                const pdfInfo = pdfAvailabilityInfo(item, pdfStateByItem[item.id]);
+                const effectiveSummaryStatus = draft?.summary_status || item.summary_status;
+                const clinicalReviewLabel = batch.status === "created"
+                  ? patientUploadLabel
+                  : effectiveSummaryStatus === "approved" || effectiveSummaryStatus === "finalized"
+                    ? effectiveSummaryStatus.replace(/_/g, " ")
+                    : effectiveSummaryStatus === "in_review"
+                      ? "In review"
+                      : validationInfo.label;
+
                 return (
-                  <section className={styles.patientUpload} key={item.id}>
-                    <div className={styles.patientUploadHeader}>
-                      <div>
-                        <p className={styles.patientStep}>PATIENT {patientIndex + 1} OF {batch.items.length}</p>
-                        <h2>{item.patient.name}</h2>
-                        <p>Patient ID: {item.patient.patient_code} <span aria-hidden="true">·</span> Encounter: {item.encounter.encounter_number}</p>
-                      </div>
-                      <span className={styles.summaryTag}>{batch.status === "created" ? patientUploadLabel : draft?.summary_status ? draft.summary_status.replace(/_/g, " ") : itemStatusLabel(item.status)}</span>
-                    </div>
-                    {batch.status !== "created" && <div className={styles.itemProcessingRow}>
-                      <div>
-                        <span className={styles.itemStatus}>{itemStatusLabel(item.status)}</span>
-                        {item.status !== "selected" && (
-                          <small>Attempt {item.attempt_count} of {item.max_attempts}</small>
-                        )}
-                        {item.last_error_code && <small className={styles.itemErrorCode}>Issue: {item.last_error_code.replace(/_/g, " ")}</small>}
-                      </div>
-                      {item.status === "failed" && item.attempt_count < item.max_attempts && (
-                        <button
-                          type="button"
-                          className={styles.secondaryButton}
-                          disabled={retryingItemId !== null}
-                          onClick={() => void retryBatchItem(item.id)}
-                        >
-                          {retryingItemId === item.id ? "Queueing retry…" : "Retry this patient"}
-                        </button>
-                      )}
-                    </div>}
-                    {batch.status !== "created" && <div className={styles.patientProgress} aria-label={`${item.patient.name} processing progress`}>
-                      <div className={styles.patientProgressMeta}><strong>{itemProgress}%</strong><span>{pipeline?.job_status ? `Document processing ${pipeline.job_status}` : itemStatusLabel(item.status)}</span></div>
-                      <span className={styles.patientProgressTrack}><span style={{ width: `${itemProgress}%` }} /></span>
-                    </div>}
-                    {batch.status === "created" && (
-                      <p className={styles.patientInstruction}>Choose the documents that belong to {item.patient.name}. You can select multiple files.</p>
-                    )}
-                    <label
-                      className={styles.filePicker}
-                      onDragOver={(event) => { if (batch.status === "created" && uploadingItemId !== item.id) event.preventDefault(); }}
-                      onDrop={(event) => {
-                        if (batch.status !== "created" || uploadingItemId === item.id) return;
-                        event.preventDefault();
-                        addFiles(item.id, event.dataTransfer.files);
-                      }}
+                  <section className={`${styles.patientUpload} ${isExpanded ? styles.patientExpanded : styles.patientCollapsed}`} key={item.id}>
+                    <button
+                      type="button"
+                      className={styles.patientRowTrigger}
+                      aria-expanded={isExpanded}
+                      onClick={() => setExpandedItemId(isExpanded ? null : item.id)}
                     >
-                      <span className={styles.filePickerIcon}><Icon name="upload" size={24} /></span>
-                      <span className={styles.filePickerText}>
-                        <strong>{batch.status === "created" ? "Choose documents or drag them here" : "Documents"}</strong>
-                        <small>PDF, DOCX, XLSX, PNG, JPG, TIFF or WebP · Maximum 20 MB per file</small>
-                      </span>
-                      <input
-                        type="file"
-                        multiple
-                        accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg,.tif,.tiff,.webp"
-                        onChange={(event) => { addFiles(item.id, event.target.files); event.target.value = ""; }}
-                        disabled={uploadingItemId === item.id || batch.status !== "created"}
-                      />
-                    </label>
-                    {files.length > 0 && (
-                      <div className={styles.fileQueue}>
-                        <div className={styles.fileQueueHeading}><strong>Selected files</strong><span>{files.length} {files.length === 1 ? "file" : "files"}</span></div>
-                        <ul className={styles.fileList}>
-                        {files.map((entry) => (
-                          <li key={entry.key}>
-                            <span className={styles.fileName}><Icon name="file-text" size={15} />{entry.file.name}</span>
-                            <span className={styles.fileStatus} aria-live="polite">
-                              {entry.status === "uploading" ? `Uploading ${Math.round(entry.progress)}%` :
-                               entry.status === "uploaded" ? "Transferred" :
-                               entry.status === "failed" ? entry.error || "Failed" : "Ready"}
-                            </span>
-                            {entry.status !== "uploading" && entry.status !== "uploaded" && (
-                              <button type="button" className={styles.removeFile} onClick={() => setQueuedFiles((current) => ({ ...current, [item.id]: (current[item.id] || []).filter((file) => file.key !== entry.key) }))}>Remove</button>
-                            )}
-                            {entry.status === "uploading" && (
-                              <span
-                                className={styles.progressTrack}
-                                role="progressbar"
-                                aria-label={`Uploading ${entry.file.name}`}
-                                aria-valuemin={0}
-                                aria-valuemax={100}
-                                aria-valuenow={Math.round(entry.progress)}
-                              >
-                                <span style={{ width: `${entry.progress}%` }} />
-                              </span>
-                            )}
-                          </li>
-                        ))}
-                        </ul>
+                      <div className={styles.patientRowIdentity}>
+                        <span className={styles.patientStep}>PATIENT {patientIndex + 1} OF {batch.items.length}</span>
+                        <strong>{item.patient.name}</strong>
+                        <span className={styles.patientIdentifier}>{item.patient.patient_code} · {item.encounter.encounter_number}</span>
                       </div>
-                    )}
-                    {records.length > 0 && (
-                      <div className={styles.validationSummary}>
-                        <strong>Security check · {readyCount} of {records.length} documents ready</strong>
-                        {records.map((record) => (
-                          <div key={record.upload_id}>
-                            <span>{record.original_filename}</span>
-                            <span className={record.processing_eligible ? styles.readyStatus : styles.pendingStatus}>
-                              {record.processing_eligible ? "Ready" : record.status === "rejected" ? "Rejected" : "Security validation pending"}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    {item.status !== "selected" && (
-                      <section className={styles.workflowSection} aria-label={`${item.patient.name} summary workflow`}>
-                        <div className={styles.workflowHeading}>
-                          <div><p className={styles.eyebrow}>SUMMARY GENERATION & REVIEW</p><h3>Patient summary</h3></div>
-                          <button type="button" className={styles.secondaryButton} disabled={!!workflowBusy[item.id]} onClick={() => void withWorkflowAction(item.id, "refresh", async () => {
-                            await refreshPatientWorkflow(item);
-                            const refreshed = await requestJson<PatientBatch>(`/v1/batches/${encodeURIComponent(batch.id)}`);
-                            setBatch(refreshed);
-                          })}>
-                            {workflowBusy[item.id] === "refresh" ? "Refreshing…" : "Refresh patient status"}
-                          </button>
+                      <div className={styles.patientRowMeta}>
+                        <div className={styles.rowMetric}>
+                          <span>Processing</span>
+                          <strong className={styles.rowStatusPill}>{itemStatusLabel(item.status)}</strong>
                         </div>
-                        {!pipeline && <p className={styles.workflowMessage}>Waiting for the processing worker to report this patient&apos;s status.</p>}
-                        {pipeline?.job_status === "queued" && <p className={styles.workflowMessage}>Queued for processing. The background batch worker must be running to start this patient&apos;s pipeline.</p>}
-                        {pipeline?.job_status === "running" && <p className={styles.workflowMessage}>AI processing is running for this patient. The other patients continue independently.</p>}
-                        {pipeline?.errors?.length ? <ul className={styles.workflowErrors}>{pipeline.errors.map((message, index) => <li key={`${message}-${index}`}>{message}</li>)}</ul> : null}
-                        {pipeline?.stage_statuses && (
-                          <ol className={styles.pipelineStages} aria-label={`${item.patient.name} AI processing pipeline`}>
-                            {PIPELINE_STAGE_LABELS.map(([stage, label]) => {
-                              const status = pipeline.stage_statuses?.[stage] || "waiting";
-                              const completed = ["success", "valid", "info_only"].includes(status);
-                              const failed = ["error", "failed", "critical"].includes(status);
-                              const optional = ["skipped", "not_applicable"].includes(status);
-                              const stageClass = completed ? styles.stageSuccess : failed ? styles.stageFailed : optional ? styles.stageOptional : status === "running" ? styles.stageRunning : styles.stageWaiting;
-                              return (
-                                <li key={stage} className={`${styles.pipelineStage} ${stageClass}`}>
-                                  <span className={styles.stageMarker} aria-hidden="true">{completed ? "✓" : failed ? "!" : optional ? "–" : status === "running" ? "●" : "○"}</span>
-                                  <span className={styles.stageCopy}><strong>{label}</strong><small>{pipelineStageLabel(status)}</small></span>
-                                </li>
-                              );
-                            })}
-                          </ol>
-                        )}
-                        {draft ? (
-                          <>
-                            <p className={styles.workflowMessage}>Draft version {draft.version_number} · Revision {draft.content_revision} · Status: <strong>{draft.summary_status.replace(/_/g, " ")}</strong></p>
-                            <ValidationFindingsPanel issues={draft.validation_issues} title="Clinical validation findings" subtitle="Review these findings before approving the patient's summary." />
-                            <div className={styles.draftSections}>
-                              {Object.entries(draft.sections).map(([sectionKey, section]) => (
-                                <article className={styles.draftSection} key={sectionKey}>
-                                  <div className={styles.draftSectionHeader}><h4>{formatSectionTitle(sectionKey)}</h4>{editable && <button type="button" className={styles.textButton} disabled={!!workflowBusy[item.id] || editTarget !== null} onClick={() => setEditTarget({ itemId: item.id, sectionKey, text: section.text })}>Edit section</button>}</div>
-                                  {editTarget?.itemId === item.id && editTarget.sectionKey === sectionKey ? (
-                                    <><textarea className={styles.sectionEditor} value={editTarget.text} onChange={(event) => setEditTarget({ ...editTarget, text: event.target.value })} aria-label={`Edit ${formatSectionTitle(sectionKey)} for ${item.patient.name}`} /><div className={styles.sectionActions}><button type="button" className={styles.secondaryButton} onClick={() => setEditTarget(null)}>Cancel</button><button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id]} onClick={() => void savePatientSection(item)}>{workflowBusy[item.id] === "save" ? "Saving…" : "Save section"}</button></div></>
-                                  ) : <p className={styles.sectionText}>{section.text || "No content generated for this section."}</p>}
-                                  {section.missing_information?.length > 0 && <p className={styles.evidenceNote}><strong>Missing information:</strong> {section.missing_information.join(" · ")}</p>}
-                                  {section.conflicts?.length > 0 && <p className={styles.evidenceNote}><strong>Conflicts:</strong> {section.conflicts.join(" · ")}</p>}
-                                  <SourceReferencesDisclosure sourceReferences={section.source_references} />
-                                </article>
-                              ))}
-                            </div>
-                            {doctorCanReview && draft.summary_status === "draft" && <button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id] || editTarget !== null} onClick={() => void startPatientReview(item)}>{workflowBusy[item.id] === "review" ? "Starting review…" : "Start doctor review"}</button>}
-                            {doctorCanReview && draft.summary_status === "in_review" && (
-                              <div className={styles.approvalPanel}>
-                                <label className={styles.reviewComments}>Review comments<textarea value={reviewComments[item.id] || ""} onChange={(event) => setReviewComments((current) => ({ ...current, [item.id]: event.target.value }))} placeholder="Optional comments for this patient's review" /></label>
-                                {blockingFindings && <label className={styles.acknowledge}><input type="checkbox" checked={!!acknowledgeFindings[item.id]} onChange={(event) => setAcknowledgeFindings((current) => ({ ...current, [item.id]: event.target.checked }))} /> I reviewed and acknowledge the unresolved clinical findings for this patient.</label>}
-                                <div className={styles.sectionActions}><button type="button" className={styles.secondaryButton} disabled={!!workflowBusy[item.id] || editingThisPatient} onClick={() => void decidePatientReview(item, "requested_changes")}>Request changes</button><button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id] || editingThisPatient || (blockingFindings && !acknowledgeFindings[item.id])} onClick={() => void decidePatientReview(item, "approved")}>{workflowBusy[item.id] === "approved" ? "Approving…" : "Approve and generate PDF"}</button></div>
-                              </div>
-                            )}
-                            {draft.summary_status === "approved" || draft.summary_status === "finalized" ? <button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id]} onClick={() => void withWorkflowAction(item.id, "pdf", () => generatePatientPdf(item))}>{workflowBusy[item.id] === "pdf" ? "Preparing PDF…" : "Download approved PDF"}</button> : null}
-                            {draft.summary_status === "in_review" && !doctorCanReview && <p className={styles.workflowMessage}>A doctor in this hospital must record the approval decision.</p>}
-                          </>
-                        ) : item.status === "completed" ? <p className={styles.workflowMessage}>Processing completed. Loading the persisted draft and validation results…</p> : null}
-                      </section>
-                    )}
-                    <div className={styles.uploadFooter}>
-                      <span>{readyCount} verified · {records.length} received by server</span>
-                      <div className={styles.uploadActions}>
-                        <button
-                          type="button"
-                          className={styles.secondaryButton}
-                          disabled={uploadingItemId !== null || batch.status !== "created"}
-                          onClick={() => void loadBatchUploads(batch).catch((cause) => setError(cause instanceof Error ? cause.message : "Validation status could not be refreshed."))}
-                        >
-                          Refresh validation
-                        </button>
-                        <button
-                          type="button"
-                          className={styles.primaryButton}
-                          disabled={uploadingItemId !== null || batch.status !== "created" || !files.some((entry) => entry.status === "ready" || entry.status === "failed")}
-                          onClick={() => void uploadPatientFiles(item)}
-                        >
-                          {uploadingItemId === item.id ? "Uploading files…" : pendingFileCount > 0 ? "Upload " + pendingFileCount + " selected " + (pendingFileCount === 1 ? "file" : "files") : "Upload selected files"}
-                        </button>
+                        <div className={styles.rowMetric}>
+                          <span>Progress</span>
+                          <strong>{batch.status === "created" ? (readyCount > 0 ? "100%" : "0%") : `${itemProgress}%`}</strong>
+                        </div>
+                        <div className={styles.rowMetric}>
+                          <span>Current stage</span>
+                          <strong>{stageLabel}</strong>
+                        </div>
+                        <div className={styles.rowMetric}>
+                          <span>Clinical review</span>
+                          <strong className={`${styles.validationTone} ${styles[`tone_${validationInfo.tone}`]}`}>{clinicalReviewLabel}</strong>
+                        </div>
+                        <div className={styles.rowMetric}>
+                          <span>PDF</span>
+                          <strong className={`${styles.pdfTone} ${styles[`pdf_${pdfInfo.tone}`]}`}>{pdfInfo.label}</strong>
+                        </div>
                       </div>
-                    </div>
+                      <span className={styles.accordionChevron}>{isExpanded ? "Hide details" : "Open workspace"}</span>
+                    </button>
+
+                    {isExpanded && (
+                      <div className={styles.patientAccordionBody}>
+                        {batch.status !== "created" && (
+                          <div className={styles.itemProcessingRow}>
+                            <div>
+                              <span className={styles.itemStatus}>{itemStatusLabel(item.status)}</span>
+                              {item.status !== "selected" && <small>Attempt {item.attempt_count} of {item.max_attempts}</small>}
+                              {item.last_error_code && <small className={styles.itemErrorCode}>Issue: {item.last_error_code.replace(/_/g, " ")}</small>}
+                            </div>
+                            {item.status === "failed" && item.attempt_count < item.max_attempts && (
+                              <button
+                                type="button"
+                                className={styles.secondaryButton}
+                                disabled={retryingItemId !== null}
+                                onClick={() => void retryBatchItem(item.id)}
+                              >
+                                {retryingItemId === item.id ? "Queueing retry…" : "Retry this patient"}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {batch.status !== "created" && (
+                          <div className={styles.patientProgress} aria-label={`${item.patient.name} processing progress`}>
+                            <div className={styles.patientProgressMeta}><strong>{itemProgress}%</strong><span>{stageLabel}</span></div>
+                            <span className={styles.patientProgressTrack}><span style={{ width: `${itemProgress}%` }} /></span>
+                          </div>
+                        )}
+
+                        {batch.status === "created" && (
+                          <>
+                            <p className={styles.patientInstruction}>Choose the documents that belong to {item.patient.name}. You can select multiple files.</p>
+                            <label
+                              className={styles.filePicker}
+                              onDragOver={(event) => { if (uploadingItemId !== item.id) event.preventDefault(); }}
+                              onDrop={(event) => {
+                                if (uploadingItemId === item.id) return;
+                                event.preventDefault();
+                                addFiles(item.id, event.dataTransfer.files);
+                              }}
+                            >
+                              <span className={styles.filePickerIcon}><Icon name="upload" size={24} /></span>
+                              <span className={styles.filePickerText}>
+                                <strong>Choose documents or drag them here</strong>
+                                <small>PDF, DOCX, XLSX, PNG, JPG, TIFF or WebP · Maximum 20 MB per file</small>
+                              </span>
+                              <input
+                                type="file"
+                                multiple
+                                accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg,.tif,.tiff,.webp"
+                                onChange={(event) => { addFiles(item.id, event.target.files); event.target.value = ""; }}
+                                disabled={uploadingItemId === item.id}
+                              />
+                            </label>
+                          </>
+                        )}
+
+                        {files.length > 0 && (
+                          <div className={styles.fileQueue}>
+                            <div className={styles.fileQueueHeading}><strong>Selected files</strong><span>{files.length} {files.length === 1 ? "file" : "files"}</span></div>
+                            <ul className={styles.fileList}>
+                              {files.map((entry) => (
+                                <li key={entry.key}>
+                                  <span className={styles.fileName}><Icon name="file-text" size={15} />{entry.file.name}</span>
+                                  <span className={styles.fileStatus} aria-live="polite">
+                                    {entry.status === "uploading" ? `Uploading ${Math.round(entry.progress)}%` :
+                                      entry.status === "uploaded" ? "Transferred" :
+                                        entry.status === "failed" ? entry.error || "Failed" : "Ready"}
+                                  </span>
+                                  {entry.status !== "uploading" && entry.status !== "uploaded" && (
+                                    <button type="button" className={styles.removeFile} onClick={() => setQueuedFiles((current) => ({ ...current, [item.id]: (current[item.id] || []).filter((file) => file.key !== entry.key) }))}>Remove</button>
+                                  )}
+                                  {entry.status === "uploading" && (
+                                    <span
+                                      className={styles.progressTrack}
+                                      role="progressbar"
+                                      aria-label={`Uploading ${entry.file.name}`}
+                                      aria-valuemin={0}
+                                      aria-valuemax={100}
+                                      aria-valuenow={Math.round(entry.progress)}
+                                    >
+                                      <span style={{ width: `${entry.progress}%` }} />
+                                    </span>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {records.length > 0 && (
+                          <div className={styles.validationSummary}>
+                            <strong>Document security check · {readyCount} of {records.length} documents ready</strong>
+                            {records.map((record) => (
+                              <div key={record.upload_id}>
+                                <span>{record.original_filename}</span>
+                                <span className={record.processing_eligible ? styles.readyStatus : styles.pendingStatus}>
+                                  {record.processing_eligible ? "Ready" : record.status === "rejected" ? "Rejected" : "Security validation pending"}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {batch.status === "created" && (
+                          <div className={styles.uploadFooter}>
+                            <span>{readyCount} verified · {records.length} received by server</span>
+                            <div className={styles.uploadActions}>
+                              <button
+                                type="button"
+                                className={styles.secondaryButton}
+                                disabled={uploadingItemId !== null}
+                                onClick={() => void loadBatchUploads(batch).catch((cause) => setError(cause instanceof Error ? cause.message : "Security check status could not be refreshed."))}
+                              >
+                                Refresh security check
+                              </button>
+                              <button
+                                type="button"
+                                className={styles.primaryButton}
+                                disabled={uploadingItemId !== null || !files.some((entry) => entry.status === "ready" || entry.status === "failed")}
+                                onClick={() => void uploadPatientFiles(item)}
+                              >
+                                {uploadingItemId === item.id ? "Uploading files…" : pendingFileCount > 0 ? "Upload " + pendingFileCount + " selected " + (pendingFileCount === 1 ? "file" : "files") : "Upload selected files"}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {item.status !== "selected" && (
+                          <section className={styles.workflowSection} aria-label={`${item.patient.name} summary workflow`}>
+                            <div className={styles.workflowHeading}>
+                              <div><p className={styles.eyebrow}>SUMMARY GENERATION & REVIEW</p><h3>{item.patient.name} · Clinical workflow</h3></div>
+                              <div className={styles.workflowHeaderActions}>
+                                {draft && editable && (
+                                  <button
+                                    type="button"
+                                    className={styles.secondaryButton}
+                                    disabled={!!workflowBusy[item.id]}
+                                    onClick={() => void runClinicalValidation(item, !validationInfo.isCurrent)}
+                                  >
+                                    {workflowBusy[item.id] === "validate"
+                                      ? "Validating…"
+                                      : validationInfo.tone === "unavailable"
+                                        ? "Run clinical validation"
+                                        : "Recheck clinical validation"}
+                                  </button>
+                                )}
+                                <button type="button" className={styles.secondaryButton} disabled={!!workflowBusy[item.id]} onClick={() => void withWorkflowAction(item.id, "refresh", async () => {
+                                  await refreshPatientWorkflow(item);
+                                  const refreshed = await requestJson<PatientBatch>(`/v1/batches/${encodeURIComponent(batch.id)}`);
+                                  setBatch(refreshed);
+                                })}>
+                                  {workflowBusy[item.id] === "refresh" ? "Refreshing…" : "Refresh patient status"}
+                                </button>
+                              </div>
+                            </div>
+                            {!pipeline && <p className={styles.workflowMessage}>Waiting for the processing worker to report this patient&apos;s status.</p>}
+                            {pipeline?.job_status === "queued" && <p className={styles.workflowMessage}>Queued for processing. The background batch worker must be running to start this patient&apos;s pipeline.</p>}
+                            {pipeline?.job_status === "running" && <p className={styles.workflowMessage}>AI processing is running for this patient. The other patients continue independently.</p>}
+                            {pipeline?.errors?.length ? <ul className={styles.workflowErrors}>{pipeline.errors.map((message, index) => <li key={`${message}-${index}`}>{message}</li>)}</ul> : null}
+                            {pipeline?.stage_statuses && (
+                              <ol className={styles.pipelineStages} aria-label={`${item.patient.name} AI processing pipeline`}>
+                                {PIPELINE_STAGE_LABELS.map(([stage, label]) => {
+                                  const status = pipeline.stage_statuses?.[stage] || "waiting";
+                                  const completed = stage === "validate"
+                                    ? ["valid", "info_only", "warnings"].includes(status)
+                                    : ["success", "valid", "info_only"].includes(status);
+                                  const failed = ["error", "failed", "critical"].includes(status) || (stage === "validate" && status === "errors");
+                                  const optional = stage === "validate" ? false : ["skipped", "not_applicable"].includes(status);
+                                  const stageClass = completed ? styles.stageSuccess : failed ? styles.stageFailed : optional ? styles.stageOptional : status === "running" ? styles.stageRunning : styles.stageWaiting;
+                                  return (
+                                    <li key={stage} className={`${styles.pipelineStage} ${stageClass}`}>
+                                      <span className={styles.stageMarker} aria-hidden="true">{completed ? "✓" : failed ? "!" : optional ? "–" : status === "running" ? "●" : "○"}</span>
+                                      <span className={styles.stageCopy}><strong>{label}</strong><small>{pipelineStageLabel(status, stage)}</small></span>
+                                    </li>
+                                  );
+                                })}
+                              </ol>
+                            )}
+                            {draft ? (
+                              <>
+                                <div className={styles.clinicalValidationBar}>
+                                  <div>
+                                    <span className={`${styles.validationTone} ${styles[`tone_${validationInfo.tone}`]}`}>{validationInfo.label}</span>
+                                    <span>
+                                      Draft version {draft.version_number} · Revision {draft.content_revision} · Status: <strong>{draft.summary_status.replace(/_/g, " ")}</strong>
+                                      {!validationInfo.isCurrent && validationInfo.tone !== "unavailable" ? " · Draft edited since last validation" : ""}
+                                    </span>
+                                  </div>
+                                  {draft.validation_summary && <p className={styles.validationSummaryText}>{draft.validation_summary}</p>}
+                                </div>
+                                <ValidationFindingsPanel issues={draft.validation_issues} title="Clinical validation findings" subtitle="Review these findings before approving the patient's summary." />
+                                <div className={styles.draftSections}>
+                                  {Object.entries(draft.sections).map(([sectionKey, section]) => {
+                                    const isEditingSection = activeEdit?.sectionKey === sectionKey;
+                                    return (
+                                      <article className={styles.draftSection} key={sectionKey}>
+                                        <div className={styles.draftSectionHeader}>
+                                          <h4>{formatSectionTitle(sectionKey)}</h4>
+                                          {editable && !isEditingSection && (
+                                            <button
+                                              type="button"
+                                              className={styles.textButton}
+                                              disabled={!!workflowBusy[item.id]}
+                                              onClick={() => setUnsavedEditsByItem((current) => ({ ...current, [item.id]: { sectionKey, text: section.text } }))}
+                                            >
+                                              Edit section
+                                            </button>
+                                          )}
+                                        </div>
+                                        {isEditingSection ? (
+                                          <>
+                                            <textarea
+                                              className={styles.sectionEditor}
+                                              value={activeEdit.text}
+                                              onChange={(event) => setUnsavedEditsByItem((current) => ({ ...current, [item.id]: { sectionKey, text: event.target.value } }))}
+                                              aria-label={`Edit ${formatSectionTitle(sectionKey)} for ${item.patient.name}`}
+                                            />
+                                            <div className={styles.sectionActions}>
+                                              <button
+                                                type="button"
+                                                className={styles.secondaryButton}
+                                                onClick={() => setUnsavedEditsByItem((current) => {
+                                                  const next = { ...current };
+                                                  delete next[item.id];
+                                                  return next;
+                                                })}
+                                              >
+                                                Cancel
+                                              </button>
+                                              <button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id]} onClick={() => void savePatientSection(item)}>
+                                                {workflowBusy[item.id] === "save" ? "Saving…" : "Save section"}
+                                              </button>
+                                            </div>
+                                          </>
+                                        ) : (
+                                          <p className={styles.sectionText}>{section.text || "No content generated for this section."}</p>
+                                        )}
+                                        {section.missing_information?.length > 0 && <p className={styles.evidenceNote}><strong>Missing information:</strong> {section.missing_information.join(" · ")}</p>}
+                                        {section.conflicts?.length > 0 && <p className={styles.evidenceNote}><strong>Conflicts:</strong> {section.conflicts.join(" · ")}</p>}
+                                        <SourceReferencesDisclosure sourceReferences={section.source_references} />
+                                      </article>
+                                    );
+                                  })}
+                                </div>
+                                {doctorCanReview && draft.summary_status === "draft" && (
+                                  <button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id] || editingThisPatient} onClick={() => void startPatientReview(item)}>
+                                    {workflowBusy[item.id] === "review" ? "Starting review…" : "Start doctor review"}
+                                  </button>
+                                )}
+                                {doctorCanReview && draft.summary_status === "in_review" && (
+                                  <div className={styles.approvalPanel}>
+                                    <label className={styles.reviewComments}>Review comments<textarea value={reviewComments[item.id] || ""} onChange={(event) => setReviewComments((current) => ({ ...current, [item.id]: event.target.value }))} placeholder="Optional comments for this patient's review" /></label>
+                                    {blockingFindings && <label className={styles.acknowledge}><input type="checkbox" checked={!!acknowledgeFindings[item.id]} onChange={(event) => setAcknowledgeFindings((current) => ({ ...current, [item.id]: event.target.checked }))} /> I reviewed and acknowledge the unresolved clinical findings for this patient.</label>}
+                                    <div className={styles.sectionActions}>
+                                      <button type="button" className={styles.secondaryButton} disabled={!!workflowBusy[item.id] || editingThisPatient} onClick={() => void decidePatientReview(item, "requested_changes")}>Request changes</button>
+                                      <button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id] || editingThisPatient || (blockingFindings && !acknowledgeFindings[item.id])} onClick={() => void decidePatientReview(item, "approved")}>{workflowBusy[item.id] === "approved" ? "Approving…" : "Approve and generate PDF"}</button>
+                                    </div>
+                                  </div>
+                                )}
+                                {(draft.summary_status === "approved" || draft.summary_status === "finalized") && (
+                                  <div className={styles.pdfStatusCard}>
+                                    <div className={styles.pdfStatusCopy}>
+                                      <span className={`${styles.pdfTone} ${styles[`pdf_${pdfInfo.tone}`]}`}>{pdfInfo.label}</span>
+                                      {pdfInfo.tone === "failed" && pdfInfo.failureReason && (
+                                        <p className={styles.pdfFailureText}>{pdfInfo.failureReason}</p>
+                                      )}
+                                      {pdfInfo.tone === "generating" && (
+                                        <p className={styles.workflowMessage}>Generating PDF and storing it in private storage…</p>
+                                      )}
+                                    </div>
+                                    <div className={styles.pdfActions}>
+                                      {pdfInfo.tone === "ready" ? (
+                                        <button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id]} onClick={() => void withWorkflowAction(item.id, "pdf", () => downloadExistingPatientPdf(item))}>
+                                          {workflowBusy[item.id] === "pdf" ? "Preparing download…" : "Download approved PDF"}
+                                        </button>
+                                      ) : (
+                                        <button type="button" className={styles.primaryButton} disabled={!!workflowBusy[item.id] || pdfInfo.tone === "generating"} onClick={() => void withWorkflowAction(item.id, "pdf", () => generatePatientPdf(item))}>
+                                          {workflowBusy[item.id] === "pdf" || pdfInfo.tone === "generating" ? "Generating PDF…" : pdfInfo.tone === "failed" ? "Retry PDF generation" : "Generate approved PDF"}
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
+                                {draft.summary_status === "in_review" && !doctorCanReview && <p className={styles.workflowMessage}>A doctor in this hospital must record the approval decision.</p>}
+                              </>
+                            ) : item.status === "completed" ? <p className={styles.workflowMessage}>Processing completed. Loading the persisted draft and validation results…</p> : null}
+                          </section>
+                        )}
+                      </div>
+                    )}
                   </section>
                 );
               })}
