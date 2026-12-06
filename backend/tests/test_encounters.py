@@ -1922,7 +1922,13 @@ class DoctorReviewDraftCheckpointTests(unittest.TestCase):
             generation_id=gen.id,
             version_number=1,
             status="in_review",
-            content={"diagnosis": {"title": "Diagnosis", "text": "Pneumonia"}},
+            content={
+                "schema_version": "1.0",
+                "status": "draft",
+                "requires_clinician_review": True,
+                "sections": {"diagnosis": {"title": "Diagnosis", "text": "Pneumonia"}},
+                "global_warnings": [],
+            },
             source_references=["doc-1#p1"],
         )
         self.db.add(draft_ver)
@@ -1944,7 +1950,10 @@ class DoctorReviewDraftCheckpointTests(unittest.TestCase):
         self.assertEqual(data["errors"], [])
 
         self.db.refresh(self.summary)
+        self.db.refresh(draft_ver)
         self.assertEqual(self.summary.status, "draft")
+        self.assertEqual(draft_ver.status, "draft")
+        self.assertTrue(draft_ver.content["requires_clinician_review"])
 
     def test_medical_staff_can_save_draft(self):
         """medical_staff can save and reopen the persisted draft from Saved Drafts."""
