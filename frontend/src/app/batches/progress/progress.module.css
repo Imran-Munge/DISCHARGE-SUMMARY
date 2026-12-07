@@ -52,28 +52,33 @@
 .counts span { display: inline-flex; align-items: center; gap: 6px; color: #6e786e; font-size: 10px; }
 .counts i { width: 7px; height: 7px; border-radius: 50%; }
 .dotCompleted { background: #668260; }.dotProcessing { background: #7895ae; }.dotQueued { background: #c5a35a; }.dotFailed { background: #b66d5a; }
-.patientRows { display: grid; }
-.patientRow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(140px, .65fr) auto; align-items: center; gap: 14px; min-height: 62px; border-bottom: 1px solid #edf0eb; }
-.patientIdentity { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.patientTiles { display: grid; gap: 12px; }
+.patientTile { display: grid; grid-template-columns: minmax(0, 1fr) minmax(1fr, 1fr) auto; align-items: center; gap: 12px; min-height: 56px; border-bottom: 1px solid #edf0eb; padding: 8px 0; }
+.patientIdentity { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .patientIdentity strong { color: #354334; font-size: 12px; font-weight: 650; }
 .patientIdentity small { color: #788178; font-size: 10px; overflow-wrap: anywhere; }
-.patientStatus { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.patientStatus { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
 .patientStatus > span { font-size: 11px; font-weight: 700; }
 .patientStatus small { color: #788178; font-size: 10px; }
 .patientCompleted { color: #4e7049; }.patientFailed, .errorCode { color: #a45f49 !important; }.patientDefault { color: #5e6c5c; }
-.patientActions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; justify-content: flex-end; }
+.patientActions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.actionButton { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 32px; padding: 0 8px; border-radius: 5px; font-size: 10px; font-weight: 600; cursor: pointer; transition: background .12s ease, transform .12s ease; border: 1px solid transparent; }
+.actionButton:hover:not(:disabled) { border-color: #d5dfd1; background: #edf2ea; transform: translateY(-1px); }
+.actionButton:disabled { opacity: .5; cursor: not-allowed; }
+.actionButton .Icon { width: 14px; height: 14px; }
 .retryButton { min-height: 32px; font-size: 10px; }
 .deleteButton { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 9px; border: 1px solid #ead4cf; border-radius: 6px; background: #fffaf8; color: #995548; font: inherit; font-size: 10px; font-weight: 650; cursor: pointer; white-space: nowrap; }
 .deleteButton:hover:not(:disabled) { border-color: #d9aaa0; background: #fff0ec; }
 .deleteButton:disabled { opacity: .5; cursor: not-allowed; }
 .batchFooter { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 50px; }
-.batchFooter > span { color: #879087; font-size: 10px; }
+.batchFooter > span { color: #879087; font-size: 10x; }
 .textLink { display: inline-flex; align-items: center; gap: 5px; color: #4e654a; font-size: 11px; font-weight: 700; text-decoration: none; }
 .textLink:hover { text-decoration: underline; }
 .empty, .emptyState { padding: 32px 18px; border-top: 1px solid #dfe5dc; border-bottom: 1px solid #dfe5dc; color: #788178; text-align: center; font-size: 12px; }
 .emptyState { display: flex; flex-direction: column; align-items: center; gap: 9px; }
 .emptyState strong { color: #354334; font-size: 14px; }
 .emptyState p { max-width: 420px; margin: 0 0 7px; line-height: 1.5; }
+
 @media (max-width: 1000px) {
   .toolbar { align-items: flex-start; flex-direction: column; }
   .search { width: 100%; }
@@ -98,7 +103,7 @@
   .filter, .filterActive { flex: 1 1 auto; }
   .batch { padding: 15px 12px 0; }
   .batchHeader { align-items: flex-start; }
-  .patientRow { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 7px; padding: 11px 0; }
+  .patientTile { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 7px; padding: 11px 0; }
   .patientActions { justify-content: flex-start; }
   .batchFooter { align-items: flex-start; flex-direction: column; justify-content: center; padding: 12px 0; }
   .batchFooter > * { max-width: 100%; }

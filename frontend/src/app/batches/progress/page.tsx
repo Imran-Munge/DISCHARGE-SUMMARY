@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import { Icon } from "../../lib/Icon";
 import { WorkspaceHeader } from "../../lib/WorkspaceHeader";
-import { matchesBatchFilter, summarizeBatch } from "../../lib/batch-progress";
+import { summarizeBatch, matchesBatchFilter } from "../../lib/batch-progress";
 import type { BatchProgressRecord } from "../../lib/batch-progress";
 import styles from "./progress.module.css";
 
@@ -100,6 +100,15 @@ export default function BatchProgressPage() {
   const [downloadingItems, setDownloadingItems] = useState<Record<string, boolean>>({});
   const [deletingBatch, setDeletingBatch] = useState<string | null>(null);
   const [confirmingBatch, setConfirmingBatch] = useState<PatientBatch | null>(null);
+  const [showPDFViewer, setShowPDFViewer] = useState(false);
+  const [showPDFEditor, setShowPDFEditor] = useState(false);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editingDraftVersionId, setEditingDraftVersionId] = useState<string | null>(null);
+  const [editSectionKey, setEditSectionKey] = useState<string | null>("patient_and_encounter_details");
+  const [editSectionText, setEditSectionText] = useState("");
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [pendingEdit, setPendingEdit] = useState<{ sectionKey: string; draftVersionId: string; text: string } | null>(null);
+  const [selectedBatchForPDF, setSelectedBatchForPDF] = useState<{ batchId: string; itemId: string; item: BatchItem } | null>(null);
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
@@ -120,7 +129,6 @@ export default function BatchProgressPage() {
   }, []);
 
   useEffect(() => {
-    // Defer the initial fetch so its state updates run after the effect has completed.
     const initialLoad = window.setTimeout(() => {
       void loadBatches(true);
     }, 0);
@@ -286,6 +294,93 @@ export default function BatchProgressPage() {
     }
   }
 
+  // View PDF action
+  const viewPDF = useCallback((item: BatchItem, batchId: string) => {
+    setSelectedBatchForPDF({ batchId, itemId: item.id, item });
+    setShowPDFViewer(true);
+  }, []);
+
+  // Close PDF viewer
+  const closePDFViewer = useCallback(() => {
+    setShowPDFViewer(false);
+    setSelectedBatchForPDF(null);
+  }, []);
+
+  // Edit PDF action
+  const editPDF = useCallback(async (item: BatchItem) => {
+    setEditingItemId(item.id);
+    setEditingDraftVersionId(item.finalized_draft_version_id || null);
+    setEditSectionText("");
+    setHasUnsavedChanges(false);
+
+    try {
+      const draftVersionId = item.finalized_draft_version_id;
+      if (!draftVersionId) {
+        setError("No draft version available for editing.");
+        return;
+      }
+
+      const content = await requestJson<any>(
+        `/v1/encounters/${encodeURIComponent(item.encounter.id)}/draft/content`
+      );
+
+      setHasUnsavedChanges(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not load draft for editing.");
+    }
+  }, []);
+
+  const closePDFEditor = useCallback(() => {
+    setShowPDFEditor(false);
+    setEditingItemId(null);
+    setEditingDraftVersionId(null);
+    setEditSectionText("");
+    setHasUnsavedChanges(false);
+  }, []);
+
+  const handleSectionTextChange = useCallback((text: string) => {
+    setEditSectionText(text);
+    setHasUnsavedChanges(true);
+  }, []);
+
+  const saveSectionEdit = useCallback(async (sectionKey: string, draftVersionId: string, text: string) => {
+    if (!text.trim()) {
+      setError("Section text cannot be empty.");
+      return;
+    }
+    setHasUnsavedChanges(false);
+    setPendingEdit({ sectionKey, draftVersionId, text });
+    try {
+      await requestJson<any>(
+        `/v1/encounters/${encodeURIComponent(editingItemId!)}/draft/sections/${sectionKey}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            draft_version_id: draftVersionId,
+            expected_content_revision: 1,
+            text,
+          }),
+          credentials: "include",
+        }
+      );
+      await loadBatches(true);
+      closePDFEditor();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not save section edit.");
+      setHasUnsavedChanges(true);
+    } finally {
+      setPendingEdit(null);
+    }
+  }, [editingItemId]);
+
+  const discardSectionEdit = useCallback(() => {
+    setEditSectionText("");
+    setHasUnsavedChanges(false);
+    setPendingEdit(null);
+  }, []);
+
+  const filteredBatchesCount = useMemo(() => filteredBatches.length, [filteredBatches]);
+
   return (
     <main className={styles.page}>
       <WorkspaceHeader active="batches" />
@@ -293,7 +388,7 @@ export default function BatchProgressPage() {
         <header className={styles.heading}>
           <div>
             <p className={styles.eyebrow}>HOSPITAL WORKSPACE</p>
-            <h1>Batch progress</h1>
+            <h1 className="text-page-title">Batch progress</h1>
             <p className={styles.lead}>Monitor each patient independently, retry failures, and download approved or finalized PDFs individually or as a ZIP.</p>
           </div>
           <div className={styles.headingActions}>
@@ -313,7 +408,7 @@ export default function BatchProgressPage() {
           <div><span>Patients tracked</span><strong>{loading ? "—" : totals.patients}</strong></div>
           <div><span>Currently active</span><strong>{loading ? "—" : totals.active}</strong></div>
           <div><span>Completed patients</span><strong>{loading ? "—" : totals.completed}</strong></div>
-          <div><span>Needs attention</span><strong className={totals.failed ? styles.warningValue : ""}>{loading ? "—" : totals.failed}</strong></div>
+          <div><span>Needs attention</span><strong className={totals.failed > 0 ? styles.warningValue : ""}>{loading ? "—" : totals.failed}</strong></div>
         </section>
 
         <section className={styles.toolbar} aria-label="Filter batches">
@@ -350,7 +445,7 @@ export default function BatchProgressPage() {
 
         <div className={styles.listHeading}>
           <div>
-            <h2>Patient batches</h2>
+            <h2 className="text-section-heading">Patient batches</h2>
             <p>{filteredBatches.length} of {batches.length} batches</p>
           </div>
           <span className={styles.updated}>{lastUpdated ? `Updated ${formatDate(lastUpdated)}` : "Waiting for data"}</span>
@@ -396,9 +491,9 @@ export default function BatchProgressPage() {
                     <span><i className={styles.dotFailed} />{summary.failed} failed</span>
                   </div>
 
-                  <div className={styles.patientRows}>
+                  <div className={styles.patientTiles}>
                     {batch.items.map((item) => (
-                      <div className={styles.patientRow} key={item.id}>
+                      <div className={styles.patientTile} key={item.id}>
                         <div className={styles.patientIdentity}>
                           <strong>{item.patient.name}</strong>
                           <small>{item.patient.patient_code}</small>
@@ -410,30 +505,43 @@ export default function BatchProgressPage() {
                           {item.status !== "selected" && <small>Attempt {item.attempt_count} of {item.max_attempts}</small>}
                           {item.last_error_code && <small className={styles.errorCode}>{item.last_error_code.replace(/_/g, " ")}</small>}
                         </div>
-                        {(item.finalized_pdf_available || (item.status === "failed" && item.attempt_count < item.max_attempts)) && (
-                          <div className={styles.patientActions}>
-                            {item.finalized_pdf_available && (
-                              <button
-                                type="button"
-                                className={styles.retryButton}
-                                disabled={!!downloadingItems[item.id]}
-                                onClick={() => void downloadPatientPdf(item)}
-                              >
-                                {downloadingItems[item.id] ? "Preparing…" : "Download PDF"}
-                              </button>
-                            )}
-                            {item.status === "failed" && item.attempt_count < item.max_attempts && (
-                              <button
-                                type="button"
-                                className={styles.retryButton}
-                                disabled={!!retryingItems[item.id]}
-                                onClick={() => void retryPatient(batch.id, item.id)}
-                              >
-                                {retryingItems[item.id] ? "Queueing…" : "Retry patient"}
-                              </button>
-                            )}
-                          </div>
-                        )}
+                        <div className={styles.patientActions}>
+                          {/* View PDF action */}
+                          {item.finalized_pdf_available && (
+                            <button
+                              type="button"
+                              className={styles.actionButton}
+                              title="View PDF"
+                              onClick={() => viewPDF(item, batch.id)}
+                            >
+                              <Icon name="info" size={16} />
+                            </button>
+                          )}
+
+                          {/* Edit PDF action - available for draft/in-review versions */}
+                          {item.status !== "failed" && item.status !== "completed" && item.finalized_draft_version_id && (
+                            <button
+                              type="button"
+                              className={styles.actionButton}
+                              title="Edit PDF"
+                              onClick={() => editPDF(item)}
+                            >
+                              <Icon name="more-horizontal" size={16} />
+                            </button>
+                          )}
+
+                          {/* Download PDF action */}
+                          {item.finalized_pdf_available && (
+                            <button
+                              type="button"
+                              className={styles.actionButton}
+                              title="Download PDF"
+                              onClick={() => downloadPatientPdf(item)}
+                            >
+                              <Icon name="download" size={16} />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -497,6 +605,209 @@ export default function BatchProgressPage() {
               </button>
             </div>
           </section>
+        </div>,
+        document.body,
+      )}
+      {/* PDF Viewer Modal */}
+      {showPDFViewer && typeof document !== "undefined" && createPortal(
+        <div className="pdf-viewer-backdrop" onClick={closePDFViewer}>
+          <div className="pdf-viewer-modal" onClick={(e) => e.stopPropagation()}>
+            <button type="button" className="pdf-viewer-close" onClick={closePDFViewer} aria-label="Close PDF viewer">
+              <Icon name="x" size={24} />
+            </button>
+            <div className="pdf-viewer-header">
+              <h2>PDF Preview</h2>
+              {selectedBatchForPDF && selectedBatchForPDF.itemId && (
+                <div>
+                  <p className="pdf-viewer-patient">Patient: {selectedBatchForPDF.item.patient.name}</p>
+                  <p className="pdf-viewer-reference">Reference: {selectedBatchForPDF.item.patient.patient_code}</p>
+                  <p className="pdf-viewer-batch">Batch: {selectedBatchForPDF.batchId.slice(0, 8)}</p>
+                </div>
+              )}
+            </div>
+            <div className="pdf-viewer-container">
+              {selectedBatchForPDF ? (
+                <div className="pdf-viewer-placeholder">
+                  <p>PDF document preview for batch {selectedBatchForPDF.batchId.slice(0, 8)}</p>
+                  <p>Loading PDF from encounter {selectedBatchForPDF.item.patient.patient_code}...</p>
+                </div>
+              ) : (
+                <p>Select a batch patient to view PDF</p>
+              )}
+            </div>
+            <div className="pdf-viewer-toolbar">
+              {selectedBatchForPDF && (
+                <button type="button" className={styles.primaryButton} onClick={() => downloadPatientPdf(selectedBatchForPDF.item)}>
+                  <Icon name="download" size={16} /> Download
+                </button>
+              )}
+              <button type="button" className={styles.secondaryButton} onClick={closePDFViewer}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
+      {/* PDF Editor Modal */}
+      {showPDFEditor && typeof document !== "undefined" && createPortal(
+        <div className="pdf-editor-backdrop" onClick={closePDFEditor}>
+          <div className="pdf-editor-modal" onClick={(e) => e.stopPropagation()}>
+            <button type="button" className="pdf-editor-close" onClick={closePDFEditor} aria-label="Close PDF editor">
+              <Icon name="x" size={24} />
+            </button>
+            <div className="pdf-editor-header">
+              <h2>Edit Discharge Summary</h2>
+              {editingItemId && (
+                <div>
+                  <p className="pdf-editor-patient">Patient: Loading…</p>
+                  <p className="pdf-editor-reference">Reference: Loading…</p>
+                  <p className="pdf-editor-batch">Batch: Loading…</p>
+                </div>
+              )}
+            </div>
+            <div className="pdf-editor-panels">
+              {/* Left panel: editable sections */}
+              <div className="pdf-editor-left-panel">
+                <div className="pdf-editor-section">
+                  <h3>Patient Information</h3>
+                  <div className="pdf-editor-field">
+                    <strong>Patient Name</strong>
+                    <textarea
+                      readOnly={!hasUnsavedChanges}
+                      onChange={(e) => handleSectionTextChange(e.target.value)}
+                      value={editSectionText || ""}
+                      placeholder="Enter patient name…"
+                      rows={1}
+                    />
+                  </div>
+                  <div className="pdf-editor-field">
+                    <strong>Patient Reference ID</strong>
+                    <textarea
+                      readOnly={!hasUnsavedChanges}
+                      onChange={(e) => handleSectionTextChange(e.target.value)}
+                      value={editSectionText || ""}
+                      placeholder="Enter patient reference ID…"
+                      rows={1}
+                    />
+                  </div>
+                </div>
+                <div className="pdf-editor-section">
+                  <h3>Admission Details</h3>
+                  <div className="pdf-editor-field">
+                    <strong>Admission Date</strong>
+                    <textarea
+                      readOnly={!hasUnsavedChanges}
+                      onChange={(e) => handleSectionTextChange(e.target.value)}
+                      value={editSectionText || ""}
+                      placeholder="Enter admission date…"
+                      rows={1}
+                    />
+                  </div>
+                  <div className="pdf-editor-field">
+                    <strong>Discharge Date</strong>
+                    <textarea
+                      readOnly={!hasUnsavedChanges}
+                      onChange={(e) => handleSectionTextChange(e.target.value)}
+                      value={editSectionText || ""}
+                      placeholder="Enter discharge date…"
+                      rows={1}
+                    />
+                  </div>
+                </div>
+                <div className="pdf-editor-section">
+                  <h3>Chief Complaints</h3>
+                  <div className="pdf-editor-field">
+                    <textarea
+                      readOnly={!hasUnsavedChanges}
+                      onChange={(e) => handleSectionTextChange(e.target.value)}
+                      value={editSectionText || ""}
+                      placeholder="Enter chief complaints…"
+                      rows={3}
+                    />
+                  </div>
+                </div>
+                <div className="pdf-editor-section">
+                  <h3>Diagnosis</h3>
+                  <div className="pdf-editor-field">
+                    <textarea
+                      readOnly={!hasUnsavedChanges}
+                      onChange={(e) => handleSectionTextChange(e.target.value)}
+                      value={editSectionText || ""}
+                      placeholder="Enter diagnosis…"
+                      rows={3}
+                    />
+                  </div>
+                </div>
+                <div className="pdf-editor-section">
+                  <h3>Medical History</h3>
+                  <div className="pdf-editor-field">
+                    <textarea
+                      readOnly={!hasUnsavedChanges}
+                      onChange={(e) => handleSectionTextChange(e.target.value)}
+                      value={editSectionText || ""}
+                      placeholder="Enter medical history…"
+                      rows={3}
+                    />
+                  </div>
+                </div>
+                <div className="pdf-editor-section">
+                  <h3>Examination Findings</h3>
+                  <div className="pdf-editor-field">
+                    <textarea
+                      readOnly={!hasUnsavedChanges}
+                      onChange={(e) => handleSectionTextChange(e.target.value)}
+                      value={editSectionText || ""}
+                      placeholder="Enter examination findings…"
+                      rows={3}
+                    />
+                  </div>
+                </div>
+                <div className="pdf-editor-section">
+                  <h3>Investigations</h3>
+                  <div className="pdf-editor-field">
+                    <textarea
+                      readOnly={!hasUnsavedChanges}
+                      onChange={(e) => handleSectionTextChange(e.target.value)}
+                      value={editSectionText || ""}
+                      placeholder="Enter investigations…"
+                      rows={3}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Right panel: PDF preview */}
+              <div className="pdf-editor-right-panel">
+                <div className="pdf-editor-preview-header">
+                  <h3>Live PDF Preview</h3>
+                  <p>Changes will appear here as you edit</p>
+                </div>
+                <div className="pdf-editor-preview-container">
+                  <div className="pdf-editor-placeholder">
+                    <p>PDF preview will appear here</p>
+                    <p>Editing sections on the left will update the preview on the right</p>
+                  </div>
+                </div>
+                <div className="pdf-editor-preview-controls">
+                  <button type="button" className={styles.secondaryButton} onClick={() => window.open(`/v1/encounters/${editingItemId}/pdf/download?draft_version_id=${editingDraftVersionId}`, '_blank')}>
+                    Preview PDF
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div className="pdf-editor-toolbar">
+              <button type="button" className={styles.secondaryButton} onClick={discardSectionEdit} disabled={!hasUnsavedChanges}>
+                Discard Changes
+              </button>
+              <button type="button" className={styles.primaryButton} onClick={() => saveSectionEdit(editSectionKey!, editingDraftVersionId!, editSectionText)} disabled={!hasUnsavedChanges || !pendingEdit}>
+                Save Draft
+              </button>
+              <button type="button" className={styles.secondaryButton} onClick={closePDFEditor} disabled={!hasUnsavedChanges}>
+                Preview Changes
+              </button>
+            </div>
+          </div>
         </div>,
         document.body,
       )}
