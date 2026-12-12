@@ -320,7 +320,7 @@ export default function BatchProgressPage() {
         return;
       }
 
-      const content = await requestJson<any>(
+      await requestJson<unknown>(
         `/v1/encounters/${encodeURIComponent(item.encounter.id)}/draft/content`
       );
 
@@ -351,7 +351,7 @@ export default function BatchProgressPage() {
     setHasUnsavedChanges(false);
     setPendingEdit({ sectionKey, draftVersionId, text });
     try {
-      await requestJson<any>(
+      await requestJson<unknown>(
         `/v1/encounters/${encodeURIComponent(editingItemId!)}/draft/sections/${sectionKey}`,
         {
           method: "PATCH",
