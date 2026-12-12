@@ -79,12 +79,9 @@ export function Step1PatientSelection({
             )}
           </>
         ) : (
-          <div className="intake-feedback">No patients are available yet. Add a patient to begin.</div>
-        )}
-
-        {!loading && patients.length === 0 && (
           <div className="intake-feedback">No patients are available. Create a patient in the Patient Directory before starting a discharge summary.</div>
         )}
+
         <div className="create-actions">
           <button className="primary-button" type="button" onClick={() => void continueFromPatient()} disabled={!selectedPatient || busy || loading}>
             {busy ? "Preparing encounter…" : "Continue to documents"} <Icon name="arrow-right" size={16} />
