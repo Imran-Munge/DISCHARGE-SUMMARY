@@ -8,18 +8,18 @@
   max-width: 1280px;
   min-width: 0;
   margin: 0 0 0 248px;
-  padding: 38px clamp(28px, 4vw, 56px) 48px;
+  padding: 28px clamp(24px, 3.5vw, 48px) 36px;
 }
 .heading {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 24px;
-  margin-bottom: 26px;
+  gap: 20px;
+  margin-bottom: 18px;
 }
-.eyebrow { margin: 0 0 8px; color: #738275; font-size: 11px; font-weight: 700; letter-spacing: .12em; }
-.page .heading h1 { margin: 0; color: #294b3b; font-size: 34px; font-weight: 600; line-height: 1.15; letter-spacing: -.035em; }
-.lead { max-width: 720px; margin: 7px 0 0; color: #65717c; font-size: 14px; line-height: 1.5; }
+.eyebrow { margin: 0 0 6px; color: #546657; font-size: 13px; font-weight: 700; letter-spacing: .08em; }
+.page .heading h1 { margin: 0; color: #1f4030; font-size: 32px; font-weight: 600; line-height: 1.15; letter-spacing: -.03em; }
+.lead { max-width: 720px; margin: 6px 0 0; color: #4e5d52; font-size: 15px; line-height: 1.5; }
 .headingActions { display: flex; align-items: center; gap: 9px; flex: 0 0 auto; }
 .headingActions a { text-decoration: none; }
 .selectionHeader { display: flex; justify-content: space-between; align-items: baseline; gap: 20px; margin: 26px 0 14px; }
@@ -46,7 +46,7 @@
 .secondaryButton { border-color: #d7e2d6; background: #fffefa; color: #45664b; text-decoration: none; }
 .secondaryButton:hover:not(:disabled) { border-color: #b7d0bb; background: #edf5ee; }
 .page :is(button, a, select, input):focus-visible { outline: 2px solid #84aa8d; outline-offset: 2px; }
-.error, .notice, .mappingNotice { padding: 12px 14px; border-radius: 7px; font-size: 12px; line-height: 1.5; }
+.error, .notice, .mappingNotice { padding: 12px 14px; border-radius: 7px; font-size: 14px; line-height: 1.5; }
 .error { background: #fff1ef; color: #913d33; border: 1px solid #f0d2cd; }
 .notice { background: #eff4ed; color: #456044; border: 1px solid #dce7d8; }
 .batchSummary { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 20px; padding: 16px 18px; border: 1px solid #e2e8df; border-radius: 9px; background: #fffefa; }
@@ -56,18 +56,18 @@
 .processingPanel { margin: 20px 0 8px; padding: 17px 18px; border: 1px solid #e2e8df; border-radius: 9px; background: #fffefa; }
 .processingPanelHeader { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 .processingPanelHeader > div:first-child { display: flex; flex-direction: column; gap: 5px; }
-.processingPanelHeader strong { color: #354334; font-size: 15px; }
-.processingPanelHeader span, .processingNotice { color: #778176; font-size: 11px; }
+.processingPanelHeader strong { color: #1f3327; font-size: 17px; font-weight: 600; }
+.processingPanelHeader span, .processingNotice { color: #546456; font-size: 13px; }
 .processingNotice { text-align: right; }
-.progressCounts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-top: 16px; padding-top: 14px; border-top: 1px solid #e7ebe5; }
-.progressCounts div { display: flex; flex-direction: column; gap: 4px; }
-.progressCounts strong { color: #294b3b; font-size: 19px; font-variant-numeric: tabular-nums; }
-.progressCounts span { color: #778176; font-size: 11px; }
-.overallProgress { margin-top: 15px; }
-.overallProgress > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; color: #778176; font-size: 10px; }
-.overallProgress strong { color: #4e5f4b; font-size: 11px; font-variant-numeric: tabular-nums; }
-.overallProgressTrack { display: block; height: 5px; overflow: hidden; border-radius: 6px; background: #e9eee7; }
-.overallProgressTrack > span { display: block; height: 100%; border-radius: inherit; background: #668260; transition: width .25s ease; }
+.progressCounts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-top: 14px; padding-top: 12px; border-top: 1px solid #e7ebe5; }
+.progressCounts div { display: flex; flex-direction: column; gap: 3px; }
+.progressCounts strong { color: #1f4030; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.progressCounts span { color: #546456; font-size: 13px; }
+.overallProgress { margin-top: 14px; }
+.overallProgress > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; color: #475748; font-size: 14px; }
+.overallProgress strong { color: #1f3327; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.overallProgressTrack { display: block; height: 8px; overflow: hidden; border-radius: 999px; background: #e5ece3; }
+.overallProgressTrack > span { display: block; height: 100%; border-radius: inherit; background: #48734d; transition: width .25s ease; }
 .patientUploads { display: grid; gap: 16px; margin-top: 17px; }
 .patientUpload { min-width: 0; padding: 19px; border: 1px solid #e2e8df; border-radius: 9px; background: #fffefa; }
 .patientUploadHeader { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
@@ -110,8 +110,8 @@
 @media (max-width: 640px) {
   .pipelineStages { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .pipelineStage { min-height: 54px; padding: 9px 11px; }
-  .stageCopy strong { font-size: 13px; }
-  .stageCopy small { font-size: 12px; }
+  .stageCopy strong { font-size: 14px; }
+  .stageCopy small { font-size: 13px; }
 
   .heading, .selectionHeader, .patientUploadHeader, .footer, .uploadFooter { align-items: flex-start; flex-direction: column; }
   .headingActions { width: 100%; flex-wrap: wrap; }
@@ -136,13 +136,13 @@
 /* Patient selection workspace */
 .selectionWorkspace { margin-top: 28px; padding: 25px 26px 17px; border: 1px solid #e1e7df; border-radius: 12px; background: #fffefa; box-shadow: 0 8px 24px rgba(35, 54, 37, .035); }
 .selectionTopline { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-bottom: 21px; border-bottom: 1px solid #edf0eb; }
-.stepLabel { margin: 0 0 8px; color: #72836f; font-size: 12px; font-weight: 750; letter-spacing: .1em; }
-.page .selectionTopline h2 { margin: 0; color: #294b3b; font-size: 21px; font-weight: 650; letter-spacing: -.025em; }
-.selectionTopline p:last-child { margin: 7px 0 0; color: #647163; font-size: 14px; line-height: 1.5; }
-.selectionCounter { display: flex; flex: 0 0 118px; flex-direction: column; align-items: center; justify-content: center; min-height: 78px; border: 1px solid #dfe8dc; border-radius: 9px; background: #f5f8f2; }
-.selectionCounter strong { color: #294b3b; font-size: 25px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.selectionCounter strong span { color: #879284; font-size: 15px; font-weight: 500; }
-.selectionCounter small { margin-top: 5px; color: #647163; font-size: 12px; }
+.stepLabel { margin: 0 0 6px; color: #546657; font-size: 13px; font-weight: 700; letter-spacing: .08em; }
+.page .selectionTopline h2 { margin: 0; color: #1f4030; font-size: 20px; font-weight: 600; letter-spacing: -.02em; }
+.selectionTopline p:last-child { margin: 6px 0 0; color: #4e5d52; font-size: 14px; line-height: 1.5; }
+.selectionCounter { display: flex; flex: 0 0 118px; flex-direction: column; align-items: center; justify-content: center; min-height: 76px; border: 1px solid #dfe8dc; border-radius: 9px; background: #f5f8f2; }
+.selectionCounter strong { color: #1f4030; font-size: 25px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.selectionCounter strong span { color: #6c796c; font-size: 15px; font-weight: 500; }
+.selectionCounter small { margin-top: 4px; color: #546456; font-size: 13px; }
 .patientToolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 17px 0 12px; }
 .patientSearch { display: flex; align-items: center; gap: 10px; width: min(470px, 100%); min-height: 42px; padding: 0 12px; border: 1px solid #dce4da; border-radius: 8px; background: #fff; color: #7a8778; }
 .patientSearch:focus-within { border-color: #83a187; box-shadow: 0 0 0 3px rgba(65,119,78,.09); }
@@ -156,18 +156,18 @@
 .patientRow input { width: 16px; height: 16px; margin: 0; accent-color: #234b35; }
 .patientAvatar { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border: 1px solid #e2e9df; border-radius: 50%; background: #f1f5ef; color: #49644a; font-size: 14px; font-weight: 700; }
 .patientIdentity { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
-.patientIdentity strong { color: #354334; font-size: 15px; font-weight: 650; }
-.patientIdentity small { color: #6c776c; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
-.patientContact { display: flex; min-width: 0; flex-direction: column; gap: 4px; color: #566456; font-size: 13px; overflow-wrap: anywhere; }
-.patientContact small { color: #6c776c; font-size: 12px; }
+.patientIdentity strong { color: #1f3327; font-size: 16px; font-weight: 600; line-height: 1.35; }
+.patientIdentity small { color: #566557; font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.patientContact { display: flex; min-width: 0; flex-direction: column; gap: 3px; color: #475748; font-size: 14px; overflow-wrap: anywhere; }
+.patientContact small { color: #566557; font-size: 13px; }
 .patientSelected, .patientSelected:hover { background: #f1f6ef; }
 .patientSelected .patientAvatar { border-color: #cbdcc8; background: #e6efe3; color: #31583a; }
-.patientSelected .patientIdentity strong { color: #214a31; }
+.patientSelected .patientIdentity strong { color: #1f4030; }
 .patientDisabled { opacity: .55; cursor: not-allowed; }
-.selectTag, .selectedTag { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 30px; padding: 0 11px; border: 1px solid #e1e7df; border-radius: 6px; color: #5c6a5a; font-size: 12px; font-weight: 650; white-space: nowrap; }
-.selectedTag { border-color: #d2e2ce; background: #eaf2e7; color: #335431; }
-.directoryMessage { padding: 36px 18px; border: 1px dashed #dce4d9; border-radius: 9px; background: #fafcf9; color: #647163; font-size: 14px; text-align: center; }
-.selectionFootnote { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 14px; color: #6c776c; font-size: 12px; }
+.selectTag, .selectedTag { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 34px; padding: 0 12px; border: 1px solid #d5e0d3; border-radius: 6px; color: #455644; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.selectedTag { border-color: #c5dac0; background: #e8f2e5; color: #244e2b; }
+.directoryMessage { padding: 32px 18px; border: 1px dashed #dce4d9; border-radius: 9px; background: #fafcf9; color: #546456; font-size: 14px; text-align: center; }
+.selectionFootnote { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 12px; color: #546456; font-size: 13px; }
 .selectionFootnote span:first-child { display: inline-flex; align-items: center; gap: 6px; }
 .batchProgressLabel { color: #4e5f4b !important; font-weight: 650; }
 .processingActions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 9px; }
@@ -187,8 +187,8 @@
 .pipelineStage { display: flex; align-items: center; gap: 11px; min-width: 0; min-height: 58px; padding: 10px 12px; border: 1px solid #e3e9e1; border-radius: 8px; background: #fffefa; }
 .stageMarker { display: grid; place-items: center; flex: 0 0 27px; width: 27px; height: 27px; border-radius: 50%; background: #edf0eb; color: #687465; font-size: 14px; font-weight: 750; }
 .stageCopy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.stageCopy strong { color: #354334; font-size: 13px; line-height: 1.3; font-weight: 700; }
-.stageCopy small { color: #778176; font-size: 12px; line-height: 1.25; }
+.stageCopy strong { color: #1f3327; font-size: 14px; line-height: 1.3; font-weight: 600; }
+.stageCopy small { color: #546456; font-size: 13px; line-height: 1.3; }
 .stageSuccess { border-color: #cfe0cc; background: #f7fbf5; }
 .stageSuccess .stageMarker { background: #e0efdc; color: #3f7040; }
 .stageSuccess .stageCopy small { color: #477347; }
@@ -237,22 +237,22 @@
   .directoryCount { text-align: right; }
   .patientRow { grid-template-columns: 18px 32px minmax(0, 1fr) auto; gap: 9px; min-height: 68px; padding: 10px 9px; }
   .patientAvatar { width: 31px; height: 31px; }
-  .patientContact { grid-column: 3 / 4; margin-top: -5px; font-size: 12px; }
+  .patientContact { grid-column: 3 / 4; margin-top: -5px; font-size: 13px; }
   .patientContact small { overflow-wrap: anywhere; }
   .patientIdentity { align-self: end; }
-  .selectTag, .selectedTag { grid-column: 4; grid-row: 1 / span 2; padding: 0 9px; font-size: 12px; }
+  .selectTag, .selectedTag { grid-column: 4; grid-row: 1 / span 2; padding: 0 10px; font-size: 13px; }
   .selectionFootnote { align-items: flex-start; flex-direction: column; gap: 7px; }
 }
 
 
 /* Clearer multi-patient upload experience */
 .batchSummary {
-  gap: 24px;
-  padding: 18px 22px;
+  gap: 20px;
+  padding: 16px 20px;
   border-radius: 12px;
 }
-.batchSummary span { font-size: 13px; }
-.batchSummary strong { font-size: 16px; }
+.batchSummary span { color: #546456; font-size: 13px; }
+.batchSummary strong { color: #1f3327; font-size: 18px; font-weight: 600; }
 .uploadOverview {
   margin: 18px 0 20px;
   padding: 22px 24px;
@@ -269,17 +269,17 @@
 .uploadOverviewTop > div:first-child { min-width: 0; }
 .page .uploadOverview h2 {
   margin: 0;
-  color: #294b3b;
-  font-size: 23px;
-  font-weight: 650;
-  letter-spacing: -.025em;
+  color: #1f4030;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -.02em;
 }
 .uploadOverviewTop p:last-child {
   max-width: 760px;
-  margin: 8px 0 0;
-  color: #657266;
+  margin: 6px 0 0;
+  color: #4e5d52;
   font-size: 15px;
-  line-height: 1.55;
+  line-height: 1.5;
 }
 .uploadReadiness {
   display: flex;
@@ -324,17 +324,17 @@
 }
 .patientUploadHeader { align-items: center; margin-bottom: 12px; }
 .patientStep {
-  margin: 0 0 7px;
-  color: #71816e;
-  font-size: 12px;
-  font-weight: 750;
-  letter-spacing: .1em;
+  margin: 0 0 6px;
+  color: #546657;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: .08em;
 }
 .page .patientUploadHeader h2 {
-  color: #294b3b;
-  font-size: 23px;
-  font-weight: 650;
-  line-height: 1.2;
+  color: #1f4030;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.25;
 }
 .patientUploadHeader p:last-child {
   margin-top: 7px;
@@ -474,42 +474,42 @@
 .itemProcessingRow small { font-size: 13px; }
 .workflowMessage { font-size: 14px; line-height: 1.55; }
 .workflowHeading { align-items: center; }
-.page .workflowHeading h3 { font-size: 18px; }
+.page .workflowHeading h3 { font-size: 18px; font-weight: 600; color: #1f3327; }
 .workflowErrors { font-size: 13px; }
-.pipelineStages span, .pipelineStages strong { font-size: 12px; }
-.page .draftSectionHeader h4 { font-size: 15px; }
-.sectionText { font-size: 14px; line-height: 1.7; }
+.pipelineStages span, .pipelineStages strong { font-size: 13px; }
+.page .draftSectionHeader h4 { font-size: 16px; font-weight: 600; color: #1f3327; }
+.sectionText { font-size: 14px; line-height: 1.65; }
 .textButton { font-size: 13px; }
 .sectionEditor, .reviewComments textarea { font-size: 14px; }
-.evidenceNote, .reviewComments, .acknowledge { font-size: 13px; line-height: 1.55; }
+.evidenceNote, .reviewComments, .acknowledge { font-size: 13px; line-height: 1.5; }
 @media (max-width: 760px) {
   .uploadOverview { padding: 19px; }
   .patientUpload { padding: 19px; }
 }
 @media (max-width: 640px) {
   .batchSummary { gap: 14px; padding: 15px; }
-  .batchSummary span { font-size: 12px; }
-  .batchSummary strong { font-size: 14px; }
+  .batchSummary span { font-size: 13px; }
+  .batchSummary strong { font-size: 15px; }
   .uploadOverview { padding: 17px 15px; }
   .uploadOverviewTop { align-items: flex-start; gap: 12px; }
-  .page .uploadOverview h2 { font-size: 20px; }
+  .page .uploadOverview h2 { font-size: 19px; }
   .uploadOverviewTop p:last-child { font-size: 14px; }
   .uploadReadiness { flex-basis: 82px; min-height: 70px; }
   .uploadReadiness strong { font-size: 22px; }
-  .uploadReadiness span { font-size: 11px; }
+  .uploadReadiness span { font-size: 13px; }
   .uploadHint { font-size: 13px; }
   .patientUpload { padding: 17px 14px; }
   .patientUploadHeader { align-items: flex-start; flex-direction: column; }
-  .page .patientUploadHeader h2 { font-size: 21px; }
+  .page .patientUploadHeader h2 { font-size: 19px; }
   .patientUploadHeader p:last-child { font-size: 13px; }
   .filePicker { min-height: 132px; align-items: flex-start; justify-content: flex-start; padding: 19px 14px; }
   .filePickerText strong { font-size: 15px; }
-  .filePickerText small { font-size: 12px; }
+  .filePickerText small { font-size: 13px; }
   .fileList li { grid-template-columns: minmax(0, 1fr) auto; gap: 7px 10px; }
-  .fileStatus { grid-column: 1; font-size: 12px; }
+  .fileStatus { grid-column: 1; font-size: 13px; }
   .removeFile { grid-column: 2; grid-row: 1 / span 2; }
   .uploadFooter { align-items: stretch; }
-  .uploadFooter > span { font-size: 12px; }
+  .uploadFooter > span { font-size: 13px; }
   .uploadActions { width: 100%; }
   .uploadActions > * { flex: 1; }
   .startProcessingBar { align-items: stretch; flex-direction: column; gap: 13px; bottom: 8px; margin-top: 18px; padding: 15px; }
@@ -564,14 +564,15 @@
 }
 
 .patientRowIdentity strong {
-  font-size: 16px;
+  font-size: 17px;
+  font-weight: 600;
   color: #1f3327;
-  line-height: 1.3;
+  line-height: 1.35;
 }
 
 .patientIdentifier {
   font-size: 13px;
-  color: #617163;
+  color: #566557;
 }
 
 .patientRowMeta {
@@ -589,33 +590,33 @@
 }
 
 .rowMetric > span {
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: #6a796c;
+  letter-spacing: 0.02em;
+  color: #566557;
 }
 
 .rowMetric > strong {
-  font-size: 13px;
-  color: #21372a;
+  font-size: 14px;
+  font-weight: 600;
+  color: #1f3327;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .rowStatusPill {
-  color: #294b3b;
+  color: #1f4030;
 }
 
 .accordionChevron {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
-  color: #294b3b;
+  color: #1f4030;
   white-space: nowrap;
-  padding: 6px 12px;
+  padding: 7px 14px;
   border-radius: 999px;
-  background: #eef4ec;
+  background: #e8f1e5;
 }
 
 .patientAccordionBody {
@@ -661,9 +662,9 @@
 .pdfTone {
   display: inline-flex;
   align-items: center;
-  padding: 3px 10px;
+  padding: 4px 11px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   width: fit-content;
 }

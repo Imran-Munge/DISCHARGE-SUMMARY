@@ -514,7 +514,7 @@ export default function BatchProgressPage() {
                               title="View PDF"
                               onClick={() => viewPDF(item, batch.id)}
                             >
-                              <Icon name="info" size={16} />
+                              <Icon name="info" size={18} />
                             </button>
                           )}
 
@@ -526,7 +526,7 @@ export default function BatchProgressPage() {
                               title="Edit PDF"
                               onClick={() => editPDF(item)}
                             >
-                              <Icon name="more-horizontal" size={16} />
+                              <Icon name="more-horizontal" size={18} />
                             </button>
                           )}
 
@@ -538,7 +538,7 @@ export default function BatchProgressPage() {
                               title="Download PDF"
                               onClick={() => downloadPatientPdf(item)}
                             >
-                              <Icon name="download" size={16} />
+                              <Icon name="download" size={18} />
                             </button>
                           )}
                         </div>
@@ -559,7 +559,7 @@ export default function BatchProgressPage() {
                       </button>
                     )}
                     <Link href={`/batches?batch_id=${encodeURIComponent(batch.id)}`} className={styles.textLink}>
-                      Open batch details <Icon name="arrow-up-right" size={15} />
+                      Open batch details <Icon name="arrow-up-right" size={16} />
                     </Link>
                     <button
                       type="button"
@@ -568,7 +568,7 @@ export default function BatchProgressPage() {
                       onClick={(event) => { deleteButtonRef.current = event.currentTarget; setConfirmingBatch(batch); }}
                       aria-label={`Delete batch ${batch.id.slice(0, 8)}`}
                     >
-                      <Icon name="trash-2" size={14} />
+                      <Icon name="trash-2" size={16} />
                       {deletingBatch === batch.id ? "Deleting…" : "Delete batch"}
                     </button>
                   </footer>
