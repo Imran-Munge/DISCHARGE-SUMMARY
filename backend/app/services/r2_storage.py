@@ -535,20 +535,27 @@ class R2Storage:
             raise StorageUnavailable("Could not store generated PDF") from exc
         return object_key
 
-    def create_pdf_download_url(self, object_key: str, tenant_id: UUID, expires_in: int = 60) -> str:
-        """Generate a presigned download URL for a generated PDF.
+    def create_pdf_download_url(
+        self,
+        object_key: str,
+        tenant_id: UUID,
+        expires_in: int = 60,
+        disposition: str = "attachment",
+    ) -> str:
+        """Generate a presigned URL for a generated PDF.
 
         Validates tenant ownership before generating URL.
         Uses 60s expiry (not 300s) for security consistency.
         """
         _verify_tenant_in_key(tenant_id, object_key, PDF_PREFIX)
+        content_disposition = "inline" if disposition == "inline" else "attachment"
         try:
             return self.client.generate_presigned_url(
                 "get_object",
                 Params={
                     "Bucket": self.bucket,
                     "Key": object_key,
-                    "ResponseContentDisposition": "attachment",
+                    "ResponseContentDisposition": content_disposition,
                     "ResponseContentType": "application/pdf",
                 },
                 ExpiresIn=expires_in,

@@ -1883,6 +1883,7 @@ def download_pdf(
     identity: AuthenticatedUser = Depends(get_authenticated_user),
     db: Session = Depends(get_tenant_db),
     draft_version_id: UUID = Query(...),
+    inline: bool = Query(False),
 ) -> PDFDownloadResponse:
     """Get a secure download URL for the approved PDF.
 
@@ -1992,27 +1993,33 @@ def download_pdf(
         ):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Draft approval or clinical acknowledgment could not be verified")
 
+    is_inline = inline is True
     try:
-        download_url = get_pdf_download_url(pdf_record.storage_key, tenant_id)
+        download_url = (
+            get_pdf_download_url(pdf_record.storage_key, tenant_id, disposition="inline")
+            if is_inline
+            else get_pdf_download_url(pdf_record.storage_key, tenant_id)
+        )
     except StorageUnavailable as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Private PDF download is temporarily unavailable") from exc
 
     record_event(
         db,
-        action="encounter.pdf.downloaded",
+        action="encounter.pdf.previewed" if is_inline else "encounter.pdf.downloaded",
         resource_type="encounter",
         outcome="success",
         actor_user_id=identity.user.id,
         actor_type="user",
         tenant_id=tenant_id,
         resource_id=encounter_id,
-        reason_code="pdf_downloaded",
+        reason_code="pdf_previewed" if is_inline else "pdf_downloaded",
     )
     db.commit()
 
-    # Increment download count
-    pdf_record.download_count = (pdf_record.download_count or 0) + 1
-    db.commit()
+    # Increment download count only for downloads, not inline previews
+    if not is_inline:
+        pdf_record.download_count = (pdf_record.download_count or 0) + 1
+        db.commit()
 
     return PDFDownloadResponse(
         encounter_id=encounter_id,

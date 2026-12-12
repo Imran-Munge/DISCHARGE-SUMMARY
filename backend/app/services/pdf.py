@@ -1550,8 +1550,12 @@ def _escape(value: str) -> str:
     return escape(value, {"'": "&#x27;"}) if value else ""
 
 
-def get_pdf_download_url(storage_key: str, tenant_id: UUID) -> str:
-    """Generate a signed download URL for a stored PDF.
+def get_pdf_download_url(
+    storage_key: str,
+    tenant_id: UUID,
+    disposition: str = "attachment",
+) -> str:
+    """Generate a signed URL for a stored PDF.
 
     Uses the configured storage backend (R2) to generate
     a temporary signed URL with 60s expiry.
@@ -1559,6 +1563,12 @@ def get_pdf_download_url(storage_key: str, tenant_id: UUID) -> str:
     try:
         storage = get_pdf_storage()
         if isinstance(storage, R2Storage):
+            if disposition == "inline":
+                return storage.create_pdf_download_url(
+                    storage_key,
+                    tenant_id,
+                    disposition="inline",
+                )
             return storage.create_pdf_download_url(storage_key, tenant_id)
         else:
             # This branch should never be reached since R2 is the only backend

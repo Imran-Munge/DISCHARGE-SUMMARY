@@ -109,6 +109,10 @@ export default function BatchProgressPage() {
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [pendingEdit, setPendingEdit] = useState<{ sectionKey: string; draftVersionId: string; text: string } | null>(null);
   const [selectedBatchForPDF, setSelectedBatchForPDF] = useState<{ batchId: string; itemId: string; item: BatchItem } | null>(null);
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
+  const [pdfPreviewLoading, setPdfPreviewLoading] = useState(false);
+  const [pdfPreviewError, setPdfPreviewError] = useState<string | null>(null);
+  const previewRequestIdRef = useRef(0);
   const deleteButtonRef = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
@@ -294,17 +298,67 @@ export default function BatchProgressPage() {
     }
   }
 
-  // View PDF action
-  const viewPDF = useCallback((item: BatchItem, batchId: string) => {
+  // Preview Summary (inline PDF) action
+  const viewPDF = useCallback(async (item: BatchItem, batchId: string) => {
+    const requestId = previewRequestIdRef.current + 1;
+    previewRequestIdRef.current = requestId;
     setSelectedBatchForPDF({ batchId, itemId: item.id, item });
     setShowPDFViewer(true);
+    setPdfPreviewUrl(null);
+    setPdfPreviewError(null);
+
+    if (!item.finalized_pdf_available || !item.finalized_draft_version_id) {
+      setPdfPreviewLoading(false);
+      setPdfPreviewError("The finalized PDF is not available for this patient encounter.");
+      return;
+    }
+
+    setPdfPreviewLoading(true);
+    try {
+      const result = await requestJson<{
+        encounter_id: string;
+        draft_version_id: string;
+        download_url: string;
+      }>(
+        `/v1/encounters/${encodeURIComponent(item.encounter.id)}/pdf/download?draft_version_id=${encodeURIComponent(item.finalized_draft_version_id)}&inline=true`
+      );
+      if (previewRequestIdRef.current !== requestId) return;
+      if (result.encounter_id !== item.encounter.id || !result.download_url) {
+        throw new Error("The preview response did not match the selected patient encounter.");
+      }
+      setPdfPreviewUrl(result.download_url);
+    } catch (cause) {
+      if (previewRequestIdRef.current !== requestId) return;
+      setPdfPreviewError(
+        cause instanceof Error
+          ? cause.message
+          : "The discharge summary PDF could not be loaded for preview."
+      );
+    } finally {
+      if (previewRequestIdRef.current === requestId) {
+        setPdfPreviewLoading(false);
+      }
+    }
   }, []);
 
   // Close PDF viewer
   const closePDFViewer = useCallback(() => {
+    previewRequestIdRef.current += 1;
     setShowPDFViewer(false);
     setSelectedBatchForPDF(null);
+    setPdfPreviewUrl(null);
+    setPdfPreviewLoading(false);
+    setPdfPreviewError(null);
   }, []);
+
+  useEffect(() => {
+    if (!showPDFViewer) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") closePDFViewer();
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [closePDFViewer, showPDFViewer]);
 
   // Edit PDF action
   const editPDF = useCallback(async (item: BatchItem) => {
@@ -506,15 +560,16 @@ export default function BatchProgressPage() {
                           {item.last_error_code && <small className={styles.errorCode}>{item.last_error_code.replace(/_/g, " ")}</small>}
                         </div>
                         <div className={styles.patientActions}>
-                          {/* View PDF action */}
+                          {/* Preview Summary action */}
                           {item.finalized_pdf_available && (
                             <button
                               type="button"
                               className={styles.actionButton}
-                              title="View PDF"
-                              onClick={() => viewPDF(item, batch.id)}
+                              title="Preview Summary"
+                              aria-label={`Preview summary for ${item.patient.name}`}
+                              onClick={() => void viewPDF(item, batch.id)}
                             >
-                              <Icon name="info" size={18} />
+                              <Icon name="eye" size={18} />
                             </button>
                           )}
 
@@ -536,6 +591,7 @@ export default function BatchProgressPage() {
                               type="button"
                               className={styles.actionButton}
                               title="Download PDF"
+                              aria-label={`Download PDF for ${item.patient.name}`}
                               onClick={() => downloadPatientPdf(item)}
                             >
                               <Icon name="download" size={18} />
@@ -626,13 +682,31 @@ export default function BatchProgressPage() {
               )}
             </div>
             <div className="pdf-viewer-container">
-              {selectedBatchForPDF ? (
+              {!selectedBatchForPDF ? (
                 <div className="pdf-viewer-placeholder">
-                  <p>PDF document preview for batch {selectedBatchForPDF.batchId.slice(0, 8)}</p>
-                  <p>Loading PDF from encounter {selectedBatchForPDF.item.patient.patient_code}...</p>
+                  <p>Select a completed patient to preview the discharge summary.</p>
                 </div>
+              ) : pdfPreviewLoading ? (
+                <div className="pdf-viewer-placeholder" role="status">
+                  <p>Loading discharge summary preview for {selectedBatchForPDF.item.patient.name}…</p>
+                </div>
+              ) : pdfPreviewError ? (
+                <div className="pdf-viewer-error" role="alert">
+                  <strong>Preview unavailable</strong>
+                  <p>{pdfPreviewError}</p>
+                </div>
+              ) : pdfPreviewUrl ? (
+                <iframe
+                  key={`${selectedBatchForPDF.item.encounter.id}:${selectedBatchForPDF.item.finalized_draft_version_id || ""}`}
+                  className="pdf-viewer-frame"
+                  src={pdfPreviewUrl}
+                  title={`Discharge summary preview for ${selectedBatchForPDF.item.patient.name}`}
+                />
               ) : (
-                <p>Select a batch patient to view PDF</p>
+                <div className="pdf-viewer-error" role="alert">
+                  <strong>Preview unavailable</strong>
+                  <p>No finalized PDF is available for this encounter.</p>
+                </div>
               )}
             </div>
             <div className="pdf-viewer-toolbar">
