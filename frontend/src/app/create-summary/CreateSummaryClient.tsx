@@ -6,7 +6,6 @@ import { useRouter } from "next/navigation";
 import { Icon } from "@/app/lib/Icon";
 import { WorkspaceHeader } from "@/app/lib/WorkspaceHeader";
 import { ToastProvider, useToast } from "@/app/lib/Toast";
-import { createPatientWithOptionalPhoto } from "@/app/lib/patient-photo-flow.js";
 import {
   UPLOAD_VALIDATION_MAX_POLLS,
   pendingUploadValidationIds,
@@ -209,13 +208,6 @@ export function CreateSummaryPageInner() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [patientError, setPatientError] = useState("");
-
-  // New patient form
-  const [newPatientOpen, setNewPatientOpen] = useState(false);
-  const [adding, setAdding] = useState(false);
-  const [newPatientName, setNewPatientName] = useState("");
-  const [newPatientPhone, setNewPatientPhone] = useState("");
-  const [newPatientEmail, setNewPatientEmail] = useState("");
 
   // Document upload
   const [documentQueue, setDocumentQueue] = useState<FileItem[]>([]);
@@ -766,40 +758,6 @@ export function CreateSummaryPageInner() {
       }
       return null;
     }
-  }
-
-  // New patient creation
-  async function createPatient() {
-    if (busy) return;
-    setBusy(true);
-    setNotice("");
-    try {
-      const created = await createPatientWithOptionalPhoto<Patient>(
-        API,
-        { name: newPatientName.trim(), phone: newPatientPhone.trim(), email: newPatientEmail.trim() || null },
-        null
-      );
-      setPatients((current) => [created, ...current]);
-      setPatientId(created.id);
-      setSelectedPatient(created);
-      setEncounter(null);
-      shownUploadIdsRef.current.clear();
-      setStoredUploads([]);
-      setNotice("Patient created successfully.");
-      closeAddPatient(true);
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not create patient.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function closeAddPatient(successful = false) {
-    setNotice("");
-    setAdding(false);
-    setNewPatientName("");
-    setNewPatientPhone("");
-    setNewPatientEmail("");
   }
 
   // Continue from patient selection
@@ -1532,15 +1490,6 @@ export function CreateSummaryPageInner() {
                   busy={busy}
                   loading={loading}
                   patients={patients}
-                  newPatientOpen={newPatientOpen}
-                  setNewPatientOpen={setNewPatientOpen}
-                  newPatientName={newPatientName}
-                  setNewPatientName={setNewPatientName}
-                  newPatientPhone={newPatientPhone}
-                  setNewPatientPhone={setNewPatientPhone}
-                  newPatientEmail={newPatientEmail}
-                  setNewPatientEmail={setNewPatientEmail}
-                  createPatient={createPatient}
                   continueFromPatient={continueFromPatient}
                   notice={notice}
                   setNotice={setNotice}
