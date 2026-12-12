@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Icon } from "../lib/Icon";
 import { WorkspaceHeader } from "../lib/WorkspaceHeader";
@@ -59,9 +59,13 @@ export default function DashboardPage() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const loadRequestRef = useRef(0);
 
   const load = useCallback(async () => {
-    setBusy(true); setNotice("");
+    const requestId = loadRequestRef.current + 1;
+    loadRequestRef.current = requestId;
+    setBusy(true);
+    setNotice("");
     try {
       const [statsRes, trendRes, encRes] = await Promise.all([
         fetch(`${API}/v1/dashboard/stats`, { credentials: "include", cache: "no-store" }),
@@ -71,15 +75,39 @@ export default function DashboardPage() {
         }),
         fetch(`${API}/v1/dashboard/recent-encounters`, { credentials: "include", cache: "no-store" }),
       ]);
+      if (loadRequestRef.current !== requestId) return;
       if (!statsRes.ok) throw new Error("Unable to load dashboard statistics.");
-      setStats(await statsRes.json());
-      if (trendRes.ok) setTrend(await trendRes.json());
-      if (encRes.ok) setEncounters(await encRes.json());
+      const statsData = await statsRes.json();
+      const errors: string[] = [];
+      let trendData: TrendPoint[] = [];
+      if (trendRes.ok) {
+        const parsedTrend = await trendRes.json();
+        trendData = Array.isArray(parsedTrend) ? parsedTrend : [];
+      } else {
+        errors.push("activity trend");
+      }
+      let encData: RecentEncounter[] | null = null;
+      if (encRes.ok) {
+        const parsedEnc = await encRes.json();
+        encData = Array.isArray(parsedEnc) ? parsedEnc : [];
+      } else {
+        errors.push("recent encounters");
+      }
+      if (loadRequestRef.current !== requestId) return;
+      setStats(statsData);
+      setTrend(trendData);
+      if (encData !== null) setEncounters(encData);
+      if (errors.length > 0) {
+        setNotice(`Unable to refresh ${errors.join(" and ")}.`);
+      }
       setCurrentTime(Date.now());
     } catch (error) {
+      if (loadRequestRef.current !== requestId) return;
       setNotice(error instanceof Error ? error.message : "Unable to load dashboard data.");
     } finally {
-      setBusy(false);
+      if (loadRequestRef.current === requestId) {
+        setBusy(false);
+      }
     }
   }, [period]);
 
@@ -96,9 +124,9 @@ export default function DashboardPage() {
   const weekRange = (a: string, b: string) => {
     const da = new Date(a);
     const db = new Date(b);
-    const sameMonth = da.getMonth() === db.getMonth() && da.getFullYear() === db.getFullYear();
+    const sameMonth = da.getUTCMonth() === db.getUTCMonth() && da.getUTCFullYear() === db.getUTCFullYear();
     const short = (d: Date) => d.toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
-    return sameMonth ? `${short(da)}–${db.getDate()}` : `${short(da)}–${short(db)}`;
+    return sameMonth ? `${short(da)}–${db.getUTCDate()}` : `${short(da)}–${short(db)}`;
   };
 
   const formatDayLabel = (iso: string) => {
@@ -119,7 +147,7 @@ export default function DashboardPage() {
     const start = new Date(end);
     start.setUTCDate(start.getUTCDate() - period + 1);
     const points = new Map(trend.map((point) => [point.day, point.count]));
-    const out: { label: string; value: number }[] = [];
+    const out: { key: string; label: string; year: string; value: number }[] = [];
     const bucketDays = period <= 7 ? 1 : period < 180 ? 7 : 30;
     for (let offset = 0; offset < period; offset += bucketDays) {
       const bucketStart = new Date(start);
@@ -130,12 +158,25 @@ export default function DashboardPage() {
       for (let cursor = new Date(bucketStart); cursor <= bucketEnd; cursor.setUTCDate(cursor.getUTCDate() + 1)) {
         value += points.get(cursor.toISOString().slice(0, 10)) ?? 0;
       }
+      const key = bucketStart.toISOString().slice(0, 10);
+      const year = String(bucketStart.getUTCFullYear()).slice(-2);
       const label = bucketDays === 1
         ? formatDayLabel(bucketStart.toISOString())
         : bucketDays === 7
           ? weekRange(bucketStart.toISOString(), bucketEnd.toISOString())
           : formatMonthLabel(bucketStart.toISOString());
-      out.push({ label, value });
+      out.push({ key, label, year, value });
+    }
+    if (bucketDays === 30) {
+      const counts = new Map<string, number>();
+      for (const bucket of out) {
+        counts.set(bucket.label, (counts.get(bucket.label) ?? 0) + 1);
+      }
+      for (const bucket of out) {
+        if ((counts.get(bucket.label) ?? 0) > 1) {
+          bucket.label = `${bucket.label} '${bucket.year}`;
+        }
+      }
     }
     return out;
   }, [trend, period, currentTime]);
@@ -391,7 +432,7 @@ export default function DashboardPage() {
                     const x = 46 + i * slot + (slot - barWidth) / 2;
                     const barY = chartYBottom - height;
                     return (
-                      <g key={bucket.label}>
+                      <g key={bucket.key}>
                         <rect
                           x={x}
                           y={barY}
